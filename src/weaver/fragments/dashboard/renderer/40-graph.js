@@ -543,10 +543,27 @@ GraphView.prototype.hoverAt = function (cx, cy) {
   } else if (key) {
     var n = this.m.nodes.get(key), s = isValidation(n) ? n.test : effectiveLoad(n);
     this.showTip(cx, cy, [el("b", { text: n.label }), el("div", { "class": "wd-muted", text: n.kind + " · " + shownItem(n.item) }),
-      s ? el("div", {}, [chip(s.result), " " + (s.completed ? stamp(s.completed) : "")]) : null]);
+      s ? el("div", {}, [chip(s.result), " " + (s.completed ? stamp(s.completed) : "")]) : null]
+      .concat(lineageText(this.m, n).map(function (line) { return el("div", { "class": "wd-tip-lineage", text: line }); })));
   } else this.hideTip();
   if (key !== this.hover) { this.hover = key; this.draw(); }
 };
+
+var TIP_NAMES = 3;
+
+/* What an object reads and what reads it, as the details card lists them
+   (Tests and Assumptions apart), a few names per line. */
+function lineageText(m, n) {
+  function names(keys) {
+    var labels = keys.filter(function (k) { return !isValidation(m.nodes.get(k)); })
+      .map(function (k) { return m.nodes.get(k).label; }).sort(compare);
+    return labels.length <= TIP_NAMES ? labels.join(", ")
+      : labels.slice(0, TIP_NAMES).join(", ") + " and " + fmt(labels.length - TIP_NAMES) + " more";
+  }
+  var reads = names(n.vup), readBy = names(n.vdown);
+  if (!reads && !readBy) return ["No recorded lineage"];
+  return [reads ? "Reads " + reads : null, readBy ? "Read by " + readBy : null].filter(Boolean);
+}
 
 GraphView.prototype.showTip = function (cx, cy, children) {
   var box = this.host.getBoundingClientRect(), tip = this.tip;
@@ -554,7 +571,7 @@ GraphView.prototype.showTip = function (cx, cy, children) {
   children.forEach(function (c) { if (c) tip.appendChild(c); });
   tip.hidden = false;
   tip.style.left = Math.min(box.width - 250, cx - box.left + 14) + "px";
-  tip.style.top = Math.min(box.height - 70, cy - box.top + 14) + "px";
+  tip.style.top = Math.max(0, Math.min(box.height - (tip.offsetHeight || 70) - 4, cy - box.top + 14)) + "px";
 };
 
 GraphView.prototype.hideTip = function () { this.tip.hidden = true; };

@@ -977,6 +977,14 @@ An unbind removes a catalogue's claims and changes nothing in Fabric.
 the logical items that stop being managed and whether each physical item still
 exists; the CLI confirms only an item that still exists. `unbind` executes the
 claim deletion as a wipe of no targets. The catalogue itself is never unbound.
+A claim includes the item's current runtime state (Bookmark, LoadStatus,
+TestStatus), so `plan_claim_deletion` removes it for every item kind, and a
+wipe with the UNBIND disposition shares it. History (Log, LoadStatistic) stays
+unless `prune_log`, frozen in UnbindPlan, removes it too. Runtime rows are
+addressed by the item scope, except Log, which records the physical target and
+is addressed by the Installation's item type and target name. `ClaimDeletion.runtime`
+holds each table's predicate, so the plan's counts read exactly the rows the
+deletes remove.
 
 A mirror plans before it acts too. `check_mirror` proves the source and refuses
 unsafe destinations, then `mirror_mutation_plan` reads what the mirror needs,

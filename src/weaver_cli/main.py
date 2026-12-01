@@ -89,7 +89,11 @@ UNBIND_DESCRIPTION = """\
 Remove the catalogue's claims for physical items. Nothing in Fabric changes.
 
 Use it after deleting an item in Fabric, or to stop managing one. Unbinding an
-item that still exists asks for confirmation.\
+item that still exists asks for confirmation.
+
+The item's current runtime state in the catalogue (_.Bookmark, _.LoadStatus and
+_.TestStatus) goes with its claims. Its load and test history (_.Log and
+_.LoadStatistic) stays unless you pass --prune-log.\
 """
 
 TEST_DESCRIPTION = """\
@@ -969,7 +973,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_workspace_args(unbind, include_environment=False)
     unbind.add_argument(
-        "--dry-run", action="store_true", help="Show what this would unbind."
+        "--prune-log",
+        action="store_true",
+        help="Also remove the items' _.Log and _.LoadStatistic history.",
+    )
+    unbind.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what this would unbind and the catalogue rows it would remove.",
     )
     unbind.add_argument(
         "--yes",
@@ -2459,7 +2470,10 @@ def handle_unbind(args: argparse.Namespace) -> int:
 
     with _running_session(args, workspace) as opened:
         plan = weaver.plan_unbind(
-            args.targets, session=opened, **_command_context(workspace)
+            args.targets,
+            prune_log=args.prune_log,
+            session=opened,
+            **_command_context(workspace),
         )
         if args.dry_run:
             if args.json:

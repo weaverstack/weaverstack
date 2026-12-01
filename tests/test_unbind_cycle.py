@@ -2,18 +2,53 @@
 
 from __future__ import annotations
 
+import re
+import sqlite3
+
 from support.weaver_test import weaver_test
 
-from weaver.catalogue.tables import INSTALLATION
-from weaver.catalogue.unbind import plan_claim_deletion, unbind_targets
+from weaver.catalogue.tables import INSTALLATION, RUNTIME_TABLES
+from weaver.catalogue.tsql import qualified_name
+from weaver.catalogue.unbind import (
+    plan_claim_deletion,
+    runtime_row_counts,
+    unbind_targets,
+)
+
+_RUNTIME = {qualified_name(table): table for table in RUNTIME_TABLES}
+
+
+def _sqlite(statement: str) -> str:
+    """The catalogue's T-SQL predicates, as SQLite reads them."""
+
+    return re.sub(r"\bN'", "'", statement)
 
 
 class _Catalogue:
-    """A catalogue holding one Installation table and recording what it is told."""
+    """A catalogue holding Installation rows and recording what it is told.
 
-    def __init__(self, rows):
+    Runtime tables live in SQLite under the ``_`` schema, so the counts and
+    deletes an unbind renders run against real rows.
+    """
+
+    def __init__(self, rows, runtime=None):
         self._rows = rows
         self.executed = []
+        self.runtime = sqlite3.connect(":memory:")
+        self.runtime.execute("ATTACH ':memory:' AS [_]")
+        for name, table in _RUNTIME.items():
+            columns = ", ".join(
+                f"[{table.public_name_of(column)}]" for column in table.column_names
+            )
+            self.runtime.execute(f"CREATE TABLE {name} ({columns})")
+        for table, held in (runtime or {}).items():
+            for row in held:
+                names = ", ".join(f"[{table.public_name_of(c)}]" for c in row)
+                marks = ", ".join("?" for _ in row)
+                self.runtime.execute(
+                    f"INSERT INTO {qualified_name(table)} ({names}) VALUES ({marks})",
+                    tuple(row.values()),
+                )
 
     def columns_of(self, table):
         return {
@@ -21,7 +56,12 @@ class _Catalogue:
             for name in table.physical_columns
         }
 
-    def rows(self, _statement):
+    def rows(self, statement):
+        if "COUNT(" in statement.upper() or "COUNT_BIG(" in statement.upper():
+            cursor = self.runtime.execute(
+                _sqlite(statement).replace("COUNT_BIG(*)", "COUNT(*)")
+            )
+            return [{"Table": name, "Rows": rows} for name, rows in cursor]
         return [
             {name: row.get(name) for name in INSTALLATION.column_names}
             for row in self._rows
@@ -29,6 +69,15 @@ class _Catalogue:
 
     def execute(self, statement):
         self.executed.append(statement)
+        if statement.split("\n", 1)[0].removeprefix("DELETE FROM ") in _RUNTIME:
+            self.runtime.execute(_sqlite(statement))
+
+    def held(self, table, column="item_name"):
+        """The values of ``column`` across ``table``'s remaining rows, sorted."""
+
+        public = table.public_name_of(column)
+        found = self.runtime.execute(f"SELECT [{public}] FROM {qualified_name(table)}")
+        return sorted(value for (value,) in found)
 
 
 ROWS = (
@@ -155,3 +204,192 @@ def test_an_unbound_item_loses_its_lineage_rows_with_the_rest():
     for index in (node, edge):
         assert "N'Sales'" in result.statements[index]
         assert "Inventory" not in result.statements[index]
+
+
+# --- runtime state ------------------------------------------------------------
+
+
+def _runtime_rows():
+    """Runtime rows for Sales and Inventory, and for a Warehouse that shares
+    Sales' names: a Warehouse/Sales item installed in Warehouse/Sales_Dev."""
+
+    from weaver.catalogue.tables import (
+        BOOKMARK,
+        LOAD_STATISTIC,
+        LOAD_STATUS,
+        LOG,
+        TEST_STATUS,
+    )
+
+    def scoped(item_type, item):
+        return {
+            "item_type": item_type,
+            "item_name": item,
+            "schema_name": "dbo",
+            "object_name": "Orders",
+        }
+
+    owners = (
+        ("Lakehouse", "Sales"),
+        ("Lakehouse", "Inventory"),
+        ("Warehouse", "Sales"),
+    )
+    targets = (
+        ("Lakehouse", "Sales_Dev"),
+        ("Lakehouse", "Inventory_Dev"),
+        ("Warehouse", "Sales_Dev"),
+    )
+    return {
+        BOOKMARK: [scoped(*owner) for owner in owners],
+        LOAD_STATUS: [scoped(*owner) for owner in owners for _ in range(2)],
+        TEST_STATUS: [{**scoped(*owner), "result": "failed"} for owner in owners],
+        LOAD_STATISTIC: [
+            {**scoped(*owner), "load_statistic_sk": f"{owner}{n}"}
+            for owner in owners
+            for n in range(3)
+        ],
+        LOG: [
+            {
+                "log_sk": f"{target}{n}",
+                "target_type": kind,
+                "target_name": target,
+                "object_name": "Orders",
+            }
+            for kind, target in targets
+            for n in range(4)
+        ],
+    }
+
+
+@weaver_test()
+def test_an_unbind_removes_the_items_current_state_and_keeps_its_history():
+    from weaver.catalogue.tables import (
+        BOOKMARK,
+        LOAD_STATISTIC,
+        LOAD_STATUS,
+        LOG,
+        TEST_STATUS,
+    )
+
+    catalogue = _Catalogue(ROWS, _runtime_rows())
+    result = unbind_targets(catalogue, lakehouses=("Sales_Dev",))
+
+    assert set(result.runtime) == {"Bookmark", "LoadStatus", "TestStatus"}
+    for table in (BOOKMARK, TEST_STATUS):
+        assert catalogue.held(table) == ["Inventory", "Sales"]
+        assert catalogue.held(table, "item_type") == ["Lakehouse", "Warehouse"]
+    assert catalogue.held(LOAD_STATUS) == ["Inventory"] * 2 + ["Sales"] * 2
+    # History stays by default, the unbound item's included.
+    assert len(catalogue.held(LOAD_STATISTIC)) == 9
+    assert len(catalogue.held(LOG, "target_name")) == 12
+
+
+@weaver_test()
+def test_prune_log_also_removes_the_items_history_and_no_other():
+    from weaver.catalogue.tables import LOAD_STATISTIC, LOG
+
+    catalogue = _Catalogue(ROWS, _runtime_rows())
+    result = unbind_targets(catalogue, lakehouses=("Sales_Dev",), prune_log=True)
+
+    assert set(result.runtime) == {
+        "Bookmark",
+        "LoadStatus",
+        "TestStatus",
+        "Log",
+        "LoadStatistic",
+    }
+    assert catalogue.held(LOAD_STATISTIC) == ["Inventory"] * 3 + ["Sales"] * 3
+    assert catalogue.held(LOAD_STATISTIC, "item_type") == (
+        ["Lakehouse"] * 3 + ["Warehouse"] * 3
+    )
+    # Log names the physical target: the Warehouse that shares the name stays.
+    assert (
+        catalogue.held(LOG, "target_name") == ["Inventory_Dev"] * 4 + ["Sales_Dev"] * 4
+    )
+    assert catalogue.held(LOG, "target_type") == ["Lakehouse"] * 4 + ["Warehouse"] * 4
+
+
+@weaver_test()
+def test_runtime_counts_are_the_rows_the_deletes_remove():
+    for prune_log, expected in (
+        (False, {"Bookmark": 1, "LoadStatus": 2, "TestStatus": 1}),
+        (
+            True,
+            {
+                "Bookmark": 1,
+                "LoadStatus": 2,
+                "TestStatus": 1,
+                "Log": 4,
+                "LoadStatistic": 3,
+            },
+        ),
+    ):
+        catalogue = _Catalogue(ROWS, _runtime_rows())
+        planned = plan_claim_deletion(
+            catalogue, lakehouses=("Sales_Dev",), prune_log=prune_log
+        )
+        before = runtime_row_counts(catalogue, planned)
+        for statement in planned.statements:
+            catalogue.execute(statement)
+        after = runtime_row_counts(catalogue, planned)
+        assert before == expected
+        assert after == {name: 0 for name in expected}
+
+
+@weaver_test()
+def test_runtime_rows_registry_follows_and_installation_stays_last():
+    result = plan_claim_deletion(
+        _Catalogue(ROWS), lakehouses=("Sales_Dev",), prune_log=True
+    )
+
+    tables = [statement.split("\n", 1)[0] for statement in result.statements]
+    assert tables[0] == "DELETE FROM [_].[Registry]"
+    assert tables[-1] == "DELETE FROM [_].[Installation]"
+    assert tables[1:6] == [
+        "DELETE FROM [_].[Bookmark]",
+        "DELETE FROM [_].[LoadStatus]",
+        "DELETE FROM [_].[TestStatus]",
+        "DELETE FROM [_].[Log]",
+        "DELETE FROM [_].[LoadStatistic]",
+    ]
+    assert len(tables) == len(set(tables))
+
+
+@weaver_test()
+def test_a_semantic_model_clears_its_current_state_before_the_reset_as_before():
+    from weaver.catalogue.tables import BOOKMARK, LOAD_STATUS, TEST_STATUS
+
+    rows = (
+        *ROWS,
+        {"item_type": "SemanticModel", "item_name": "Model", "target_name": "Model"},
+    )
+    runtime = {
+        table: [
+            {
+                "item_type": item_type,
+                "item_name": item,
+                "schema_name": "dbo",
+                "object_name": "Orders",
+            }
+            for item_type, item in (("SemanticModel", "Model"), ("Lakehouse", "Sales"))
+        ]
+        for table in (BOOKMARK, LOAD_STATUS, TEST_STATUS)
+    }
+    catalogue = _Catalogue(rows, runtime)
+    result = plan_claim_deletion(catalogue, semantic_models=("Model",))
+
+    assert [s.split("\n", 1)[0] for s in result.before_reset] == [
+        "DELETE FROM [_].[Registry]",
+        "DELETE FROM [_].[Bookmark]",
+        "DELETE FROM [_].[LoadStatus]",
+        "DELETE FROM [_].[TestStatus]",
+    ]
+    for statement in result.before_reset:
+        catalogue.execute(statement)
+    for table in (BOOKMARK, LOAD_STATUS, TEST_STATUS):
+        assert catalogue.held(table) == ["Sales"]
+    assert runtime_row_counts(catalogue, result) == {
+        "Bookmark": 0,
+        "LoadStatus": 0,
+        "TestStatus": 0,
+    }

@@ -43,9 +43,9 @@ class RunNode:
     #: Its place supplies the workspace the node runs in and the catalogue that
     #: records it; ``logical_id`` and ``physical_target`` stay local to it.
     owner: str | None = None
-    #: A load only: its declared ``On failure``, or ``None`` to take the
+    #: A load only: its declared ``Fault tolerance``, or ``None`` to take the
     #: run's.
-    on_failure: str | None = None
+    fault_tolerance: str | None = None
 
     @property
     def sort_key(self) -> tuple[str, str, str, str, str]:
@@ -160,7 +160,7 @@ def _load_graph(request, state) -> RunGraph:
                 direct_lake=node.direct_lake,
                 role="load",
                 owner=node.owner,
-                on_failure=node.on_failure,
+                fault_tolerance=node.fault_tolerance,
             )
             for node in dag.nodes
         ),

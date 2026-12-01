@@ -38,6 +38,8 @@ File key: "**/*.csv"
 Incremental: {str(self.incremental).lower()}
 
 Static: {str(self.static).lower()}
+
+Reject percentage threshold: 100
 """.strip(),
             language=PYTHON,
         )

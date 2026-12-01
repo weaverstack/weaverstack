@@ -652,9 +652,18 @@ INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         SEMANTIC_MODEL_TABLE.name: frozenset({"Table ordinal"}),
         TABLE_DICTIONARY.name: frozenset(
-            {"On rejects", "Comparison exclusions", "On failure"}
+            {
+                "Comparison exclusions",
+                "Delete percentage threshold",
+                "Update percentage threshold",
+                "Stability row threshold",
+                "Reject percentage threshold",
+                "Fault tolerance",
+            }
         ),
-        FOLDER_DICTIONARY.name: frozenset({"On rejects", "On failure"}),
+        FOLDER_DICTIONARY.name: frozenset(
+            {"Reject percentage threshold", "Fault tolerance"}
+        ),
     }
 )
 

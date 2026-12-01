@@ -397,26 +397,55 @@ def _behaviour() -> tuple[CatalogueColumn, ...]:
     )
 
 
-def _on_rejects(*, rejected: str, owner: str) -> CatalogueColumn:
-    return CatalogueColumn(
-        "on_rejects",
-        description=(
-            f"What a fault-tolerant load does when a {rejected} is rejected: "
-            f"continue sets it aside and publishes the rest; abort leaves the "
-            f"{owner} unchanged, as a load without fault tolerance always does. "
-            "Null where nothing is loaded."
+def _stability_thresholds() -> tuple[CatalogueColumn, ...]:
+    return (
+        CatalogueColumn(
+            "delete_percentage_threshold",
+            BIGINT,
+            description=(
+                "The largest percentage of the target's rows a load may delete "
+                "before it refuses. Null where nothing is loaded."
+            ),
+        ),
+        CatalogueColumn(
+            "update_percentage_threshold",
+            BIGINT,
+            description=(
+                "The largest percentage of the target's rows a load may update "
+                "before it refuses. Null where nothing is loaded."
+            ),
+        ),
+        CatalogueColumn(
+            "stability_row_threshold",
+            BIGINT,
+            description=(
+                "How many rows the target holds before the delete and update "
+                "thresholds apply. Null where nothing is loaded."
+            ),
         ),
     )
 
 
-def _on_failure() -> CatalogueColumn:
+def _reject_threshold(*, rejected: str, owner: str) -> CatalogueColumn:
     return CatalogueColumn(
-        "on_failure",
+        "reject_percentage_threshold",
+        BIGINT,
         description=(
-            "What a failed load does to the rest of a fault-tolerant run: "
-            "continue runs its dependants on its last published state, block "
-            "blocks them, stop starts no new work. Null where it was not "
-            "declared, so the run decides, or where nothing is loaded."
+            f"The largest percentage of staged {rejected}s a fault-tolerant load "
+            f"may reject and still publish the rest; over it the {owner} is left "
+            "unchanged. Null where nothing is loaded."
+        ),
+    )
+
+
+def _fault_tolerance() -> CatalogueColumn:
+    return CatalogueColumn(
+        "fault_tolerance",
+        description=(
+            "What a failed load does to the rest of the run: continue runs its "
+            "dependants on its last published state, block leaves everything "
+            "beneath it out of the run, stop starts no new work. Null where it "
+            "was not declared, so the run decides, or where nothing is loaded."
         ),
     )
 
@@ -554,8 +583,9 @@ TABLE_DICTIONARY = CatalogueTable(
             ),
         ),
         *_behaviour(),
-        _on_rejects(rejected="row", owner="table"),
-        _on_failure(),
+        *_stability_thresholds(),
+        _reject_threshold(rejected="row", owner="table"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )
@@ -578,8 +608,8 @@ FOLDER_DICTIONARY = CatalogueTable(
             description="The glob patterns Weaver manages, in declared order.",
         ),
         *_behaviour(),
-        _on_rejects(rejected="file", owner="folder"),
-        _on_failure(),
+        _reject_threshold(rejected="file", owner="folder"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )

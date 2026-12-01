@@ -728,6 +728,47 @@ def test_pending_and_blocked_are_yellow_without_success_ticks(monkeypatch):
 
 
 @weaver_test()
+def test_a_pruned_node_is_counted_and_names_the_failure_that_caused_it(monkeypatch):
+    import io
+    import sys
+    from dataclasses import replace
+
+    from weaver.load_report import PRUNED
+    from weaver.run.result import DEPENDENCY_PRUNED, warning
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    base = _report().nodes[0]
+    said = "Not run, and nothing recorded: Lakehouse/Sales/Tables/Sales.Order failed"
+    report = replace(
+        _report(),
+        status=TASK_FAILED,
+        nodes=(
+            replace(base, node_id="failed", status=FAILED, result=None),
+            replace(
+                base,
+                node_id="pruned",
+                status=PRUNED,
+                executed=False,
+                result=None,
+                messages=(warning(DEPENDENCY_PRUNED, said),),
+            ),
+        ),
+    )
+    output = Terminal()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    _cli_module()._print_load(report)
+
+    printed = output.getvalue()
+    assert "\x1b[33mpruned" in printed
+    assert said in printed
+    assert "1 not run beneath a failure" in printed
+
+
+@weaver_test()
 def test_zero_failed_and_blocked_load_counts_are_not_attention_coloured(monkeypatch):
     import io
     import sys
@@ -809,6 +850,7 @@ def test_json_renders_the_whole_report(recorded, capsys):
         "succeeded_with_rejects": 0,
         "failed": 0,
         "blocked": 0,
+        "pruned": 0,
         "skipped": 0,
     }
 

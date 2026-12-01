@@ -14,8 +14,9 @@ row, and the outcomes that declaration can produce:
 
     intolerant   nothing is written, and the rejects say why
     tolerant     the survivors load, and the rejects stand beside them
-    abort        ``On rejects: abort`` in a tolerant run: nothing is written,
-                 and the refusal is returned rather than raised
+    over         5 of 9 rejected, over the default 5% reject threshold, in a
+                 tolerant run: nothing is written, and the refusal is
+                 returned rather than raised
 
 Then ``Comparison exclusions``: a provenance column moved on its own changes no
 row, and moved with a compared change is written with it.
@@ -147,17 +148,19 @@ COLUMNS = ["Customer id", "Customer name", "Email", "Region id", "External ref"]
 TYPES = ["string", "string", "string", "int", "string"]
 WORKING = ("_Staging", "_Reject", "_Delete", "_Upsert", "_Change", "_StagingKeep")
 
+# Tolerates any share of rejects, so the survivors load.
 contract = LoadContract.from_document(
-    parse_document(HEADER.format(schema=SCHEMA, object=OBJECT), language=PYTHON)
-)
-aborting = LoadContract.from_document(
     parse_document(
         HEADER.format(schema=SCHEMA, object=OBJECT).replace(
             "Primary key: Customer id",
-            "Primary key: Customer id\n\nOn rejects: abort",
+            "Primary key: Customer id\n\nReject percentage threshold: 100",
         ),
         language=PYTHON,
     )
+)
+# The default threshold, 5%, which five rejects of nine exceed.
+aborting = LoadContract.from_document(
+    parse_document(HEADER.format(schema=SCHEMA, object=OBJECT), language=PYTHON)
 )
 excluding = LoadContract.from_document(
     parse_document(
@@ -360,7 +363,7 @@ try:
     seen["intolerant_artefacts"] = artefacts()
     seen["intolerant_held"] = held()
 
-    # The same source, declaring abort, in a tolerant run: still nothing.
+    # The same source at the default threshold, in a tolerant run: nothing.
     seen["aborted"] = run(True, aborting)
     seen["aborted_contents"] = contents()
 
@@ -454,12 +457,15 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(seen
     assert seen["intolerant_artefacts"] == ["_Reject", "_Staging"]
     assert seen["intolerant_held"] == []
 
-    # Aborted, though the run tolerates failure: nothing written, and the
+    # Over the threshold, though the run tolerates failure: nothing written, and the
     # refusal returned rather than raised.
     aborted = seen["aborted"]["result"]
     assert seen["aborted"]["raised"] is None
     assert aborted["is_refusal"] is True
-    assert "On rejects is abort" in aborted["error_message"]
+    assert aborted["error_message"] == (
+        "5 of 9 rows were rejected, 55.6%, over the 5% reject threshold; "
+        "the target was not modified"
+    )
     assert (aborted["rows_read"], aborted["rows_rejected"]) == (9, 5)
     assert seen["aborted_contents"] == []
 

@@ -25,7 +25,6 @@ from .delta_sql import (
     violation_predicate,
 )
 from .load_contract import (
-    ABORTED_MESSAGE,
     REASON_BLANK_PK,
     REASON_DUPLICATE_PK,
     REJECTION_REASON,
@@ -299,17 +298,6 @@ def _reconcile(
         # the survivors and reports what it left out. Written before the purge,
         # which supersedes the relation that says what the source proposed.
         keep(staging=staging_view, reject=reject_view)
-        if contract.aborts_on_rejects:
-            # Declared by the table, so fault tolerance decides only whether
-            # the refusal is raised or returned, as at the stability gate.
-            refused = LoadResult.refusal(
-                ABORTED_MESSAGE, rows_read=rows_read, rows_rejected=rows_rejected
-            )
-            if not fault_tolerant:
-                raise LoadError(
-                    f"{contract.qualified}: {ABORTED_MESSAGE}", result=refused
-                )
-            return refused
         if not fault_tolerant:
             # Nothing has been written, so refusing is a decision not to start
             # rather than an unwind.
@@ -320,6 +308,15 @@ def _reconcile(
                     rows_read=rows_read,
                     rows_rejected=rows_rejected,
                 ),
+            )
+        breach = contract.rejects_breach(staged=rows_read, rejected=rows_rejected)
+        if breach:
+            # Refused as a stability breach is, and nothing waives it. Only a
+            # fault-tolerant run reaches here, so the refusal is returned.
+            return LoadResult.refusal(
+                BREACH_MESSAGE.format(reason=breach),
+                rows_read=rows_read,
+                rows_rejected=rows_rejected,
             )
         staging_view, rows_accepted = _purge_staging(
             spark, held, names["target"], staging_view, contract, columns, signature

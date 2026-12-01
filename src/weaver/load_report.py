@@ -22,6 +22,8 @@ SUCCEEDED_WITH_REJECTS = "succeeded_with_rejects"
 FAILED = "failed"
 #: An upstream dependency failed or could not be validated.
 BLOCKED = "blocked"
+#: Left out of the run beneath a failure, and recorded nowhere.
+PRUNED = "pruned"
 #: Omitted by planning or execution policy. Dependency failures use ``blocked``.
 SKIPPED = "skipped"
 
@@ -32,6 +34,7 @@ EXECUTION_STATUSES = (
     SUCCEEDED_WITH_REJECTS,
     FAILED,
     BLOCKED,
+    PRUNED,
     SKIPPED,
 )
 
@@ -251,7 +254,7 @@ def final_status(nodes: tuple[LoadNodeReport, ...], *, dry_run: bool) -> str:
             if any(status in (INVALID, BLOCKED) for status in statuses)
             else TASK_SUCCEEDED
         )
-    bad = [status for status in statuses if status in (FAILED, BLOCKED)]
+    bad = [status for status in statuses if status in (FAILED, BLOCKED, PRUNED)]
     good = [
         status
         for status in statuses
@@ -270,6 +273,7 @@ def final_status(nodes: tuple[LoadNodeReport, ...], *, dry_run: bool) -> str:
 
 __all__ = [
     "BLOCKED",
+    "PRUNED",
     "DAG_CYCLE",
     "DEPENDENCY_BLOCKED",
     "DEPENDENCY_EXTERNAL",

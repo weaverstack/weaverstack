@@ -92,9 +92,9 @@ class LoadNode:
     direct_lake: bool = False
     #: The catalogue that owns this node, when several are joined.
     owner: str | None = None
-    #: A load only: its declared ``On failure``, or ``None`` to take the
+    #: A load only: its declared ``Fault tolerance``, or ``None`` to take the
     #: run's.
-    on_failure: str | None = None
+    fault_tolerance: str | None = None
 
     @property
     def sort_key(self) -> tuple[str, str, str, str]:
@@ -528,7 +528,7 @@ class _Planner:
                 }
                 == {"directLake"},
                 owner=owner,
-                on_failure=installed.on_failure,
+                fault_tolerance=installed.fault_tolerance,
             )
             self.nodes[node_id] = node
         return node

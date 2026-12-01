@@ -243,7 +243,10 @@ Python reach Fabric through `Session.execute_source`: a self-contained program
 with the named Lakehouse attached, which imports no Weaver and so needs no
 published Environment, and is never resubmitted. A notebook attached to another
 Lakehouse refuses it. Each result is limited where it runs; DAX is limited after
-Power BI returns it.
+Power BI returns it. T-SQL rows stream (`execute_stream`): they are fetched in
+batches sized by the result's declared column widths, because `mssql-python`
+binds every column's width for each row a fetch asks for, and `--json` writes
+each batch before the next is read.
 
 The fast suite runs against a `TestSession`: a real implementation of the Session
 contract that records what a host was asked to do and does not interpret it. It

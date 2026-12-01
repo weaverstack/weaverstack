@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -21,12 +22,36 @@ class ProcedureResult:
 
 
 @dataclass(frozen=True)
-class LimitedRows:
-    """One result set read to a row limit; ``truncated`` when it had more."""
+class ResultColumns:
+    """A result set begins; its rows follow in :class:`ResultRows` batches."""
 
     columns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResultRows:
+    """The next rows of the current result set, in order."""
+
     rows: tuple[tuple[Any, ...], ...]
+
+
+@dataclass(frozen=True)
+class ResultEnd:
+    """The current result set ends; ``truncated`` when it had rows past the limit."""
+
     truncated: bool = False
+
+
+ResultEvent = ResultColumns | ResultRows | ResultEnd
+
+#: Bytes one fetch may ask the driver to bind. ``mssql-python`` allocates a
+#: buffer of every column's declared width for each row a ``fetchmany`` asks
+#: for before it returns any, so a batch is sized by the result's widths.
+FETCH_BYTES = 16 * 1024 * 1024
+#: Rows one fetch asks for, however narrow the result.
+FETCH_ROWS = 1_000
+#: Declared widths above this are fetched a row at a time by the driver.
+_BOUND_WIDTH = 8_000
 
 
 class SqlExecutor(Protocol):
@@ -48,9 +73,9 @@ class SqlExecutor(Protocol):
         self, statement: str, parameters: Sequence[object] | None = None
     ) -> tuple[tuple[SqlRow, ...], ...]: ...
 
-    def query_limited(
+    def stream_limited(
         self, statement: str, *, limit: int
-    ) -> tuple[LimitedRows, ...]: ...
+    ) -> Iterator[ResultEvent]: ...
 
     def call_procedure(
         self,
@@ -119,15 +144,20 @@ class PooledSqlExecutor:
         )
         return tuple(tuple(rows) for rows in sets)
 
-    def query_limited(self, statement: str, *, limit: int) -> tuple[LimitedRows, ...]:
-        """Every result set in order, each read to at most ``limit`` rows.
+    def stream_limited(self, statement: str, *, limit: int) -> Iterator[ResultEvent]:
+        """Run ``statement`` once and yield every result set as it is read.
 
-        Rows past the limit are never fetched; a set that had more says so.
+        Each set is read in batches of bounded size to at most ``limit`` rows,
+        plus one row to learn whether it had more. Rows past that are never
+        fetched. The connection is held until the stream ends, and the batch
+        commits only when it is read to the end; a stream closed early rolls
+        back and discards the connection.
         """
 
-        return tuple(
-            self._run(statement, parameters=None, query=True, drain=False, limit=limit)
-        )
+        with self._cursor("query") as (connection, cursor):
+            cursor.execute(statement)
+            yield from _limited_events(cursor, limit)
+            connection.commit()
 
     def call_procedure(
         self,
@@ -203,34 +233,45 @@ class PooledSqlExecutor:
         drain: bool,
         last_result_set: bool = False,
         all_result_sets: bool = False,
-        limit: int | None = None,
     ):
+        with self._cursor("query" if query else "SQL execution") as (
+            connection,
+            cursor,
+        ):
+            if parameters is None:
+                cursor.execute(statement)
+            else:
+                cursor.execute(statement, tuple(parameters))
+
+            if query:
+                if all_result_sets:
+                    rows = _every_result_set(cursor)
+                elif last_result_set:
+                    rows = _final_rows(cursor)
+                else:
+                    rows = _rows(cursor)
+                connection.commit()
+                return rows
+
+            if drain:
+                _drain(cursor)
+            connection.commit()
+            return None
+
+    @contextmanager
+    def _cursor(self, operation: str):
+        """A leased connection and a new cursor on it.
+
+        A failure, or a caller that stops early, rolls back and discards the
+        connection, so an unread result or open transaction is never reused.
+        """
+
         with self.pool.lease() as lease:
             connection = lease.connection
             cursor = None
             try:
                 cursor = connection.cursor()
-                if parameters is None:
-                    cursor.execute(statement)
-                else:
-                    cursor.execute(statement, tuple(parameters))
-
-                if query:
-                    if limit is not None:
-                        rows = _limited_result_sets(cursor, limit)
-                    elif all_result_sets:
-                        rows = _every_result_set(cursor)
-                    elif last_result_set:
-                        rows = _final_rows(cursor)
-                    else:
-                        rows = _rows(cursor)
-                    connection.commit()
-                    return rows
-
-                if drain:
-                    _drain(cursor)
-                connection.commit()
-                return None
+                yield connection, cursor
             except SqlError:
                 lease.discard()
                 _rollback(connection)
@@ -238,11 +279,14 @@ class PooledSqlExecutor:
             except Exception as exc:
                 lease.discard()
                 _rollback(connection)
-                operation = "query" if query else "SQL execution"
                 error = SqlOutcomeUnknown if _response_lost(exc) else SqlExecutionError
                 raise error(
                     f"{operation} failed on {self.pool.endpoint}: {exc}"
                 ) from exc
+            except BaseException:
+                lease.discard()
+                _rollback(connection)
+                raise
             finally:
                 if cursor is not None:
                     try:
@@ -339,21 +383,43 @@ def _every_result_set(cursor) -> list[list[SqlRow]]:
             return sets
 
 
-def _limited_result_sets(cursor, limit: int) -> list[LimitedRows]:
-    sets: list[LimitedRows] = []
+def _limited_events(cursor, limit: int) -> Iterator[ResultEvent]:
+    """Every result set, each fetched in bounded batches to ``limit`` + 1 rows."""
+
     while True:
-        if cursor.description is not None:
-            columns = tuple(column[0] for column in cursor.description)
-            rows = cursor.fetchmany(limit + 1)
-            sets.append(
-                LimitedRows(
-                    columns=columns,
-                    rows=tuple(tuple(row) for row in rows[:limit]),
-                    truncated=len(rows) > limit,
-                )
-            )
+        description = cursor.description
+        if description is not None:
+            yield ResultColumns(tuple(column[0] for column in description))
+            batch = fetch_rows(description)
+            read = 0
+            while read <= limit:
+                rows = cursor.fetchmany(min(batch, limit + 1 - read))
+                if not rows:
+                    break
+                kept = rows[: limit - read]
+                read += len(rows)
+                if kept:
+                    yield ResultRows(tuple(tuple(row) for row in kept))
+            yield ResultEnd(truncated=read > limit)
         if not cursor.nextset():
-            return sets
+            return
+
+
+def fetch_rows(description) -> int:
+    """Rows one fetch may ask for, so the driver binds at most :data:`FETCH_BYTES`.
+
+    A column's declared width is ``description`` item 3. An unknown or
+    unbounded width is a value the driver fetches a row at a time.
+    """
+
+    row_bytes = 0
+    for column in description:
+        width = column[3] if len(column) > 3 else None
+        if not isinstance(width, int) or not 0 < width <= _BOUND_WIDTH:
+            width = 0
+        # Up to four bytes a character, a terminator and a length indicator.
+        row_bytes += 4 * (width + 1) + 8
+    return max(1, min(FETCH_ROWS, FETCH_BYTES // max(row_bytes, 1)))
 
 
 def _drain(cursor) -> None:

@@ -1977,9 +1977,11 @@ def _test_mapping(report, *, targeted: bool) -> dict:
 
 
 def handle_execute(args: argparse.Namespace) -> int:
+    from weaver.operations.execute import execute_stream
+
     workspace = _resolve_workspace(args)
     with _running_session(args, workspace) as opened:
-        result = weaver.execute(
+        with execute_stream(
             args.engine,
             args.item,
             args.source_text,
@@ -1987,12 +1989,103 @@ def handle_execute(args: argparse.Namespace) -> int:
             limit=args.limit,
             session=opened,
             **_command_context(workspace, catalogue=False),
-        )
-    if args.json:
-        print(_json_document(result.to_mapping()))
-    else:
-        print(render_execute(result))
+        ) as streamed:
+            if not args.json:
+                result = streamed.collect()
+            else:
+                written = _ExecuteJson(sys.stdout)
+                try:
+                    written.write(streamed)
+                except WeaverError as exc:
+                    if not written.started:
+                        raise
+                    # The document on stdout is already incomplete.
+                    print(file=sys.stdout, flush=True)
+                    _render_error(exc)
+                    return 1
+                return 0
+    print(render_execute(result))
     return 0
+
+
+class _ExecuteJson:
+    """Write an execute result as the JSON ``to_mapping`` gives, row by row.
+
+    The document matches ``_json_document(result.to_mapping())`` exactly, and
+    holds one batch of rows at a time.
+    """
+
+    def __init__(self, out) -> None:
+        import json
+
+        self.out = out
+        self.started = False
+        self._encode = json.JSONEncoder(indent=2, default=_json_value).encode
+        self._scalar = json.JSONEncoder(default=_json_value).encode
+
+    def write(self, streamed) -> None:
+        head = {
+            "status": "succeeded",
+            "engine": streamed.engine,
+            "item": streamed.item,
+            "target": streamed.target,
+            "limit": streamed.limit,
+        }
+        sets = iter(streamed.result_sets)
+        first = next(sets, None)
+        self._put("{\n")
+        for key, value in head.items():
+            self._put(f"  {self._dumps(key, 1)}: {self._dumps(value, 1)},\n")
+        self._put('  "result_sets": [')
+        if first is not None:
+            self._result_set(first, leading="\n")
+            for each in sets:
+                self._result_set(each, leading=",\n")
+            self._put("\n  ]")
+        else:
+            self._put("]")
+        tail: dict = {"seconds": round(streamed.seconds, 3)}
+        if streamed.output is not None:
+            tail["output"] = streamed.output
+            tail["output_truncated"] = streamed.output_truncated
+        for key, value in tail.items():
+            self._put(f",\n  {self._dumps(key, 1)}: {self._dumps(value, 1)}")
+        self._put("\n}\n")
+        self.out.flush()
+
+    def _result_set(self, each, *, leading: str) -> None:
+        columns = self._dumps(list(each.columns), 3)
+        self._put(f'{leading}    {{\n      "columns": {columns},\n      "rows": [')
+        separator = "\n"
+        for batch in each.batches():
+            pieces = []
+            for row in batch:
+                pieces.append(f"{separator}        {self._row(row)}")
+                separator = ",\n"
+            self._put("".join(pieces))
+        self._put("]" if separator == "\n" else "\n      ]")
+        truncated = self._dumps(each.truncated, 3)
+        self._put(f',\n      "truncated": {truncated}\n    }}')
+
+    def _dumps(self, value, depth: int) -> str:
+        return self._encode(value).replace("\n", "\n" + "  " * depth)
+
+    def _row(self, row) -> str:
+        # As _dumps(list(row), 4). A scalar cell renders the same without
+        # indentation, through the faster encoder.
+        if not row:
+            return "[]"
+        cells = ",\n          ".join(
+            self._dumps(value, 5)
+            if isinstance(value, (list, tuple, dict))
+            else self._scalar(value)
+            for value in row
+        )
+        return f"[\n          {cells}\n        ]"
+
+    def _put(self, text: str) -> None:
+        self.started = True
+        self.out.write(text)
 
 
 def render_execute(result) -> str:

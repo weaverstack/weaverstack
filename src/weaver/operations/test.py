@@ -520,7 +520,13 @@ def execute_source_test(
             collect=collect,
             concurrency=concurrency,
         )
-    return _reported(nodes=nodes, started=started, workflow_id=None)
+    return _reported(
+        nodes=nodes,
+        started=started,
+        workflow_id=None,
+        dry_run=dry_run,
+        workspace=workspace,
+    )
 
 
 def _named(validations, names: Sequence[str]):
@@ -577,6 +583,8 @@ def execute_test(session, *, workspace, runner, started) -> ValidationRunReport:
         started=started,
         workflow_id=None if record is None else record.workflow_id,
         catalogues=result.catalogues,
+        dry_run=runner.request.dry_run,
+        workspace=workspace,
     )
 
 
@@ -686,6 +694,8 @@ def _reported(
     started: datetime,
     workflow_id: str | None,
     catalogues: tuple[str, ...] = (),
+    dry_run: bool = False,
+    workspace=None,
 ) -> ValidationRunReport:
     return ValidationRunReport(
         status=run_status(nodes),
@@ -694,6 +704,12 @@ def _reported(
         started_at=started.isoformat(),
         finished_at=datetime.now(timezone.utc).isoformat(),
         catalogues=catalogues,
+        dry_run=dry_run,
+        workspace=(
+            None
+            if workspace is None
+            else str(getattr(workspace, "workspace", workspace))
+        ),
     )
 
 

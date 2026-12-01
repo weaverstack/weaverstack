@@ -54,6 +54,9 @@ DROPPED_DATA = "dropped_data"
 DROPPED_DEFINITION = "dropped_definition"
 CREATED = "created"
 UPDATED = "updated"
+LOADED = "loaded"
+REFRESHED = "refreshed"
+RUN = "run"
 MATERIALISED = "materialised"
 BORROWED = "borrowed"
 KEPT = "kept"
@@ -64,6 +67,9 @@ CONSEQUENCES = {
     DROPPED_DEFINITION: "Drop, definition only",
     CREATED: "Create",
     UPDATED: "Update",
+    LOADED: "Load",
+    REFRESHED: "Refresh",
+    RUN: "Run",
     MATERIALISED: "Materialise (source kept)",
     BORROWED: "Borrow from the source",
     KEPT: "Keep",
@@ -98,6 +104,8 @@ KIND_NOUNS = {
     "load_status": ("load status", "load statuses"),
     "test_status": ("test status", "test statuses"),
     "log_entry": ("log entry", "log entries"),
+    "test": ("test", "tests"),
+    "assumption": ("assumption", "assumptions"),
     "load_statistic": ("load statistic", "load statistics"),
 }
 

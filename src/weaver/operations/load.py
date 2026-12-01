@@ -395,6 +395,14 @@ def run_load(
     report = session.execute_run(run, workspace=workspace)
     if left:
         report = replace(report, messages=(*report.messages, *left))
+    if dry_run:
+        report = _with_left_out(
+            report,
+            state,
+            items,
+            stale=stale,
+            narrowed=bool(names or ancestors or descendants),
+        )
     if not fault_tolerant and not dry_run:
         _raise_for_failure(report)
     return report
@@ -550,9 +558,35 @@ def run_joined_load(
     report = session.execute_run(run, workspace=spark_workspace)
     if left:
         report = replace(report, messages=(*report.messages, *left))
+    if dry_run:
+        report = _with_left_out(
+            report,
+            state,
+            items,
+            stale=stale,
+            narrowed=bool(names or ancestors or descendants),
+        )
     if not fault_tolerant and not dry_run:
         _raise_for_failure(report)
     return report
+
+
+def _with_left_out(report, state, items, *, stale: bool, narrowed: bool):
+    """A dry run's report, with the requested loadables its plan leaves out."""
+
+    from ..joined_dag import local, owner_of
+
+    planned = {(node.catalogue, node.logical_id) for node in report.nodes}
+    left = tuple(
+        str(node.identity)
+        for node in state.installed.loadables(items=tuple(items))
+        if (owner_of(node.identity), str(local(node.identity))) not in planned
+    )
+    if stale:
+        reason = "up to date or not selected" if narrowed else "up to date"
+    else:
+        reason = "not selected" if narrowed else None
+    return replace(report, left_out=left, left_out_reason=reason)
 
 
 def _stale_across(session, state, items, *, as_of):

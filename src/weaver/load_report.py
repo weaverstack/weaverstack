@@ -6,7 +6,7 @@ execution statuses.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from .representation import ReportAlias
@@ -173,10 +173,25 @@ class LoadRunReport(ReportAlias):
     #: The catalogues a run across several read, in the order given. Each node
     #: names the one that recorded it.
     catalogues: tuple[str, ...] = ()
+    #: A dry run only: the loadable objects of the requested items the plan
+    #: leaves out, and why. Read by :meth:`summary`; not part of the mapping.
+    left_out: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    left_out_reason: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def succeeded(self) -> bool:
         return self.status in (TASK_SUCCEEDED, TASK_SUCCEEDED_WITH_REJECTS)
+
+    def summary(self) -> str:
+        """The dry run's plan: what each item loads, and in what order."""
+
+        from .dry_run import render_plan
+        from .load_preview import load_frame
+
+        return render_plan(load_frame(self))
+
+    def __str__(self) -> str:
+        return self.summary() if self.dry_run else repr(self)
 
     @property
     def by_node(self) -> Mapping[str, LoadNodeReport]:

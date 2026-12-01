@@ -685,7 +685,7 @@ def test_a_load_for_another_workspace_stages_in_that_workspace_s_lakehouse(
     assert homes == ["Raw_LH"]
 
 
-# --- a load declared On violation: abort ---------------------------------------
+# --- a load declared On rejects: abort -----------------------------------------
 
 #: What either engine hands back when a declared abort refused one duplicate key.
 ABORTED = LoadResult.refusal(ABORTED_MESSAGE, rows_read=3, rows_rejected=1)

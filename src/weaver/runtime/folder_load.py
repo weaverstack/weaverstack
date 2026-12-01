@@ -51,8 +51,7 @@ INTOLERANT_MESSAGE = (
 )
 TOLERATED_MESSAGE = "staged files were rejected and excluded from the load"
 FOLDER_ABORTED_MESSAGE = (
-    "staged files were rejected and On violation is abort, so the folder was not "
-    "modified"
+    "staged files were rejected and On rejects is abort, so the folder was not modified"
 )
 
 
@@ -103,7 +102,7 @@ def load_folder(
     _reset_reject_evidence(reject)
     _keep_reject_evidence(rejected, staging, reject)
 
-    if rejected and contract.aborts_on_violation:
+    if rejected and contract.aborts_on_rejects:
         refused = LoadResult.refusal(
             FOLDER_ABORTED_MESSAGE, rows_read=rows_read, rows_rejected=len(rejected)
         )

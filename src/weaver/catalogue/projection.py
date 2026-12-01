@@ -280,8 +280,8 @@ def project_item_catalogue(
                     **described,
                     "file_key": column_set(source.document.file_keys),
                     **_behaviour(source),
-                    "on_violation": source.document.on_violation,
-                    "fault_tolerance": source.document.fault_tolerance,
+                    "on_rejects": source.document.on_rejects,
+                    "on_failure": source.document.on_failure,
                     "signature": signature,
                 }
             )
@@ -299,10 +299,8 @@ def project_item_catalogue(
                     "comparison_columns": _comparison_columns(source.document),
                     "comparison_exclusions": _comparison_exclusions(source.document),
                     **_behaviour(source),
-                    "on_violation": (source.document.on_violation if loaded else None),
-                    "fault_tolerance": (
-                        source.document.fault_tolerance if loaded else None
-                    ),
+                    "on_rejects": (source.document.on_rejects if loaded else None),
+                    "on_failure": (source.document.on_failure if loaded else None),
                     "signature": signature,
                 }
             )

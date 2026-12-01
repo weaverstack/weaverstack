@@ -69,14 +69,15 @@ DELETE_THRESHOLD = "Delete percentage threshold"
 UPDATE_THRESHOLD = "Update percentage threshold"
 STABILITY_ROWS = "Stability row threshold"
 
-#: What a load does with its safe rows when any incoming row (or, for a Folder,
-#: any staged file) is rejected. ``reject`` keeps the rejects and lets the run's
-#: fault tolerance decide whether the safe rows publish. ``abort`` refuses the
-#: whole load, so a partial result never publishes whatever the run allows.
-ON_VIOLATION = "On violation"
-ON_VIOLATION_REJECT = "reject"
-ON_VIOLATION_ABORT = "abort"
-ON_VIOLATION_VALUES = (ON_VIOLATION_REJECT, ON_VIOLATION_ABORT)
+#: What a fault-tolerant run does with a load's accepted rows when any incoming
+#: row (or, for a Folder, any staged file) is rejected. ``continue`` keeps the
+#: rejects and publishes the accepted rows. ``abort`` refuses the whole load, so
+#: a partial result never publishes. A run without fault tolerance refuses any
+#: rejected row whatever is declared.
+ON_REJECTS = "On rejects"
+ON_REJECTS_CONTINUE = "continue"
+ON_REJECTS_ABORT = "abort"
+ON_REJECTS_VALUES = (ON_REJECTS_CONTINUE, ON_REJECTS_ABORT)
 
 #: What a failed load of this object does to the rest of a fault-tolerant run.
 #: ``continue``: its dependants run on its last published state. ``block``: its
@@ -84,14 +85,14 @@ ON_VIOLATION_VALUES = (ON_VIOLATION_REJECT, ON_VIOLATION_ABORT)
 #: work starts anywhere in the run. Undeclared, the object takes the run's own
 #: choice: ``continue`` when the run is fault tolerant, ``stop`` otherwise. A run
 #: without fault tolerance stops on any failure, whatever is declared.
-FAULT_TOLERANCE = "Fault tolerance"
-FAULT_TOLERANCE_CONTINUE = "continue"
-FAULT_TOLERANCE_BLOCK = "block"
-FAULT_TOLERANCE_STOP = "stop"
-FAULT_TOLERANCE_VALUES = (
-    FAULT_TOLERANCE_CONTINUE,
-    FAULT_TOLERANCE_BLOCK,
-    FAULT_TOLERANCE_STOP,
+ON_FAILURE = "On failure"
+ON_FAILURE_CONTINUE = "continue"
+ON_FAILURE_BLOCK = "block"
+ON_FAILURE_STOP = "stop"
+ON_FAILURE_VALUES = (
+    ON_FAILURE_CONTINUE,
+    ON_FAILURE_BLOCK,
+    ON_FAILURE_STOP,
 )
 
 #: Whether Weaver installs a load for this table. True unless declared otherwise.
@@ -144,8 +145,7 @@ _DATA_OBJECT_KEYS = (
 _VALIDATION_KEYS = DOCUMENT_KEYS | DEPENDENCY_KEYS
 
 _KIND_KEYS = {
-    FOLDER: _DATA_OBJECT_KEYS
-    | {"File key", "Incremental", ON_VIOLATION, FAULT_TOLERANCE},
+    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental", ON_REJECTS, ON_FAILURE},
     TABLE: _DATA_OBJECT_KEYS
     | {
         "Schema",
@@ -164,8 +164,8 @@ _KIND_KEYS = {
         DELETE_THRESHOLD,
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
-        ON_VIOLATION,
-        FAULT_TOLERANCE,
+        ON_REJECTS,
+        ON_FAILURE,
     },
     # A view's keys are logical: it stores no rows, so they describe the shape of
     # the result rather than constraining storage. They are declared so the model
@@ -478,11 +478,11 @@ class WeaverDocument:
     stability_rows: int = DEFAULT_STABILITY_ROWS
     file_keys: tuple[str, ...] = ()
     is_incremental: bool = False
-    #: ``reject`` or ``abort``; see :data:`ON_VIOLATION`.
-    on_violation: str = ON_VIOLATION_REJECT
+    #: ``continue`` or ``abort``; see :data:`ON_REJECTS`.
+    on_rejects: str = ON_REJECTS_CONTINUE
     #: ``continue``, ``block`` or ``stop``, or ``None`` to take the run's
-    #: choice; see :data:`FAULT_TOLERANCE`.
-    fault_tolerance: str | None = None
+    #: choice; see :data:`ON_FAILURE`.
+    on_failure: str | None = None
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
@@ -734,8 +734,8 @@ def parse_document(text: str, *, language: str) -> SesDocument:
     has_load_procedure = _parse_flag_with_default(
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
-    on_violation = _parse_on_violation(loaded)
-    fault_tolerance = _parse_fault_tolerance(loaded)
+    on_rejects = _parse_on_rejects(loaded)
+    on_failure = _parse_on_failure(loaded)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -830,8 +830,8 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         stability_rows=stability_rows,
         file_keys=file_keys,
         is_incremental=is_incremental,
-        on_violation=on_violation,
-        fault_tolerance=fault_tolerance,
+        on_rejects=on_rejects,
+        on_failure=on_failure,
         has_load_procedure=has_load_procedure,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
@@ -1223,22 +1223,22 @@ def _parse_flag_with_default(raw: dict[str, Any], key: str, *, default: bool) ->
     return _parse_bool(raw[key], key)
 
 
-def _parse_on_violation(raw: dict[str, Any]) -> str:
-    if ON_VIOLATION not in raw:
-        return ON_VIOLATION_REJECT
-    value = raw[ON_VIOLATION]
-    if not isinstance(value, str) or value not in ON_VIOLATION_VALUES:
-        raise MetadataError(f"{ON_VIOLATION} must be reject or abort, got {value!r}")
+def _parse_on_rejects(raw: dict[str, Any]) -> str:
+    if ON_REJECTS not in raw:
+        return ON_REJECTS_CONTINUE
+    value = raw[ON_REJECTS]
+    if not isinstance(value, str) or value not in ON_REJECTS_VALUES:
+        raise MetadataError(f"{ON_REJECTS} must be continue or abort, got {value!r}")
     return value
 
 
-def _parse_fault_tolerance(raw: dict[str, Any]) -> str | None:
-    if FAULT_TOLERANCE not in raw:
+def _parse_on_failure(raw: dict[str, Any]) -> str | None:
+    if ON_FAILURE not in raw:
         return None
-    value = raw[FAULT_TOLERANCE]
-    if not isinstance(value, str) or value not in FAULT_TOLERANCE_VALUES:
+    value = raw[ON_FAILURE]
+    if not isinstance(value, str) or value not in ON_FAILURE_VALUES:
         raise MetadataError(
-            f"{FAULT_TOLERANCE} must be continue, block or stop, got {value!r}"
+            f"{ON_FAILURE} must be continue, block or stop, got {value!r}"
         )
     return value
 

@@ -464,12 +464,12 @@ def _reject_refusal(contract: LoadContract) -> str:
 
     The refusal is settled here rather than at the procedure's end, because it
     returns from inside the load body with nothing written. A table declaring
-    ``On violation: abort`` refuses whatever ``@fault_tolerant`` says, which
+    ``On rejects: abort`` refuses whatever ``@fault_tolerant`` says, which
     then decides only whether the refusal is raised or returned, as at the
     stability gate.
     """
 
-    if contract.aborts_on_violation:
+    if contract.aborts_on_rejects:
         message = _escape_literal(ABORTED_MESSAGE)
         condition = "@weaver_rows_rejected > 0"
         raise_when = "@fault_tolerant = 0 and @return_refusal = 0"

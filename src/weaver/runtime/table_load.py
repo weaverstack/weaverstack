@@ -299,7 +299,7 @@ def _reconcile(
         # the survivors and reports what it left out. Written before the purge,
         # which supersedes the relation that says what the source proposed.
         keep(staging=staging_view, reject=reject_view)
-        if contract.aborts_on_violation:
+        if contract.aborts_on_rejects:
             # Declared by the table, so fault tolerance decides only whether
             # the refusal is raised or returned, as at the stability gate.
             refused = LoadResult.refusal(

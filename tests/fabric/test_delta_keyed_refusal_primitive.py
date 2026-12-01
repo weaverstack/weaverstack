@@ -14,7 +14,7 @@ row, and the outcomes that declaration can produce:
 
     intolerant   nothing is written, and the rejects say why
     tolerant     the survivors load, and the rejects stand beside them
-    abort        ``On violation: abort`` in a tolerant run: nothing is written,
+    abort        ``On rejects: abort`` in a tolerant run: nothing is written,
                  and the refusal is returned rather than raised
 
 Then ``Comparison exclusions``: a provenance column moved on its own changes no
@@ -154,7 +154,7 @@ aborting = LoadContract.from_document(
     parse_document(
         HEADER.format(schema=SCHEMA, object=OBJECT).replace(
             "Primary key: Customer id",
-            "Primary key: Customer id\n\nOn violation: abort",
+            "Primary key: Customer id\n\nOn rejects: abort",
         ),
         language=PYTHON,
     )
@@ -459,7 +459,7 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(seen
     aborted = seen["aborted"]["result"]
     assert seen["aborted"]["raised"] is None
     assert aborted["is_refusal"] is True
-    assert "On violation is abort" in aborted["error_message"]
+    assert "On rejects is abort" in aborted["error_message"]
     assert (aborted["rows_read"], aborted["rows_rejected"]) == (9, 5)
     assert seen["aborted_contents"] == []
 

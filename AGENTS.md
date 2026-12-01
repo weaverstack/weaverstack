@@ -772,14 +772,14 @@ node is decided as a serial run decides it, once its upstream has settled, and
 every settlement and catalogue write happens in the thread running
 the run. Without fault tolerance a failure starts nothing more: running nodes
 finish and settle, and nodes not yet started stay pending. In a fault-tolerant
-run a failed load's `Fault tolerance` decides: `continue` (the default) runs its
+run a failed load's `On failure` decides: `continue` (the default) runs its
 readers on its last published state and records them with
 `load_ancestor_unestablished`, `block` blocks its readers, and `stop` starts
 nothing more. A barrier runs past a failed load, so a reader behind a shared
 refresh is judged by the loads it reads (`RunGraph.barrier_reads`), not by the
 refresh. The run option can make a run stricter than a declaration, never
 looser. Without fault tolerance a load with any rejected row refuses and writes
-nothing; in a fault-tolerant run `On violation: reject` publishes the accepted
+nothing; in a fault-tolerant run `On rejects: continue` publishes the accepted
 rows and `abort` still refuses. Two concurrent load
 commands are separate writers of the same catalogue tables, which a Warehouse
 can refuse as an update conflict.

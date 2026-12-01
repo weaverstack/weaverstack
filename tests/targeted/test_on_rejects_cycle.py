@@ -1,15 +1,16 @@
-"""``On violation: abort``: a table or folder that never publishes a partial result.
+"""``On rejects: abort``: a table or folder that never publishes a partial result.
 
 Some tables must not take their safe rows while others are set aside: a ledger,
 a reconciliation, a regulatory return. Only the engineer knows which, so the
-declaration says it, and the run's fault tolerance cannot overrule it.
+declaration says it. A run without fault tolerance refuses any rejected row
+whatever is declared, so the declaration decides only in a fault-tolerant run.
 
 The rule is one branch after reject discovery, before anything is written:
 
 .. code-block:: text
 
-    rejects found ── reject (the default) ── fault tolerance decides, as before
-                  └─ abort ─────────────────── refuse; nothing is written
+    rejects found ── continue (the default) ── publish the accepted rows
+                  └─ abort ──────────────────── refuse; nothing is written
 
 A refusal is the outcome a stability breach already has: ``is_refusal`` on the
 result, ``failed`` in the run and ``Failed`` in the catalogue. The rejected rows
@@ -46,8 +47,8 @@ from weaver.build_bundle.workflow import prepare_repository
 from weaver.catalogue.projection import project_item_catalogue
 from weaver.catalogue.tables import FOLDER_DICTIONARY, TABLE_DICTIONARY
 from weaver.declaration.metadata import (
-    ON_VIOLATION_ABORT,
-    ON_VIOLATION_REJECT,
+    ON_REJECTS_ABORT,
+    ON_REJECTS_CONTINUE,
     PYTHON,
     SQL,
     parse_document,
@@ -91,7 +92,7 @@ File key: "*.csv"
 def _declared(text: str, value=None, *, language: str = PYTHON):
     text = text.strip()
     if value is not None:
-        text += f"\n\nOn violation: {value}"
+        text += f"\n\nOn rejects: {value}"
     return parse_document(text, language=language)
 
 
@@ -99,13 +100,13 @@ def _declared(text: str, value=None, *, language: str = PYTHON):
 
 
 @weaver_test()
-def test_a_table_and_a_folder_reject_unless_they_say_otherwise():
+def test_a_table_and_a_folder_continue_unless_they_say_otherwise():
     table = _declared(TABLE, language=SQL)
     folder = _declared(FOLDER)
 
-    assert table.on_violation == folder.on_violation == ON_VIOLATION_REJECT
-    assert not LoadContract.from_document(table).aborts_on_violation
-    assert not FolderLoadContract.from_document(folder).aborts_on_violation
+    assert table.on_rejects == folder.on_rejects == ON_REJECTS_CONTINUE
+    assert not LoadContract.from_document(table).aborts_on_rejects
+    assert not FolderLoadContract.from_document(folder).aborts_on_rejects
 
 
 @weaver_test()
@@ -113,15 +114,15 @@ def test_abort_reaches_both_load_contracts():
     table = _declared(TABLE, "abort", language=SQL)
     folder = _declared(FOLDER, "abort")
 
-    assert table.on_violation == folder.on_violation == ON_VIOLATION_ABORT
-    assert LoadContract.from_document(table).aborts_on_violation
-    assert FolderLoadContract.from_document(folder).aborts_on_violation
+    assert table.on_rejects == folder.on_rejects == ON_REJECTS_ABORT
+    assert LoadContract.from_document(table).aborts_on_rejects
+    assert FolderLoadContract.from_document(folder).aborts_on_rejects
 
 
 @weaver_test()
-@pytest.mark.parametrize("value", ["skip", "Abort", "true", "[abort]"])
+@pytest.mark.parametrize("value", ["skip", "Abort", "true", "reject", "[abort]"])
 def test_any_other_value_is_refused_by_name(value):
-    with pytest.raises(MetadataError, match="On violation must be reject or abort"):
+    with pytest.raises(MetadataError, match="On rejects must be continue or abort"):
         _declared(TABLE, value, language=SQL)
 
 
@@ -129,7 +130,7 @@ def test_any_other_value_is_refused_by_name(value):
 def test_a_view_cannot_declare_it():
     view = TABLE.replace("Table ID", "View ID").replace("Primary key: Entry id", "")
 
-    with pytest.raises(MetadataError, match="On violation belongs to Folder and Table"):
+    with pytest.raises(MetadataError, match="On rejects belongs to Folder and Table"):
         _declared(view, "abort", language=SQL)
 
 
@@ -142,11 +143,11 @@ def test_an_invalid_value_stops_the_project_from_being_read(tmp_path):
     document = root / "Lakehouse" / "Raw" / "Tables" / "DWG__Customer.py"
     text = document.read_text(encoding="utf-8")
     document.write_text(
-        text.replace("Lineage:", "On violation: discard\n\nLineage:", 1),
+        text.replace("Lineage:", "On rejects: discard\n\nLineage:", 1),
         encoding="utf-8",
     )
 
-    with pytest.raises(WeaverError, match="On violation must be reject or abort"):
+    with pytest.raises(WeaverError, match="On rejects must be continue or abort"):
         with prepare_repository(
             Location(root.as_posix()), source_store=FilesystemStore()
         ):
@@ -158,12 +159,14 @@ def test_changing_it_changes_the_signature_build_compares():
     """A definition change, as every edit to a document is."""
 
     def signed(value: str) -> str:
-        text = f"/*\n{TABLE.strip()}\n\nOn violation: {value}\n*/\nselect 1 as [Entry id];\n"
+        text = (
+            f"/*\n{TABLE.strip()}\n\nOn rejects: {value}\n*/\nselect 1 as [Entry id];\n"
+        )
         return read_source_document(
             "Sales.Ledger.sql", text.encode(), WAREHOUSE
         ).physical_signature
 
-    assert signed("reject") != signed("abort")
+    assert signed("continue") != signed("abort")
 
 
 # --- a Delta table ------------------------------------------------------------
@@ -175,7 +178,7 @@ def test_an_aborting_delta_load_writes_nothing_in_a_tolerant_run():
 
     spark, result = _load(
         dict(BUSY, reject=1, clean=2),
-        contract=_contract(aborts_on_violation=True),
+        contract=_contract(aborts_on_rejects=True),
         fault_tolerant=True,
     )
 
@@ -202,8 +205,8 @@ def test_the_same_input_without_abort_loads_its_survivors():
 def test_an_aborting_delta_load_raises_in_an_intolerant_run():
     spark = _refused(
         dict(NO_OP, reject=1),
-        contract=_contract(aborts_on_violation=True),
-        match="On violation is abort",
+        contract=_contract(aborts_on_rejects=True),
+        match="On rejects is abort",
     )
 
     assert spark.created == ["Customer_Staging", "Customer_Reject"]
@@ -213,7 +216,7 @@ def test_an_aborting_delta_load_raises_in_an_intolerant_run():
 @weaver_test()
 def test_an_aborting_delta_load_with_nothing_rejected_loads_as_usual():
     spark, result = _load(
-        BUSY, contract=_contract(aborts_on_violation=True), fault_tolerant=True
+        BUSY, contract=_contract(aborts_on_rejects=True), fault_tolerant=True
     )
 
     assert result.succeeded
@@ -227,7 +230,7 @@ def test_an_aborting_append_writes_nothing_either():
     spark, result = _load(
         {"staging": 3, "reject": 1, "clean": 2},
         contract=_incremental(
-            primary_key=(), unique_keys=(("Email",),), aborts_on_violation=True
+            primary_key=(), unique_keys=(("Email",),), aborts_on_rejects=True
         ),
         fault_tolerant=True,
     )
@@ -242,7 +245,7 @@ def test_an_aborting_append_writes_nothing_either():
 def _warehouse_procedure(
     value: str | None, *, header: str = "Primary key: Entry id"
 ) -> str:
-    declared = f"\n\nOn violation: {value}" if value else ""
+    declared = f"\n\nOn rejects: {value}" if value else ""
     source = (
         "/*\nTable ID: Sales.Ledger\n\nDescription: Ledger entries.\n\n"
         f"Lineage: The finance system.\n\n{header}{declared}\n\n"
@@ -278,14 +281,14 @@ def test_an_aborting_warehouse_load_refuses_whatever_fault_tolerance_says():
     assert gate.startswith("if @weaver_rows_rejected > 0\nbegin")
     assert f"set @weaver_error_message = '{ABORTED_MESSAGE}';" in gate
     assert "set @weaver_is_refusal = cast(1 as bit);" in gate
-    # Fault tolerance decides only whether the refusal is raised or returned.
+    # On failure decides only whether the refusal is raised or returned.
     assert "if @fault_tolerant = 0 and @return_refusal = 0\n" in gate
     assert gate.rstrip().endswith("return;")
 
 
 @weaver_test()
-def test_a_rejecting_warehouse_load_keeps_todays_gate():
-    for value in (None, "reject"):
+def test_a_continuing_warehouse_load_keeps_todays_gate():
+    for value in (None, "continue"):
         gate = _gate(_warehouse_procedure(value))
 
         assert gate.startswith("if @weaver_rows_rejected > 0 and @fault_tolerant = 0\n")
@@ -337,10 +340,10 @@ def test_a_returned_warehouse_abort_settles_as_a_failed_load():
 
 class Sales__Return(Folder):
     files: dict = {}
-    on_violation: str | None = None
+    on_rejects: str | None = None
 
     def _document(self):
-        return _declared(FOLDER, type(self).on_violation)
+        return _declared(FOLDER, type(self).on_rejects)
 
     def read(self):
         staging = self.staging_folder()
@@ -352,7 +355,7 @@ class Sales__Return(Folder):
 @pytest.fixture
 def returns(tmp_path):
     Sales__Return.files = {}
-    Sales__Return.on_violation = None
+    Sales__Return.on_rejects = None
     folder = Sales__Return(
         object(), lakehouse=mounted_lakehouse("Sales_LH", tmp_path)
     ).with_catalogue(never("Sales.Return", files=True))
@@ -373,7 +376,7 @@ def _published(folder) -> dict[str, str]:
 @weaver_test()
 def test_an_aborting_folder_with_one_rejected_file_is_left_unchanged(returns):
     before = _published(returns)
-    Sales__Return.on_violation = "abort"
+    Sales__Return.on_rejects = "abort"
     Sales__Return.files = {
         "january.csv": "restated",
         "february.csv": "new",
@@ -396,10 +399,10 @@ def test_an_aborting_folder_with_one_rejected_file_is_left_unchanged(returns):
 @weaver_test()
 def test_an_aborting_folder_raises_in_an_intolerant_load(returns):
     before = _published(returns)
-    Sales__Return.on_violation = "abort"
+    Sales__Return.on_rejects = "abort"
     Sales__Return.files = {"february.csv": "new", "notes.txt": "unclaimed"}
 
-    with pytest.raises(LoadError, match="On violation is abort"):
+    with pytest.raises(LoadError, match="On rejects is abort"):
         returns._load(fault_tolerant=False)
 
     assert _published(returns) == before
@@ -430,7 +433,7 @@ def _recorded(tmp_path, value, *, edit=None):
         document = root / "Lakehouse" / "Raw" / "Tables" / "DWG__Customer.py"
         text = document.read_text(encoding="utf-8")
         document.write_text(
-            text.replace("Lineage:", f"On violation: {value}\n\nLineage:", 1),
+            text.replace("Lineage:", f"On rejects: {value}\n\nLineage:", 1),
             encoding="utf-8",
         )
     with prepare_repository(
@@ -448,11 +451,11 @@ def _recorded(tmp_path, value, *, edit=None):
 
 
 @weaver_test()
-@pytest.mark.parametrize("value", [None, "reject", "abort"])
+@pytest.mark.parametrize("value", [None, "continue", "abort"])
 def test_the_table_dictionary_records_what_a_table_does(tmp_path, value):
     tables, _folders = _recorded(tmp_path, value)
 
-    assert tables["Customer"]["on_violation"] == (value or "reject")
+    assert tables["Customer"]["on_rejects"] == (value or "continue")
 
 
 @weaver_test()
@@ -460,9 +463,9 @@ def test_a_folder_records_it_and_a_view_records_nothing(tmp_path):
     tables, folders = _recorded(tmp_path, "abort")
 
     assert tables["ActiveCustomer"]["object_type"] == "view"
-    assert tables["ActiveCustomer"]["on_violation"] is None
+    assert tables["ActiveCustomer"]["on_rejects"] is None
     assert folders
-    assert {row["on_violation"] for row in folders} == {"reject"}
+    assert {row["on_rejects"] for row in folders} == {"continue"}
 
 
 @weaver_test()
@@ -480,7 +483,7 @@ def test_a_table_nothing_loads_records_nothing(tmp_path):
 
     tables, _folders = _recorded(tmp_path, None, edit=manual)
 
-    assert tables["Adjustment"]["on_violation"] is None
+    assert tables["Adjustment"]["on_rejects"] is None
 
 
 @weaver_test()
@@ -510,7 +513,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
             }
             for table in CHECKED_TABLES
             for column in table.columns
-            if column.name != "on_violation"
+            if column.name != "on_rejects"
         ],
     )
 
@@ -522,7 +525,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
         repository,
         bindings,
         BuildState(catalogue, state.target_inventories),
-        "on-violation-upgrade",
+        "on-rejects-upgrade",
     )
     upgrade = next(
         action
@@ -532,10 +535,10 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
     sql = bundle.store.read(bundle.location / upgrade.payload).decode()
 
     assert set(catalogue.schema_additions) == {
-        ("TableDictionary", "On violation"),
-        ("FolderDictionary", "On violation"),
+        ("TableDictionary", "On rejects"),
+        ("FolderDictionary", "On rejects"),
     }
     for table in ("TableDictionary", "FolderDictionary"):
-        assert f"ALTER TABLE [_].[{table}] ADD [On violation] varchar(128) NULL;" in sql
+        assert f"ALTER TABLE [_].[{table}] ADD [On rejects] varchar(128) NULL;" in sql
     assert "DROP " not in sql
     assert "DELETE FROM" not in sql

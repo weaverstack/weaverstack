@@ -397,21 +397,21 @@ def _behaviour() -> tuple[CatalogueColumn, ...]:
     )
 
 
-def _on_violation(*, rejected: str, owner: str) -> CatalogueColumn:
+def _on_rejects(*, rejected: str, owner: str) -> CatalogueColumn:
     return CatalogueColumn(
-        "on_violation",
+        "on_rejects",
         description=(
-            f"What a load does when a {rejected} is rejected: reject sets it "
-            "aside and the run's fault tolerance decides whether the rest "
-            f"publishes; abort leaves the {owner} unchanged. Null where nothing "
-            "is loaded."
+            f"What a fault-tolerant load does when a {rejected} is rejected: "
+            f"continue sets it aside and publishes the rest; abort leaves the "
+            f"{owner} unchanged, as a load without fault tolerance always does. "
+            "Null where nothing is loaded."
         ),
     )
 
 
-def _fault_tolerance() -> CatalogueColumn:
+def _on_failure() -> CatalogueColumn:
     return CatalogueColumn(
-        "fault_tolerance",
+        "on_failure",
         description=(
             "What a failed load does to the rest of a fault-tolerant run: "
             "continue runs its dependants on its last published state, block "
@@ -554,8 +554,8 @@ TABLE_DICTIONARY = CatalogueTable(
             ),
         ),
         *_behaviour(),
-        _on_violation(rejected="row", owner="table"),
-        _fault_tolerance(),
+        _on_rejects(rejected="row", owner="table"),
+        _on_failure(),
         _signature("the object's source file"),
     ),
 )
@@ -578,8 +578,8 @@ FOLDER_DICTIONARY = CatalogueTable(
             description="The glob patterns Weaver manages, in declared order.",
         ),
         *_behaviour(),
-        _on_violation(rejected="file", owner="folder"),
-        _fault_tolerance(),
+        _on_rejects(rejected="file", owner="folder"),
+        _on_failure(),
         _signature("the object's source file"),
     ),
 )

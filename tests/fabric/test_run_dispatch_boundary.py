@@ -20,7 +20,7 @@ settled by a different rule:
     Success      a result reporting success
     Rejects      rows written and rows refused, tolerated, or not
     Failure      a reported failure, nothing raised, declaring
-                 ``Fault tolerance: block``
+                 ``On failure: block``
     Raises       an exception the primitive never normalised
     Malformed    something that is not a result at all
     Reader       a success that reads Failure, so it is never dispatched
@@ -80,7 +80,7 @@ def thin(
         tmp_path_factory.mktemp("thin"),
         outcomes=(*OUTCOMES, "Reader"),
         reads={"Reader": ("Failure",)},
-        fault_tolerance={"Failure": "block"},
+        on_failure={"Failure": "block"},
         lakehouse=lakehouse,
         workspace=fabric_workspace,
         resolver=FabricResolver(fabric_workspace, client=fabric_client),
@@ -204,7 +204,7 @@ def test_an_intolerant_run_raises_and_names_the_node_that_stopped_it(thin):
 
 @weaver_test(hosted=True)
 def test_a_failed_block_producer_blocks_its_reader_and_the_rest_complete(tolerated):
-    """``Fault tolerance: block``, decided by the Runner where it runs in Fabric.
+    """``On failure: block``, decided by the Runner where it runs in Fabric.
 
     The run is tolerant, so every independent node still runs; only what reads
     the failed load is held back, and it is never dispatched.

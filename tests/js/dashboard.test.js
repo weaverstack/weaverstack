@@ -1058,3 +1058,39 @@ test("two items one workspace shows alike are told apart by their Fabric item", 
   assert.equal(D.shownItem(O("Warehouse/Mart", 1)), "SPOKE/Warehouse/Mart (Mart_WH)");
   assert.equal(D.shownItem(O("Warehouse/Mart", 2)), "SPOKE/Warehouse/Mart (Mirror_WH)");
 });
+
+// --- Run selection and hover lineage ---------------------------------------------
+
+test("a page follows the latest run until another is chosen, and falls back when that one goes", () => {
+  assert.equal(D.followLatest(["w1", "w2"], undefined, undefined), "w1");
+  assert.equal(D.followLatest(["w1", "w2"], "w2", undefined), "w1", "following keeps to the latest");
+  assert.equal(D.followLatest(["w1", "w2"], "w2", false), "w2");
+  assert.equal(D.followLatest(["w0", "w1", "w2"], "w2", false), "w2", "a newer run does not move a chosen one");
+  assert.equal(D.followLatest(["w1"], "w2", false), "w1", "a run no longer offered falls back to the latest");
+  assert.equal(D.followLatest([], "w2", false), null);
+});
+
+test("a run's records are its own, under the Task filter and the items chosen", () => {
+  const m = cardEstate();
+  const key = (rows) => rows.map((r) => r.workflow + ":" + r.task + ":" + r.object);
+  assert.deepEqual(key(D.runRecords(m, "w1", "all")), ["w1:load:Region", "w1:load:ByRegion", "w1:test:ByRegionValid"]);
+  assert.deepEqual(key(D.runRecords(m, "w2", "all")), ["w2:test:ByRegionValid"]);
+  assert.deepEqual(key(D.runRecords(m, "w1", "test")), ["w1:test:ByRegionValid"]);
+  assert.deepEqual(D.runRecords(m, "w1", "all", (item) => item !== "Warehouse/Curated"), []);
+});
+
+test("hover lineage names what an object reads and what reads it, a few names at most", () => {
+  const m = model(estate());
+  // ByRegion reads Customer through the shortcut and Region; its Assumption is a Test, not a reader.
+  assert.deepEqual(D.lineageText(m, m.nodes.get("b")), ["Reads Sales.Customer, Sales.Region", "Read by Sales"]);
+  assert.deepEqual(D.lineageText(m, m.nodes.get("f")), ["Read by Sales.Customer"]);
+  assert.deepEqual(D.lineageText(m, m.nodes.get("p")), ["Reads Sales"]);
+  const wide = model(estate({ nodes: [
+    ["h", "Warehouse/Curated", "Sales", "Hub", "Table", "Sales.Hub", 9, ""],
+    ...["A", "B", "C", "D", "E", "Z"].map((x) => [x, "Warehouse/Curated", "Sales", x, "Table", "Sales." + x, 9, ""])] }) +
+    // The later edges table replaces the estate's.
+    table("edges", EDGE, ["E", "D", "C", "B", "A"].map((x) => [x, "h", "Dependency", "", ""])));
+  assert.deepEqual(D.lineageText(wide, wide.nodes.get("h")), ["Read by Sales.A, Sales.B, Sales.C and 2 more"]);
+  assert.deepEqual(D.lineageText(wide, wide.nodes.get("A")), ["Reads Sales.Hub"]);
+  assert.deepEqual(D.lineageText(wide, wide.nodes.get("Z")), ["No recorded lineage"]);
+});

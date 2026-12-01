@@ -44,7 +44,7 @@ function ganttPage(body, m) {
   var s = pageState("gantt"), all = logRows(m).filter(function (r) { return pick.all || r.envelope || !r.item || pick.set.has(r.item); }), flows = m.workflows || [];
   var included = new Map((m.tables.logflows || []).map(function (r) { return [r.workflow, { records: num(r.records), included: num(r.included) }]; }));
   if (!flows.length) { body.appendChild(empty("No workflow has processed a record in the last 7 days. Run weaver load to see its timeline.")); return; }
-  if (!s.workflow || !flows.some(function (w) { return w.id === s.workflow; }) || s.follow !== false) s.workflow = flows[0].id;
+  s.workflow = followLatest(flows.map(function (w) { return w.id; }), s.workflow, s.follow);
   s.scope = s.scope || "objects";
   var side = el("aside", { "class": "wd-drawer", hidden: "hidden" });
   function openNode(key) {
@@ -80,12 +80,11 @@ function ganttPage(body, m) {
     side.insertBefore(record, side.children[3] || null);
     side.insertBefore(closeButton(), side.firstChild);
   }
-  var select = el("select", { "class": "wd-select", "aria-label": "Workflow", onchange: function () {
-    s.workflow = this.value; s.follow = this.selectedIndex === 0; s.zoom = null; s.pick = null; side.hidden = true; render(); saveState();
-  } }, flows.map(function (w, i) {
-    return el("option", { value: w.id, selected: w.id === s.workflow ? "selected" : null,
-      text: (i === 0 ? "Latest · " : "") + stamp(w.started).slice(0, 16) + " · " + duration((w.completed || 0) - (w.started || 0)) + " · " + fmt(w.records) + " records" + (w.failed ? " · " + w.failed + " failed" : "") + " · " + w.id.slice(0, 8) });
-  }));
+  var select = workflowSelect(flows.map(function (w) {
+    return { id: w.id, started: w.started, elapsed: (w.completed || 0) - (w.started || 0), records: w.records, failed: w.failed };
+  }), s.workflow, function (id, latest) {
+    s.workflow = id; s.follow = latest; s.zoom = null; s.pick = null; side.hidden = true; render(); saveState();
+  });
   var host = el("div", { "class": "wd-overview-main" });
   body.appendChild(el("div", { "class": "wd-toolbar" }, [pick.chooser, select,
     segmented("Show", ["objects", "all"], s.scope, function (v) { s.scope = v; render(); saveState(); }, function (v) { return v === "objects" ? "Objects" : "All records"; }),
@@ -123,6 +122,22 @@ function ganttPage(body, m) {
     if (kept) openRecord(kept); else { s.pick = null; side.hidden = true; }
   }
   render();
+}
+
+/* The run a page shows: the latest while the reader follows it, or the one
+   chosen while it is still offered. `ids` are newest first. */
+function followLatest(ids, chosen, follow) {
+  if (!ids.length) return null;
+  return follow === false && ids.indexOf(chosen) >= 0 ? chosen : ids[0];
+}
+
+/* The Workflow selector the Gantt and Performance share. Runs are newest
+   first; choosing the first follows whatever run is latest. */
+function workflowSelect(runs, chosen, onPick) {
+  return el("select", { "class": "wd-select", "aria-label": "Workflow", onchange: function () { onPick(this.value, this.selectedIndex === 0); } }, runs.map(function (w, i) {
+    return el("option", { value: w.id, selected: w.id === chosen ? "selected" : null,
+      text: (i === 0 ? "Latest · " : "") + stamp(w.started).slice(0, 16) + " · " + duration(w.elapsed) + " · " + fmt(w.records) + " records" + (w.failed ? " · " + w.failed + " failed" : "") + " · " + w.id.slice(0, 8) });
+  }));
 }
 
 function ganttChart(rows, sum, s, m, select) {

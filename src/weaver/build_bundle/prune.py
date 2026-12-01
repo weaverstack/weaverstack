@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Iterable, Mapping
 
+from ..catalogue.builtin import BUILTIN_ITEM
 from ..catalogue.claims import stored_area
 from ..catalogue.tables import (
     CATALOGUE_SCHEMA,
@@ -26,7 +27,8 @@ from ..declaration.model import (
 )
 from ..declaration.source import SourceDocument
 from ..errors import BuildError
-from ..etl import LOAD_ROOT, item_runtime_artefacts
+from ..etl import LOAD_ROOT, PROCEDURE_TYPE, item_runtime_artefacts
+from ..fragments import standard_fragment
 from ..store import Store, StoreNotFoundError
 from ..targets import TABLES_AREA, ItemRef
 from ..workspaces import CARRIER_AREA, CLI_AREA
@@ -38,6 +40,9 @@ from .changes import (
 )
 from .changes import (
     SCHEMA as SCHEMA_KIND,
+)
+from .changes import (
+    STORED_PROCEDURE as PROCEDURE_KIND,
 )
 from .changes import (
     TABLE as TABLE_KIND,
@@ -52,6 +57,7 @@ from .changes import (
 from .dependencies import pruned_objects_key
 from .models import (
     PRUNE_FOLDER,
+    PRUNE_PROCEDURE,
     PRUNE_SCHEMA,
     PRUNE_TABLE,
     PRUNE_VIEW,
@@ -68,6 +74,14 @@ _RESERVED_FILES_AREAS = frozenset({CLI_AREA, CARRIER_AREA})
 
 #: Delta schemas Weaver does not manage.
 _RESERVED_SCHEMAS = frozenset({"dbo", CATALOGUE_SCHEMA})
+
+#: Weaver's fixed Warehouse entry points, such as ``_.Load``. Every Warehouse
+#: item declares them, and prune never removes them.
+_FIXED_PROCEDURES = frozenset(
+    path.removeprefix("programmables/").removesuffix(".sql").casefold()
+    for path in standard_fragment("Warehouse")
+    if path.startswith("programmables/")
+)
 
 #: Warehouse schemas that belong to the engine rather than to any item.
 _RESERVED_SQL_SCHEMAS = frozenset(
@@ -87,6 +101,9 @@ class _Managed:
     #: Document object names, independent of declared kind. Prune spares kind
     #: changes for managed drop; shortcut destinations stay out of this set.
     declared_objects: frozenset[str]
+    #: Procedures the repository declares or a Registry row claims. A claimed
+    #: procedure the repository dropped is removed through its claim.
+    procedures: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -567,6 +584,27 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
+    for qualified in inventory.procedures:
+        folded = qualified.casefold()
+        if folded not in managed.procedures and folded not in _FIXED_PROCEDURES:
+            schema, name = qualified.split(".", 1)
+            actions.append(
+                _drop_action(
+                    target,
+                    PRUNE_PROCEDURE,
+                    "procedure",
+                    _slug(qualified),
+                    render_sql_statement(
+                        "tsql",
+                        "drop_procedure",
+                        procedure=f"{tsql_ident(schema)}.{tsql_ident(name)}",
+                    ),
+                    payloads,
+                    executor="tsql",
+                    extension=".sql",
+                )
+            )
+            changes.append(removed(PROCEDURE_KIND, qualified, actions[-1].id))
     for schema in inventory.schemas:
         if schema.casefold() not in managed.schemas:
             actions.append(
@@ -688,6 +726,7 @@ def managed_lakehouse_sets(
     *,
     shortcut_destinations: Iterable[WeaverDocumentId] = (),
     load_identities: Iterable[WeaverDocumentId] = (),
+    claimed_procedures: Iterable[str] = (),
 ) -> _Managed:
     tables = {d.qualified for d in documents.values() if d.kind == TABLE}
     views = {d.qualified for d in documents.values() if d.kind == VIEW}
@@ -709,6 +748,7 @@ def managed_lakehouse_sets(
         declared_objects=declared_objects,
         shortcut_schemas=shortcut_schemas,
         load_identities=load_identities,
+        claimed_procedures=claimed_procedures,
     )
 
 
@@ -717,6 +757,7 @@ def managed_warehouse_sets(
     *,
     shortcut_destinations: Iterable[WeaverDocumentId] = (),
     load_identities: Iterable[WeaverDocumentId] = (),
+    claimed_procedures: Iterable[str] = (),
 ) -> _Managed:
     tables = {d.qualified for d in documents.values() if d.kind == TABLE}
     views = {d.qualified for d in documents.values() if d.kind == VIEW}
@@ -735,11 +776,19 @@ def managed_warehouse_sets(
         declared_objects=declared_objects,
         shortcut_schemas=shortcut_schemas,
         load_identities=load_identities,
+        claimed_procedures=claimed_procedures,
     )
 
 
 def _finalise_managed_sets(
-    *, tables, views, folders, declared_objects, shortcut_schemas, load_identities
+    *,
+    tables,
+    views,
+    folders,
+    declared_objects,
+    shortcut_schemas,
+    load_identities,
+    claimed_procedures=(),
 ) -> _Managed:
     """Fold names for comparison and include schemas implied by load procedures.
 
@@ -747,6 +796,7 @@ def _finalise_managed_sets(
     generated load procedures. The Lakehouse runtime tree is a declared folder.
     """
 
+    load_identities = tuple(load_identities)
     schemas = {name.split(".", 1)[0].lower() for name in tables | views}
     schemas.update(shortcut_schemas)
     schemas.update(
@@ -754,6 +804,12 @@ def _finalise_managed_sets(
         for identity in load_identities
         if identity.shape == PROCEDURE_SHAPE
     )
+    procedures = {
+        identity.object_id.qualified.casefold()
+        for identity in load_identities
+        if identity.shape == PROCEDURE_SHAPE
+    }
+    procedures.update(name.casefold() for name in claimed_procedures)
     return _Managed(
         schemas=frozenset(schemas),
         folder_schemas=frozenset(name.split(".", 1)[0].lower() for name in folders),
@@ -761,6 +817,7 @@ def _finalise_managed_sets(
         tables=frozenset(name.lower() for name in tables),
         views=frozenset(name.lower() for name in views),
         declared_objects=frozenset(name.lower() for name in declared_objects),
+        procedures=frozenset(procedures),
     )
 
 
@@ -771,6 +828,7 @@ def lakehouse_prune_stage(
     item: WeaverItemId,
     target,
     inventory,
+    registered: Mapping | None = None,
 ) -> PlannedStage | None:
     return _item_prune_stage(
         repository,
@@ -778,6 +836,7 @@ def lakehouse_prune_stage(
         item=item,
         target=target,
         inventory=inventory,
+        registered=registered,
         managed_builder=managed_lakehouse_sets,
         renderer=render_lakehouse_inventory_prune,
     )
@@ -790,6 +849,7 @@ def warehouse_prune_stage(
     item: WeaverItemId,
     target,
     inventory,
+    registered: Mapping | None = None,
 ) -> PlannedStage | None:
     return _item_prune_stage(
         repository,
@@ -797,6 +857,7 @@ def warehouse_prune_stage(
         item=item,
         target=target,
         inventory=inventory,
+        registered=registered,
         managed_builder=managed_warehouse_sets,
         renderer=render_warehouse_inventory_prune,
     )
@@ -811,7 +872,12 @@ def _item_prune_stage(
     inventory,
     managed_builder,
     renderer,
+    registered: Mapping | None = None,
 ) -> PlannedStage | None:
+    if item == BUILTIN_ITEM:
+        # The catalogue item declares no procedures, and its Warehouse may also
+        # host an item whose procedures share ``_``.
+        inventory = replace(inventory, procedures=())
     documents = {
         str(identity): repository.source_documents[identity]
         for identity in selected_ids
@@ -832,6 +898,11 @@ def _item_prune_stage(
         load_identities=[
             artefact.identity
             for artefact in item_runtime_artefacts(repository, item=item)
+        ],
+        claimed_procedures=[
+            identity.object_id.qualified
+            for identity, document in (registered or {}).items()
+            if identity.item == item and document.object_type == PROCEDURE_TYPE
         ],
     )
     payloads: dict[str, bytes] = {}

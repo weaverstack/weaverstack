@@ -755,6 +755,7 @@ def _plan_item(
         item=item,
         target=target,
         inventory=inventory,
+        registered=registered,
     )
     if prune is not None:
         stages.append(prune)
@@ -803,8 +804,9 @@ def _plan_item(
         if refresh is not None:
             stages.append(refresh)
 
-    # Runtime installation follows structure and endpoint refresh.
-    # Removals come from prior Registry rows, not the target diff.
+    # Runtime installation follows structure and endpoint refresh. Claimed
+    # artefacts are removed through their Registry rows; prune removes
+    # procedures no row claims.
     stages.extend(
         item_runtime_stages(
             artefacts,

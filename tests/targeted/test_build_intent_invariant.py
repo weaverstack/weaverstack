@@ -58,6 +58,7 @@ PHYSICAL_KINDS = frozenset(
         "prune_view",
         "prune_schema",
         "prune_folder",
+        "prune_procedure",
         "write_file",
         "build_procedure",
         "delete_file",

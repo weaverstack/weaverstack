@@ -153,6 +153,20 @@ class _Estate:
         )
         return self
 
+    def unresolved_read(self, consumer: str, reference: str) -> "_Estate":
+        """A read Build could not resolve, so its row records no producer."""
+
+        parsed = document_id(consumer)
+        row = dependency_row(parsed, reference)
+        row.update(
+            referenced_item_type=None,
+            referenced_item_name=None,
+            referenced_schema_name=None,
+            referenced_object_name=None,
+        )
+        self._tables(parsed.item)[DEPENDENCY.name].append(row)
+        return self
+
     def shortcut(self, destination: str, source: str, **how) -> "_Estate":
         parsed = document_id(destination)
         self._tables(parsed.item)[SHORTCUT.name].append(
@@ -682,6 +696,41 @@ def test_a_read_that_names_nothing_installed_is_recorded_rather_than_raised():
     )
     assert "no installed object or shortcut" in dag.unresolved_for(consumer)[0]
     assert dag.unresolved_references == {consumer: ("Sales.Nowhere",)}
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+@weaver_test()
+def test_a_warehouse_read_of_an_uninstalled_shortcut_names_the_missing_shortcut(
+    recorded,
+):
+    """A Warehouse has no Files area, so the read is not tried as a folder."""
+
+    consumer = document_id(f"{REPORTING}/Sales.Summary")
+    estate = _Estate().view(f"{REPORTING}/Sales.Summary")
+    read = estate.reads if recorded else estate.unresolved_read
+    dag = read(f"{REPORTING}/Sales.Summary", "Sales.Order_Raw").dag()
+
+    assert "no installed object or shortcut" in dag.unresolved_for(consumer)[0]
+    assert dag.unresolved_references == {consumer: ("Sales.Order_Raw",)}
+
+
+@weaver_test()
+def test_a_lakehouse_read_resolves_to_an_installed_files_folder():
+    consumer = document_id(f"{RAW}/Tables/Sales.Order")
+    dag = (
+        _Estate()
+        .object(f"{RAW}/Files/Sales.Landing", object_type="folder")
+        .object(f"{RAW}/Tables/Sales.Order")
+        .reads(
+            f"{RAW}/Tables/Sales.Order",
+            "Sales.Landing",
+            referenced=f"{RAW}/Files/Sales.Landing",
+        )
+        .dag()
+    )
+
+    assert ids(dag.parents(consumer)) == (f"{RAW}/Files/Sales.Landing",)
+    assert not dag.unresolved
 
 
 @weaver_test()

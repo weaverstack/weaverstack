@@ -1316,9 +1316,11 @@ class _References:
             return self._through(consumer, reference, shortcut)
         if candidate in self._objects:
             return candidate, None
-        folder = replace(candidate, is_files=True)
-        if folder in self._objects:
-            return folder, None
+        if consumer.item.item_type == LAKEHOUSE:
+            # Only a Lakehouse has a Files area for the name to fall back to.
+            folder = replace(candidate, is_files=True)
+            if folder in self._objects:
+                return folder, None
         raise CatalogueStateError(
             f"{consumer} depends on {reference!r}, but no installed object or "
             f"shortcut with that name exists in {consumer.item}. Install the object "

@@ -57,7 +57,9 @@ def test_rebuilt_tables_and_folders_lose_data_and_replaced_views_update(tmp_path
     summary = physical_summary(edited(tmp_path).to_mapping())
     sales = groups(summary, "Sales_LH")
     assert sales[("drop_data", "table", "rebuilt")] == ["DWG.Customer", "DWG.Summary"]
-    assert sales[("drop_data", "folder", "rebuilt")] == ["_.Load", "Raw.CustomerCsv"]
+    # Weaver regenerates its runtime load code; only the authored folder loses data.
+    assert sales[("drop_data", "folder", "rebuilt")] == ["Raw.CustomerCsv"]
+    assert sales[("update", "folder", None)] == ["_.Load"]
     assert sales[("update", "view", None)] == ["DWG.ActiveCustomer"]
     assert "_.Bookmark" in sales[("update", "runtime_reference", None)]
     reporting = groups(summary, "Reporting_WH")
@@ -66,7 +68,7 @@ def test_rebuilt_tables_and_folders_lose_data_and_replaced_views_update(tmp_path
     assert reporting[("update", "stored_procedure", None)]
     # A dropped and recreated object is one entry, never also a create.
     assert summary["counts"]["create"] == 0
-    assert summary["counts"]["drop_data"] == 5
+    assert summary["counts"]["drop_data"] == 4
     assert summary["certification"]["withdraw_before_work"] == 26
 
 
@@ -226,6 +228,27 @@ def test_shortcut_removal_and_materialisation_retain_their_source():
         "publish_after_success": 0,
     }
     assert summary["validation_definitions"] == {"publish": 1, "remove": 0}
+
+
+@weaver_test()
+def test_runtime_folder_removal_is_definition_only_and_authored_folder_loses_data():
+    summary = physical_summary(
+        mapping(
+            [
+                action(
+                    "prune_folder",
+                    ("remove", "folder", "_.Load", "drop"),
+                    ("remove", "folder_schema", "_", "drop"),
+                    ("remove", "folder", "Raw.Old", "drop"),
+                )
+            ]
+        )
+    )
+    assert groups(summary, "Sales_LH") == {
+        ("drop_data", "folder", "removed"): ["Raw.Old"],
+        ("drop_definition", "folder", None): ["_.Load"],
+        ("drop_definition", "folder_schema", None): ["_"],
+    }
 
 
 @weaver_test()

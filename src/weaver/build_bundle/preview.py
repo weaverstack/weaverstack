@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from ..declaration.model import FILE_SHAPE, FILES, LAKEHOUSE, TABLES
+from ..etl import ETL_SCHEMA
 from ..mutation.models import MutationPlan
 from ..mutation.serialization import freeze_value, thaw_value
 from ..representation import ReportAlias
@@ -37,6 +38,7 @@ SUMMARY_CATEGORIES = (
 #: a view, procedure, file or schema removal takes only a definition.
 _CONTENT_REMOVALS = frozenset({DROP_TABLE, PRUNE_TABLE, DROP_FOLDER, PRUNE_FOLDER})
 _CONTENT_KINDS = frozenset({"table", "folder", "folder_schema"})
+_FOLDER_KINDS = frozenset({"folder", "folder_schema"})
 #: Power BI deployments carry no physical change rows; each replaces its item.
 _DEPLOYMENTS = {"semantic_model": "semantic_model", "report_definition": "report"}
 
@@ -176,7 +178,8 @@ def physical_summary(preview: Mapping) -> dict:
     object is merged first, so a table dropped and recreated is one data-losing
     drop rather than a drop and a create. Categories:
 
-    - ``drop_data``: a table or folder whose content is deleted; ``detail`` is
+    - ``drop_data``: an authored table or folder whose content is deleted, never
+      Weaver's generated runtime folders under ``_``; ``detail`` is
       ``rebuilt`` when the build recreates it empty, otherwise ``removed``.
     - ``drop_definition``: a view, procedure, file, schema or runtime reference
       removed without replacement; ``detail`` is ``shortcut`` for a shortcut
@@ -224,7 +227,7 @@ def physical_summary(preview: Mapping) -> dict:
 
     groups: dict[str, dict[tuple, list[str]]] = defaultdict(lambda: defaultdict(list))
     for (target_id, kind, name), entry in facts.items():
-        category, detail = _summary_category(kind, entry)
+        category, detail = _summary_category(kind, name, entry)
         groups[target_id][(category, kind, detail)].append(name)
 
     selection = plan.get("build_envelope", {}).get("selection", {})
@@ -294,11 +297,24 @@ def physical_summary(preview: Mapping) -> dict:
     }
 
 
-def _summary_category(kind, entry) -> tuple[str, str | None]:
+def _runtime_folder(kind, name) -> bool:
+    """Whether a Files folder is Weaver's generated runtime code, such as ``_.Load``.
+
+    Build regenerates the ``_`` Files schema, so removing it loses no data.
+    """
+
+    return kind in _FOLDER_KINDS and name.split(".", 1)[0] == ETL_SCHEMA
+
+
+def _summary_category(kind, name, entry) -> tuple[str, str | None]:
     removals, adds = entry["removals"], entry["adds"]
     if entry["materialise"]:
         return MATERIALISE, None
-    if removals & _CONTENT_REMOVALS and kind in _CONTENT_KINDS:
+    if (
+        removals & _CONTENT_REMOVALS
+        and kind in _CONTENT_KINDS
+        and not _runtime_folder(kind, name)
+    ):
         return DROP_DATA, "rebuilt" if adds else "removed"
     if removals and not adds:
         return DROP_DEFINITION, "shortcut" if removals == {DROP_SHORTCUT} else None

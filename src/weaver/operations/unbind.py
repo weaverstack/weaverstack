@@ -37,39 +37,19 @@ class UnbindPlan(ReportAlias):
     prune_log: bool = False
     #: Runtime rows the unbind removes, by catalogue table, counted when planned.
     runtime_rows: Mapping[str, int] = field(default_factory=dict)
+    #: History rows the unbind keeps, by catalogue table; empty with ``prune_log``.
+    history_rows: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def still_in_fabric(self) -> tuple[str, ...]:
         return tuple(str(t) for t in self.targets if str(t) in self.present)
 
-    def _named(self, target: WipeTarget) -> str:
-        items = [i for i in self.installed.get(str(target), ()) if i != str(target)]
-        return f"{', '.join(items)} → {target}" if items else str(target)
-
     def describe(self) -> str:
-        names = [self._named(target) for target in self.targets]
-        width = max(len(name) for name in [*names, self.catalogue])
-        lines = [f"Unbind on {self.workspace.workspace}", "", "Forget"]
-        for target, name in zip(self.targets, names):
-            state = (
-                "still in Fabric" if str(target) in self.present else "not in Fabric"
-            )
-            lines.append(f"  {name.ljust(width)}  {state}")
-        lines += [
-            "",
-            "Catalogue",
-            f"  {self.catalogue.ljust(width)}  preserved; claims removed",
-        ]
-        if self.runtime_rows:
-            column = max(len(name) for name in self.runtime_rows)
-            lines += ["", "Runtime rows removed"]
-            lines += [
-                f"  {name.ljust(column)}  {count}"
-                for name, count in self.runtime_rows.items()
-            ]
-        if not self.prune_log:
-            lines += ["", "Log and LoadStatistic history kept; --prune-log removes it."]
-        return "\n".join(lines)
+        """The plan shown before the confirmation, in the dry run's frame."""
+
+        from ..dry_run import render_plan
+
+        return render_plan(unbind_frame(self, dry_run=False))
 
     def to_mapping(self) -> dict:
         return {
@@ -93,6 +73,16 @@ class UnbindResult(ReportAlias):
     plan: UnbindPlan
     logical_items: tuple[str, ...] = ()
     dry_run: bool = False
+
+    def summary(self) -> str:
+        """The dry-run text: what each item keeps and what the catalogue drops."""
+
+        from ..dry_run import render_plan
+
+        return render_plan(unbind_frame(self.plan))
+
+    def __str__(self) -> str:
+        return self.summary()
 
     def to_mapping(self) -> dict:
         return {
@@ -161,11 +151,16 @@ def plan_unbind(
                 )
             # The catalogue's spelling, which its rows are matched by exactly.
             selected = tuple(spelled[str(t).casefold()] for t in selected)
+            # History is counted either way, in the same query, so a plan that
+            # keeps it can say how much it keeps.
             counts = runtime_row_counts(
-                connection, _claims(connection, selected, prune_log=prune_log)
+                connection, _claims(connection, selected, prune_log=True)
             )
             items = opened.resolver(resolved).discover()
 
+    from ..catalogue.tables import HISTORY_TABLES
+
+    history = {table.name for table in HISTORY_TABLES}
     existing = {(item.type, item.name.casefold()) for item in items}
     return UnbindPlan(
         workspace=resolved,
@@ -178,8 +173,140 @@ def plan_unbind(
             if (t.item_type, t.physical_name.casefold()) in existing
         ),
         prune_log=prune_log,
-        runtime_rows=counts,
+        runtime_rows={
+            table: rows
+            for table, rows in counts.items()
+            if prune_log or table not in history
+        },
+        history_rows={}
+        if prune_log
+        else {table: rows for table, rows in counts.items() if table in history},
     )
+
+
+#: How the frame names each runtime table's rows, as a ``weaver.dry_run`` kind.
+_RUNTIME_KINDS = {
+    "Bookmark": "load_progress",
+    "LoadStatus": "load_status",
+    "TestStatus": "test_status",
+    "Log": "log_entry",
+    "LoadStatistic": "load_statistic",
+}
+
+_KIND_NAMES = {"SemanticModel": "semantic model"}
+
+
+def unbind_frame(plan: UnbindPlan, *, dry_run: bool = True) -> dict:
+    """The shared plan structure for an unbind; see :mod:`weaver.dry_run`.
+
+    ``dry_run=False`` is the preview shown before a real unbind's confirmation.
+
+    The catalogue's row counts cover every target together, so with one target
+    they sit under it, and with several under the catalogue.
+    """
+
+    from ..catalogue.tables import HISTORY_TABLES
+    from ..dry_run import DROPPED_DATA, DROPPED_DEFINITION, KEPT
+    from .wipe import REPORT
+
+    history = {table.name for table in HISTORY_TABLES}
+    counted = [
+        *(
+            {
+                "consequence": DROPPED_DATA if table in history else DROPPED_DEFINITION,
+                "kind": _RUNTIME_KINDS.get(table, "object"),
+                "count": rows,
+                **(
+                    {"detail": "the next load starts from scratch"}
+                    if table == "Bookmark"
+                    else {}
+                ),
+            }
+            for table, rows in plan.runtime_rows.items()
+            if rows
+        ),
+        *(
+            {
+                "consequence": KEPT,
+                "kind": _RUNTIME_KINDS.get(table, "object"),
+                "count": rows,
+                "detail": "--prune-log removes them",
+            }
+            for table, rows in plan.history_rows.items()
+            if rows
+        ),
+    ]
+    single = len(plan.targets) == 1
+    items = []
+    for target in plan.targets:
+        logical = [i for i in plan.installed.get(str(target), ()) if i != str(target)]
+        present = str(target) in plan.present
+        name = target.physical_name if logical else str(target)
+        groups = []
+        if present:
+            what = (
+                "the Report"
+                if target.item_type == REPORT
+                else f"the {_KIND_NAMES.get(target.item_type, target.item_type)} "
+                "and all its data"
+            )
+            groups.append(
+                {"consequence": KEPT, "text": f"{what}; it is no longer declared"}
+            )
+        if single:
+            groups.append(
+                {
+                    "consequence": DROPPED_DEFINITION,
+                    "text": f"its rows in {plan.catalogue}",
+                }
+            )
+            groups.extend(counted)
+        else:
+            groups.append(
+                {
+                    "consequence": DROPPED_DEFINITION,
+                    "text": f"its rows in {plan.catalogue}, with its load progress "
+                    "(the next load starts from scratch), load and test status",
+                }
+            )
+            groups.append(
+                {
+                    "consequence": DROPPED_DATA if plan.prune_log else KEPT,
+                    "text": "its log entries and load statistics"
+                    + ("" if plan.prune_log else " (--prune-log removes them)"),
+                }
+            )
+        items.append(
+            {
+                "item": ", ".join(logical) or None,
+                "target": f"{name} ({'still' if present else 'not'} in Fabric)",
+                "groups": groups,
+            }
+        )
+    if len(plan.targets) > 1 and counted:
+        items.append(
+            {
+                "item": None,
+                "target": f"{plan.catalogue} (catalogue, kept)",
+                "groups": counted,
+            }
+        )
+    return {
+        "command": "Unbind",
+        "workspace": str(plan.workspace.workspace),
+        "items": items,
+        "notes": [
+            f"Only rows in {plan.catalogue} change; the items themselves are "
+            "not touched."
+        ],
+        "dry_run": dry_run,
+        "next": (
+            "Run weaver unbind without --dry-run to unbind these items; "
+            "--yes skips the confirmation for an item still in Fabric."
+            if dry_run
+            else None
+        ),
+    }
 
 
 def _claims(connection, targets, *, prune_log: bool):
@@ -277,4 +404,4 @@ def unbind(
     return UnbindResult(plan=plan, logical_items=claims.logical_items)
 
 
-__all__ = ["UnbindPlan", "UnbindResult", "plan_unbind", "unbind"]
+__all__ = ["UnbindPlan", "UnbindResult", "plan_unbind", "unbind", "unbind_frame"]

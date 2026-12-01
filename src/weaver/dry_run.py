@@ -31,8 +31,11 @@ The structure::
     }
 
 A group may give ``count`` instead of, or as well as, ``names`` when only a
-number is known. Every key except ``command``, ``workspace`` and ``items`` is
-optional, and a zero total is left out.
+number is known, or ``text`` in place of a kind and count when what it states
+is not a number of objects ("the Lakehouse and all its data"). Every key except
+``command``, ``workspace`` and ``items`` is optional, and a zero total is left
+out. ``"dry_run": False`` renders the same plan as a preview before a
+confirmation: the heading drops "(dry run)" and the closing lines are left off.
 
 Weaver's own objects under the ``_`` schema are machinery a plan never lists;
 ``--json`` carries them.
@@ -52,6 +55,7 @@ DROPPED_DEFINITION = "dropped_definition"
 CREATED = "created"
 UPDATED = "updated"
 MATERIALISED = "materialised"
+BORROWED = "borrowed"
 KEPT = "kept"
 
 #: The consequence vocabulary, in presentation order: what the command does.
@@ -61,6 +65,7 @@ CONSEQUENCES = {
     CREATED: "Create",
     UPDATED: "Update",
     MATERIALISED: "Materialise (source kept)",
+    BORROWED: "Borrow from the source",
     KEPT: "Keep",
 }
 
@@ -81,6 +86,19 @@ KIND_NOUNS = {
     "semantic_model": ("semantic model", "semantic models"),
     "report": ("report", "reports"),
     "object": ("object", "objects"),
+    "shortcut": ("shortcut", "shortcuts"),
+    "relationship": ("relationship", "relationships"),
+    "role": ("role", "roles"),
+    "perspective": ("perspective", "perspectives"),
+    "culture": ("culture", "cultures"),
+    "expression": ("shared expression", "shared expressions"),
+    "data_source": ("data source", "data sources"),
+    "function": ("function", "functions"),
+    "load_progress": ("load progress record", "load progress records"),
+    "load_status": ("load status", "load statuses"),
+    "test_status": ("test status", "test statuses"),
+    "log_entry": ("log entry", "log entries"),
+    "load_statistic": ("load statistic", "load statistics"),
 }
 
 CLOSING = ("Nothing was changed.", "--json gives every action.")
@@ -110,8 +128,8 @@ def is_runtime(name: str) -> bool:
     )
 
 
-def heading(command: str, workspace: str | None) -> str:
-    text = f"{command} plan (dry run)"
+def heading(command: str, workspace: str | None, *, dry_run: bool = True) -> str:
+    text = f"{command} plan (dry run)" if dry_run else f"{command} plan"
     return f"{text} — Workspace {workspace}" if workspace else text
 
 
@@ -131,7 +149,8 @@ def capped(names: Iterable[str], limit: int = NAME_LIMIT) -> list[str]:
 def render_plan(plan: Mapping) -> str:
     """The text of one dry-run plan; see the module docstring for ``plan``."""
 
-    lines = [heading(plan["command"], plan.get("workspace"))]
+    dry_run = plan.get("dry_run", True)
+    lines = [heading(plan["command"], plan.get("workspace"), dry_run=dry_run)]
     items = plan["items"]
     if not items and plan.get("empty"):
         lines.extend(("", plan["empty"]))
@@ -145,6 +164,9 @@ def render_plan(plan: Mapping) -> str:
                 consequence = group["consequence"]
                 lines.append(f"  {CONSEQUENCES[consequence]}")
             names = list(group.get("names", ()))
+            if "text" in group:
+                lines.append(f"    {group['text']}")
+                continue
             line = counted(group["kind"], group.get("count", len(names)))
             if group.get("detail"):
                 line += f", {group['detail']}"
@@ -161,10 +183,12 @@ def render_plan(plan: Mapping) -> str:
     if plan.get("notes"):
         lines.append("")
         lines.extend(plan["notes"])
-    lines.append("")
+    if plan.get("next") or dry_run:
+        lines.append("")
     if plan.get("next"):
         lines.append(plan["next"])
-    lines.extend(CLOSING)
+    if dry_run:
+        lines.extend(CLOSING)
     return "\n".join(lines)
 
 

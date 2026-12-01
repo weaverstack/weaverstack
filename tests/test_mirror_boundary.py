@@ -591,11 +591,24 @@ def test_the_scope_names_the_catalogue_and_every_item_target(monkeypatch):
 
     assert resolved.wiped == ("Warehouse/Weaver_Dev", "Warehouse/Model_Dev")
     assert resolved.describe() == (
-        "Workspace              Analytics\n"
-        "Source catalogue       Warehouse/Weaver\n"
-        "Destination catalogue  Warehouse/Weaver_Dev\n"
-        "Targets\n"
-        "  Warehouse/Model → Warehouse/Model_Dev"
+        "Mirror plan — Workspace Analytics\n"
+        "\n"
+        "Warehouse/Weaver_Dev (catalogue)\n"
+        "  Drop, data lost\n"
+        "    everything in it, emptied first, with its load and test history\n"
+        "  Create\n"
+        "    every item's rows, copied from Warehouse/Weaver, with their load "
+        "progress, load and test status\n"
+        "  Keep\n"
+        "    Warehouse/Weaver, only read; its load and test history is not copied\n"
+        "\n"
+        "Warehouse/Model → Model_Dev\n"
+        "  Drop, data lost\n"
+        "    everything in Model_Dev, emptied first\n"
+        "  Create\n"
+        "    its procedures and functions, copied from Model\n"
+        "  Keep\n"
+        "    Warehouse/Model, which is only read"
     )
 
 

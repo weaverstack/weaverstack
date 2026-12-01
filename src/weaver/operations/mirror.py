@@ -130,16 +130,11 @@ class ResolvedMirror:
         return tuple(target for target, _source in self.mappings)
 
     def describe(self) -> str:
-        lines = [
-            f"Workspace              {self.workspace.workspace}",
-            f"Source catalogue       {self.source}",
-            f"Destination catalogue  {self.destination}",
-            "Targets",
-        ]
-        lines.extend(f"  {item.item} → {item.target}" for item in self.items)
-        if not self.items:
-            lines.append("  none")
-        return "\n".join(lines)
+        """The plan shown before the confirmation, in the dry run's frame."""
+
+        from ..dry_run import render_plan
+
+        return render_plan(mirror_frame(self, dry_run=False))
 
     def __str__(self) -> str:
         return str(self.plan)
@@ -174,6 +169,149 @@ class MirrorResult(ReportAlias):
             "mirrored": {item: dict(each) for item, each in self.mirrored.items()},
             "status": self.status,
         }
+
+
+@dataclass(frozen=True)
+class MirrorPreview(ReportAlias):
+    """A checked mirror that changed nothing: what it would empty and rebuild."""
+
+    plan: ResolvedMirror
+    dry_run: bool = True
+
+    def summary(self) -> str:
+        from ..dry_run import render_plan
+
+        return render_plan(mirror_frame(self.plan))
+
+    def __str__(self) -> str:
+        return self.summary()
+
+    def to_mapping(self) -> dict:
+        from ..catalogue.fork import copied_tables, uncopied_table_names
+
+        resolved = self.plan
+        return {
+            "workspace": str(resolved.workspace.workspace),
+            "source_catalogue": str(resolved.source),
+            "destination_catalogue": str(resolved.destination),
+            "wiped": list(resolved.wiped),
+            "copied": [
+                table.name
+                for table in copied_tables(
+                    borrowed=resolved.borrowed, graphed=resolved.graphed
+                )
+            ],
+            "uncopied": list(uncopied_table_names()),
+            "items": [
+                {
+                    "item": str(each.item),
+                    "source": each.source,
+                    "target": each.target,
+                    "source_workspace": each.source_workspace,
+                    "relations": [
+                        str(relation.identity) for relation in each.relations
+                    ],
+                    "programmables": [str(identity) for identity in each.programmables],
+                    "shortcuts": len(each.shortcuts),
+                }
+                for each in resolved.items
+            ],
+            "dry_run": True,
+        }
+
+
+def mirror_frame(resolved: ResolvedMirror, *, dry_run: bool = True) -> dict:
+    """The shared plan structure for a mirror; see :mod:`weaver.dry_run`.
+
+    Every destination is emptied before it is rebuilt. Nothing is counted in
+    the destinations, so a dry run reads only what :func:`check_mirror` reads.
+    """
+
+    from ..declaration.model import LAKEHOUSE
+    from ..dry_run import BORROWED, CREATED, DROPPED_DATA, KEPT
+
+    source = str(resolved.source)
+    items = [
+        {
+            "item": None,
+            "target": f"{resolved.plan.target} (catalogue)",
+            "groups": [
+                {
+                    "consequence": DROPPED_DATA,
+                    "text": "everything in it, emptied first, with its load and "
+                    "test history",
+                },
+                {
+                    "consequence": CREATED,
+                    "text": f"every item's rows, copied from {source}, with "
+                    "their load progress, load and test status",
+                },
+                {
+                    "consequence": KEPT,
+                    "text": f"{source}, only read; its load and test history is "
+                    "not copied",
+                },
+            ],
+        }
+    ]
+    for each in resolved.items:
+        groups: list[dict] = [
+            {
+                "consequence": DROPPED_DATA,
+                "text": f"everything in {each.destination}, emptied first",
+            }
+        ]
+        counted: dict[tuple[str, str], int] = {}
+        for relation in each.relations:
+            how = (
+                f"as shortcuts to {each.source_target}"
+                if each.kind == LAKEHOUSE and relation.is_pointer
+                else f"as views over {each.source_target}"
+            )
+            key = (relation.declared, how)
+            counted[key] = counted.get(key, 0) + 1
+        groups.extend(
+            {"consequence": BORROWED, "kind": kind, "count": count, "detail": how}
+            for (kind, how), count in counted.items()
+        )
+        if each.shortcuts:
+            groups.append(
+                {
+                    "consequence": BORROWED,
+                    "kind": "shortcut",
+                    "count": len(each.shortcuts),
+                    "detail": "to other items, recreated",
+                }
+            )
+        if each.kind != LAKEHOUSE:
+            groups.append(
+                {
+                    "consequence": CREATED,
+                    "text": "its procedures and functions, copied from "
+                    f"{each.source_target}",
+                }
+            )
+        where = (
+            f" in workspace {each.source_workspace}" if each.source_workspace else ""
+        )
+        groups.append(
+            {"consequence": KEPT, "text": f"{each.source}{where}, which is only read"}
+        )
+        items.append(
+            {"item": str(each.item), "target": each.destination, "groups": groups}
+        )
+    return {
+        "command": "Mirror",
+        "workspace": str(resolved.workspace.workspace),
+        "items": items,
+        "dry_run": dry_run,
+        "next": (
+            "Run weaver mirror without --dry-run to mirror; --yes skips the "
+            "confirmation."
+            if dry_run
+            else None
+        ),
+    }
 
 
 def plan_mirror(
@@ -387,8 +525,9 @@ def mirror(
     mirror: str | None = None,
     environment: str | None = None,
     workspace_config: str | Path | None = None,
+    dry_run: bool = False,
     session=None,
-) -> MirrorResult:
+) -> MirrorResult | MirrorPreview:
     """Fork another catalogue's installed state into this workspace.
 
     ``items`` are the logical items to rebind, written the way ``build`` writes
@@ -400,6 +539,9 @@ def mirror(
     same roles as workspace configuration. A
     :class:`ResolvedMirror` as ``plan`` is acted on as it stands; a
     :class:`MirrorPlan` goes through :func:`check_mirror` first.
+
+    ``dry_run=True`` stops after that check and returns a
+    :class:`MirrorPreview`; nothing is planned for execution or written.
     """
 
     forking = plan if isinstance(plan, ResolvedMirror) else None
@@ -418,6 +560,8 @@ def mirror(
             ),
             session=session,
         )
+    if dry_run:
+        return MirrorPreview(forking)
     from ..catalogue.fork import uncopied_table_names
     from ..sessions.host import use_or_create_session
 

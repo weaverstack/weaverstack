@@ -251,7 +251,8 @@ def _requires_mirror(args) -> frozenset[str]:
         requirements,
     )
 
-    if getattr(args, "no_item", False):
+    # A dry run reads the source catalogue and checks its items; it writes nothing.
+    if getattr(args, "no_item", False) or getattr(args, "dry_run", False):
         return requirements(AUTH, RESOLVER, TDS)
     items = getattr(args, "items", None)
     if not items:
@@ -1015,6 +1016,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_workspace_args(mirror)
+    mirror.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check the source and show what each destination loses and gains.",
+    )
     mirror.add_argument(
         "--yes",
         action="store_true",
@@ -2422,12 +2428,12 @@ def handle_wipe(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(plan.to_mapping(), indent=2))
             else:
-                print(plan.describe())
-                print("\nNothing was changed.")
+                print(weaver.wipe(plan=plan, dry_run=True, session=opened).summary())
             return 0
 
         if not args.json:
-            print(plan.describe())
+            # The same enumeration as the dry run, so the two always match.
+            print(weaver.wipe(plan=plan, dry_run=True, session=opened).preview())
             print()
 
         if not authorised(args):
@@ -2478,8 +2484,7 @@ def handle_unbind(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(plan.to_mapping(), indent=2))
             else:
-                print(plan.describe())
-                print("\nNothing was changed.")
+                print(weaver.unbind(plan=plan, dry_run=True, session=opened).summary())
             return 0
 
         if not args.json:
@@ -2541,8 +2546,16 @@ def handle_mirror(args: argparse.Namespace) -> int:
     with _running_session(args, plan.workspace) as opened:
         resolved = weaver.check_mirror(plan, session=opened)
 
+        if args.dry_run:
+            preview = weaver.mirror(plan=resolved, dry_run=True, session=opened)
+            if args.json:
+                print(json.dumps(preview.to_mapping(), indent=2))
+            else:
+                print(preview.summary())
+            return 0
+
         if not args.json:
-            print(f"Mirror\n\n{resolved.describe()}\n")
+            print(f"{resolved.describe()}\n")
 
         if not authorised(args):
             emptied = ", ".join(resolved.wiped)

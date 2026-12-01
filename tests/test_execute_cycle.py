@@ -375,6 +375,8 @@ def test_a_wide_result_of_a_hundred_thousand_rows_streams_to_json_in_bounded_mem
     import importlib
     import tracemalloc
 
+    from weaver.sql.execution import FETCH_BYTES
+
     cli = importlib.import_module("weaver_cli.main")
     cursor = _wide_cursor()
     session, pool = _streaming_session(cursor)
@@ -401,7 +403,7 @@ def test_a_wide_result_of_a_hundred_thousand_rows_streams_to_json_in_bounded_mem
     assert sink.size > 50_000_000
     assert peak < 20_000_000, f"peak {peak / 1e6:.1f} MB while streaming"
     assert sink.fetches_before_first_write <= 1
-    assert max(cursor.fetched) * (WIDE_TEXT * 8_001 * 2) <= 16 * 1024 * 1024
+    assert max(cursor.fetched) * (WIDE_TEXT * 8_001 * 2) <= FETCH_BYTES
     assert pool.connection.commits == 1
 
 

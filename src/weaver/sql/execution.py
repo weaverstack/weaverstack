@@ -47,7 +47,7 @@ ResultEvent = ResultColumns | ResultRows | ResultEnd
 #: Bytes one fetch may ask the driver to bind. ``mssql-python`` allocates a
 #: buffer of every column's declared width for each row a ``fetchmany`` asks
 #: for before it returns any, so a batch is sized by the result's widths.
-FETCH_BYTES = 16 * 1024 * 1024
+FETCH_BYTES = 64 * 1024 * 1024
 #: Rows one fetch asks for, however narrow the result.
 FETCH_ROWS = 1_000
 #: Declared widths above this are fetched a row at a time by the driver.

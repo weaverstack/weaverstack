@@ -1763,6 +1763,7 @@ def _print_load_summary(report) -> None:
         BLOCKED,
         FAILED,
         PENDING,
+        PRUNED,
         SKIPPED,
         SUCCEEDED,
         SUCCEEDED_WITH_REJECTS,
@@ -1800,6 +1801,8 @@ def _print_load_summary(report) -> None:
         )
     print(_count_style(f"  {counts[FAILED]:>3} failed", FAILED, counts[FAILED]))
     print(_count_style(f"  {counts[BLOCKED]:>3} blocked", BLOCKED, counts[BLOCKED]))
+    if counts[PRUNED]:
+        print(_style(f"  {counts[PRUNED]:>3} not run beneath a failure", _AMBER))
     if counts[PENDING]:
         print(_style(f"  {counts[PENDING]:>3} pending", _AMBER))
     if counts[SKIPPED]:

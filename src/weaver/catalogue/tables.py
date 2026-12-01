@@ -438,6 +438,18 @@ def _reject_threshold(*, rejected: str, owner: str) -> CatalogueColumn:
     )
 
 
+def _fault_tolerance() -> CatalogueColumn:
+    return CatalogueColumn(
+        "fault_tolerance",
+        description=(
+            "What a failed load does to the rest of the run: continue runs its "
+            "dependants on its last published state, block leaves everything "
+            "beneath it out of the run, stop starts no new work. Null where it "
+            "was not declared, so the run decides, or where nothing is loaded."
+        ),
+    )
+
+
 # --- the tables --------------------------------------------------------------
 
 INSTALLATION = CatalogueTable(
@@ -573,6 +585,7 @@ TABLE_DICTIONARY = CatalogueTable(
         *_behaviour(),
         *_stability_thresholds(),
         _reject_threshold(rejected="row", owner="table"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )
@@ -596,6 +609,7 @@ FOLDER_DICTIONARY = CatalogueTable(
         ),
         *_behaviour(),
         _reject_threshold(rejected="file", owner="folder"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )

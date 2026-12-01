@@ -658,9 +658,12 @@ INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "Update percentage threshold",
                 "Stability row threshold",
                 "Reject percentage threshold",
+                "Fault tolerance",
             }
         ),
-        FOLDER_DICTIONARY.name: frozenset({"Reject percentage threshold"}),
+        FOLDER_DICTIONARY.name: frozenset(
+            {"Reject percentage threshold", "Fault tolerance"}
+        ),
     }
 )
 

@@ -75,6 +75,23 @@ STABILITY_ROWS = "Stability row threshold"
 #: tolerance refuses any rejected row whatever is declared.
 REJECT_THRESHOLD = "Reject percentage threshold"
 
+#: What a failure of this object (an error, or a refusal at any threshold) does
+#: to the rest of the run. ``continue``: its dependants run on its last
+#: published state. ``block``: everything beneath it is left out of the run, and
+#: independent branches continue. ``stop``: no new work starts anywhere in the
+#: run. Undeclared, the object takes the run's own choice: ``continue`` when the
+#: run is fault tolerant, ``stop`` otherwise. A run without fault tolerance
+#: stops on any failure, whatever is declared.
+FAULT_TOLERANCE = "Fault tolerance"
+FAULT_TOLERANCE_CONTINUE = "continue"
+FAULT_TOLERANCE_BLOCK = "block"
+FAULT_TOLERANCE_STOP = "stop"
+FAULT_TOLERANCE_VALUES = (
+    FAULT_TOLERANCE_CONTINUE,
+    FAULT_TOLERANCE_BLOCK,
+    FAULT_TOLERANCE_STOP,
+)
+
 #: Whether Weaver installs a load for this table. True unless declared otherwise.
 #:
 #: A table declaring ``false`` is one something other than a load populates.
@@ -127,7 +144,8 @@ _DATA_OBJECT_KEYS = (
 _VALIDATION_KEYS = DOCUMENT_KEYS | DEPENDENCY_KEYS
 
 _KIND_KEYS = {
-    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental", REJECT_THRESHOLD},
+    FOLDER: _DATA_OBJECT_KEYS
+    | {"File key", "Incremental", REJECT_THRESHOLD, FAULT_TOLERANCE},
     TABLE: _DATA_OBJECT_KEYS
     | {
         "Schema",
@@ -147,6 +165,7 @@ _KIND_KEYS = {
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
         REJECT_THRESHOLD,
+        FAULT_TOLERANCE,
     },
     # A view's keys are logical: it stores no rows, so they describe the shape of
     # the result rather than constraining storage. They are declared so the model
@@ -461,6 +480,9 @@ class WeaverDocument:
     is_incremental: bool = False
     #: See :data:`REJECT_THRESHOLD`.
     reject_threshold: int = DEFAULT_REJECT_THRESHOLD
+    #: ``continue``, ``block`` or ``stop``, or ``None`` to take the run's
+    #: choice; see :data:`FAULT_TOLERANCE`.
+    fault_tolerance: str | None = None
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
@@ -712,6 +734,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
     has_load_procedure = _parse_flag_with_default(
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
+    fault_tolerance = _parse_fault_tolerance(loaded)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -810,6 +833,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         file_keys=file_keys,
         is_incremental=is_incremental,
         reject_threshold=reject_threshold,
+        fault_tolerance=fault_tolerance,
         has_load_procedure=has_load_procedure,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
@@ -1199,6 +1223,17 @@ def _parse_flag_with_default(raw: dict[str, Any], key: str, *, default: bool) ->
     if key not in raw:
         return default
     return _parse_bool(raw[key], key)
+
+
+def _parse_fault_tolerance(raw: dict[str, Any]) -> str | None:
+    if FAULT_TOLERANCE not in raw:
+        return None
+    value = raw[FAULT_TOLERANCE]
+    if not isinstance(value, str) or value not in FAULT_TOLERANCE_VALUES:
+        raise MetadataError(
+            f"{FAULT_TOLERANCE} must be continue, block or stop, got {value!r}"
+        )
+    return value
 
 
 def _parse_column_set(value: Any, key: str) -> tuple[str, ...]:

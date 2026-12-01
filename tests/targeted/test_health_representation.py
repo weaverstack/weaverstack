@@ -1719,3 +1719,30 @@ def test_reading_back_through_another_object_is_not_a_cycle():
     assert [each.object_id for each in about(report.load, LOAD_STALE_ANCESTOR)] == [
         f"{RAW}/Tables/Sales.B"
     ]
+
+
+@weaver_test()
+def test_a_chain_a_block_failure_pruned_is_amber_from_the_failed_ancestor():
+    """A pruned run records nothing for B and C, so each keeps the success it
+    had before A failed. Ancestry alone makes them amber."""
+
+    a, b, c = (f"{RAW}/Tables/Sales.{name}" for name in "ABC")
+    report = (
+        _Estate()
+        .table(a, loaded=at(9), result="failed")
+        .table(b, loaded=at(5), moved=at(5))
+        .table(c, loaded=at(6), moved=at(6))
+        .reads(b, "Sales.A")
+        .reads(c, "Sales.B")
+        .report()
+    )
+
+    behind = about(report.load, LOAD_ANCESTOR_UNESTABLISHED)
+    assert {each.object_id for each in behind} == {b, c}
+    for finding in behind:
+        assert finding.severity == AMBER
+        assert finding.message == f"the last load of {a} failed"
+    # Neither is Red: neither failed, and neither was recorded Blocked.
+    assert {
+        each.object_id for each in report.load.findings if each.severity == RED
+    } == {a}

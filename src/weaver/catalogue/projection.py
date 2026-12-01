@@ -281,6 +281,7 @@ def project_item_catalogue(
                     "file_key": column_set(source.document.file_keys),
                     **_behaviour(source),
                     "reject_percentage_threshold": (source.document.reject_threshold),
+                    "fault_tolerance": source.document.fault_tolerance,
                     "signature": signature,
                 }
             )
@@ -309,6 +310,9 @@ def project_item_catalogue(
                     ),
                     "reject_percentage_threshold": (
                         source.document.reject_threshold if loaded else None
+                    ),
+                    "fault_tolerance": (
+                        source.document.fault_tolerance if loaded else None
                     ),
                     "signature": signature,
                 }

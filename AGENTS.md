@@ -142,6 +142,12 @@ its place with the error, and an object that reads it is reported as
 unverified. `health.assess_joined` is pure; the operation only reads, and makes
 no Power BI call to find bindings.
 
+A run writes nothing for a node it pruned, so Health reads a pruned or stale
+chain from ancestry: an object whose own `_.LoadStatus` is an older success
+and whose ancestor's latest is Failed, Error or (from older runs) Blocked is
+Amber `load_ancestor_unestablished`. A validation that passes over such a
+chain leaves the chain Amber.
+
 A load or test given several catalogues is one run. It reads each catalogue
 once (`operations.joined.read_run_places`) into `RunState.joined`, whose places
 supply each catalogue's Workspace and writable catalogue. `weaver.joined_dag`
@@ -760,18 +766,32 @@ primitive that starts beside others runs in a Spark session of its own within
 the one Spark application, so settings and temporary views stay its own. Every
 node is decided as a serial run decides it, once its upstream has settled, and
 every settlement and catalogue write happens in the thread running
-the run. Without fault tolerance a failure starts nothing more: running nodes
-finish and settle, and nodes not yet started stay pending. Two concurrent load
-commands are separate writers of the same catalogue tables, which a Warehouse
-can refuse as an update conflict.
+the run.
 
 A fault is anything that keeps a load from publishing all it staged: an error,
-a stability breach, or rejected rows or files. `Reject percentage threshold`
-(default 5) refuses a load whose rejects exceed that share of what it staged,
-on every load however small and whatever `ignore_stability_threshold` says; at
-or under it a fault-tolerant run publishes the accepted rows. Without fault
-tolerance any reject refuses. The refusal is the stability breach's: nothing
-written, rejects kept, `failed` in the run and `Failed` in the catalogue.
+a stability breach, or rejected rows or files. Thresholds decide whether one
+object publishes. `Reject percentage threshold` (default 5) refuses a load
+whose rejects exceed that share of what it staged, on every load however small
+and whatever `ignore_stability_threshold` says; at or under it a
+fault-tolerant run publishes the accepted rows. Without fault tolerance any
+reject refuses. The refusal is the stability breach's: nothing written, rejects
+kept. `Fault tolerance: continue | block | stop` then decides what a failure
+(an error, or a refusal at any threshold) does to the rest of the run;
+undeclared, it follows the run (tolerant → continue, otherwise stop), and the
+run can be stricter than a declaration, never looser. `continue` runs readers
+on the last published state, noted in the run report only. `block` prunes the
+whole chain beneath the failure (`Runner._kept_out`): a pruned node is never
+dispatched and writes no `_.Log` or `_.LoadStatus` row, and the run report
+lists it as `pruned` with the failure that caused it. A failed endpoint
+refresh, publication wait or unresolved node prunes its readers the same way.
+A barrier runs past failed and pruned loads, and a reader behind it is judged
+by the loads it reads (`RunGraph.barrier_reads`), so one failure never prunes
+an unrelated reader of a shared refresh. `stop`, and any failure without
+fault tolerance, starts nothing more: running nodes finish, and nodes not yet
+started stay pending. Validations are never pruned: they check the data as it
+stands, and only a stopped run holds one back. Two concurrent load
+commands are separate writers of the same catalogue tables, which a Warehouse
+can refuse as an update conflict.
 
 Load and Test carry optional total `concurrency` in their RunRequest. Admission
 requires a free total slot and a free resource lane. Omission retains the pool
@@ -867,7 +887,7 @@ Enforceable as the corresponding code lands:
   `verify_installation`, only the installations it depends on: Build its selected
   items and required producers, Mirror its selected sources before the destination
   is touched, Load and Test the targets their nodes use (a failing node is
-  `invalid` and blocks its dependants), Health the selected items (reported, never
+  `invalid` and prunes its dependants), Health the selected items (reported, never
   raised). An installation nothing uses cannot fail an operation. Only a legacy
   `_.Installation` schema upgrade resolves the whole estate, whether Build
   upgrades it in place or Mirror copies it into its destination. A workspace

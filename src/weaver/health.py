@@ -746,7 +746,7 @@ class _LoadHealth:
                 AMBER,
                 node,
                 status.result,
-                _unestablished(*unestablished),
+                describe_unestablished(*unestablished),
                 status,
             )
         newer = self._newer_ancestor(node)
@@ -880,8 +880,12 @@ def _cause_order(found: tuple[str, str]) -> tuple[int, str]:
     return rank, name
 
 
-def _unestablished(name: str, result: str) -> str:
-    """Why an ancestor has no data for this object to have read."""
+def describe_unestablished(name: str, result: str) -> str:
+    """Why an ancestor has no data for this object to have read.
+
+    ``result`` is the ancestor's catalogue ``[Result]``. A run says the same of
+    a load that read one that failed in that run.
+    """
 
     if result == FAILED:
         return f"the last load of {name} failed"
@@ -1696,6 +1700,7 @@ __all__ = [
     "LOAD_PENDING",
     "LOAD_REJECTED",
     "LOAD_ANCESTOR_UNESTABLISHED",
+    "describe_unestablished",
     "LOAD_STALE_ANCESTOR",
     "LOAD_STALE_TIME",
     "MISSING_VALIDATION_ARTEFACT",

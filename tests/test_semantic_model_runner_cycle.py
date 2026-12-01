@@ -103,11 +103,13 @@ def test_semantic_nodes_keep_known_graph_order_and_runner_failure_policy(
             if not failure
             else ["failed", "succeeded", "succeeded"]
             if fault_tolerant
-            else ["failed", "blocked", "pending"]
+            else ["failed", "pruned", "pending"]
         )
         assert statuses == expected
-        assert [row["result"] for row in writer.rows("LoadStatus")] == expected
-        assert len(writer.rows("Log")) == 3
+        # A pruned node records nothing.
+        recorded = [one for one in expected if one != "pruned"]
+        assert [row["result"] for row in writer.rows("LoadStatus")] == recorded
+        assert len(writer.rows("Log")) == len(recorded)
         assert not writer.rows("Bookmark") and not writer.rows("LoadStatistic")
         assert writer.flushes == 1
         assert not session.python and not session.spark_sql

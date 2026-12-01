@@ -35,6 +35,10 @@ class LoadContract:
     #: Declared non-null columns, excluding the separately validated primary key.
     not_null_columns: tuple[str, ...] = ()
     comparison_columns: tuple[str, ...] = ()
+    #: Declared Comparison exclusions. Already applied to ``comparison_columns``
+    #: when the schema is declared; the load applies them to the target's own
+    #: columns when it is not.
+    comparison_exclusions: tuple[str, ...] = ()
     identity_column: str | None = None
     incremental: bool = False
     #: Load the target only when it is empty.
@@ -109,6 +113,7 @@ class LoadContract:
             unique_keys=document.unique_keys,
             not_null_columns=document.declared_not_null,
             comparison_columns=document.comparison_columns,
+            comparison_exclusions=document.declared_comparison_exclusions,
             identity_column=document.identity,
             incremental=document.is_incremental,
             static=document.static,

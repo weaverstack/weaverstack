@@ -651,7 +651,7 @@ INTRODUCED_TABLES = frozenset(
 INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         SEMANTIC_MODEL_TABLE.name: frozenset({"Table ordinal"}),
-        TABLE_DICTIONARY.name: frozenset({"On violation"}),
+        TABLE_DICTIONARY.name: frozenset({"On violation", "Comparison exclusions"}),
         FOLDER_DICTIONARY.name: frozenset({"On violation"}),
     }
 )

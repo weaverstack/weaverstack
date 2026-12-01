@@ -141,6 +141,7 @@ _KIND_KEYS = {
         "Delta minReaderVersion",
         "Delta minWriterVersion",
         "Comparison columns",
+        "Comparison exclusions",
         "Incremental",
         HAS_LOAD_PROCEDURE,
         DELETE_THRESHOLD,
@@ -186,7 +187,7 @@ _RETIRED_KEYS = {
 # Multiple independent columns are a YAML list. A column set, meaning one key or
 # one comparison tuple, is comma-separated.
 _LIST_KEYS = {"Not null"}
-_SET_KEYS = {"Primary key", "Comparison columns"}
+_SET_KEYS = {"Primary key", "Comparison columns", "Comparison exclusions"}
 
 _REFERENCE = re.compile(r"^\$([^\[\]$]+?)(?:\[([^\[\]$]+)\])?$")
 
@@ -451,6 +452,9 @@ class WeaverDocument:
     declared_not_null: tuple[str, ...] = ()
     identity: str | None = None
     declared_comparison_columns: tuple[str, ...] = ()
+    #: Columns left out of change detection. They are still written whenever a
+    #: row is written; only a change confined to them does not count as one.
+    declared_comparison_exclusions: tuple[str, ...] = ()
     delete_threshold: int = DEFAULT_DELETE_THRESHOLD
     update_threshold: int = DEFAULT_UPDATE_THRESHOLD
     stability_rows: int = DEFAULT_STABILITY_ROWS
@@ -565,8 +569,11 @@ class WeaverDocument:
     def comparison_columns(self) -> tuple[str, ...]:
         """Columns whose change drives an upsert.
 
-        Defaults to every declared non-key column. Naming a narrower set makes
-        the comparison cheaper when a watermark column already implies change.
+        Defaults to every declared non-key column, less any Comparison
+        exclusions. Naming a narrower set makes the comparison cheaper when a
+        watermark column already implies change. Empty for a table whose columns
+        Weaver learns at build, where the load applies the same rule to the
+        target's columns.
         """
 
         if self.declared_comparison_columns:
@@ -574,7 +581,9 @@ class WeaverDocument:
         return tuple(
             column.name
             for column in self.schema
-            if column.name not in self.primary_key and not column.is_audit
+            if column.name not in self.primary_key
+            and column.name not in self.declared_comparison_exclusions
+            and not column.is_audit
         )
 
 
@@ -727,6 +736,9 @@ def parse_document(text: str, *, language: str) -> SesDocument:
     comparison = _parse_column_set(
         loaded.get("Comparison columns"), "Comparison columns"
     )
+    exclusions = _parse_column_set(
+        loaded.get("Comparison exclusions"), "Comparison exclusions"
+    )
     column_notes = _parse_column_notes(loaded.get("Column notes"))
 
     _validate_columns(
@@ -738,6 +750,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         declared_not_null=declared_not_null,
         identity=identity,
         comparison=comparison,
+        exclusions=exclusions,
         notes=column_notes,
     )
 
@@ -746,6 +759,17 @@ def parse_document(text: str, *, language: str) -> SesDocument:
             raise MetadataError(
                 "Comparison columns require a Primary key. Declare Primary key or "
                 "remove Comparison columns"
+            )
+        if exclusions and not primary_key:
+            raise MetadataError(
+                "Comparison exclusions require a Primary key. Declare Primary key "
+                "or remove Comparison exclusions"
+            )
+        if comparison and exclusions:
+            raise MetadataError(
+                "Comparison columns and Comparison exclusions are both declared. "
+                "Keep Comparison columns to name every compared column, or "
+                "Comparison exclusions to compare every other non-key column"
             )
         # A Python table's authored module is its load, so there is no separate
         # artefact to decline. Declaring a table only something else populates
@@ -778,6 +802,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         declared_not_null=declared_not_null,
         identity=identity,
         declared_comparison_columns=comparison,
+        declared_comparison_exclusions=exclusions,
         delete_threshold=delete_threshold,
         update_threshold=update_threshold,
         stability_rows=stability_rows,
@@ -1426,6 +1451,7 @@ def _validate_columns(
     declared_not_null: tuple[str, ...],
     identity: str | None,
     comparison: tuple[str, ...],
+    exclusions: tuple[str, ...],
     notes: dict[str, MetadataText],
 ) -> None:
     redundant = [column for column in declared_not_null if column in primary_key]
@@ -1435,12 +1461,16 @@ def _validate_columns(
             + ", ".join(redundant)
         )
 
-    overlapping = [column for column in comparison if column in primary_key]
-    if overlapping:
-        raise MetadataError(
-            "Comparison columns must not include Primary key columns; remove: "
-            + ", ".join(overlapping)
-        )
+    for key, columns in (
+        ("Comparison columns", comparison),
+        ("Comparison exclusions", exclusions),
+    ):
+        overlapping = [column for column in columns if column in primary_key]
+        if overlapping:
+            raise MetadataError(
+                f"{key} must not include Primary key columns; remove: "
+                + ", ".join(overlapping)
+            )
 
     colliding = [
         column.name
@@ -1509,6 +1539,7 @@ def _validate_columns(
         ("Foreign keys", foreign_key_columns),
         ("Not null", declared_not_null),
         ("Comparison columns", comparison),
+        ("Comparison exclusions", exclusions),
         ("Column notes", tuple(notes)),
     ):
         missing = [column for column in columns if column not in known]

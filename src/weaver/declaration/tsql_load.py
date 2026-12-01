@@ -1188,9 +1188,11 @@ def _signature_payload_select(
         )
         comparison_filter = f"lower(c.name) in ({names_in})"
     else:
-        # With no declared schema or comparison set, compare every non-key column.
+        # With no declared schema or comparison set, compare every non-key column
+        # that is not excluded.
         keys = ", ".join(
-            _sql_literal(column.lower()) for column in contract.primary_key
+            _sql_literal(column.lower())
+            for column in contract.primary_key + contract.comparison_exclusions
         )
         comparison_filter = f"lower(c.name) not in ({keys})"
 

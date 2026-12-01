@@ -4,6 +4,9 @@
 items, so the plan says which logical items stop being managed and whether each
 physical item still exists. :func:`unbind` deletes the claims and changes
 nothing in Fabric.
+
+The claims include each item's current runtime state (Bookmark, LoadStatus and
+TestStatus). Its history (Log and LoadStatistic) stays unless the plan prunes it.
 """
 
 from __future__ import annotations
@@ -30,6 +33,10 @@ class UnbindPlan(ReportAlias):
     installed: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: Targets that still exist in the workspace.
     present: frozenset[str] = frozenset()
+    #: Whether the unbind also removes the targets' Log and LoadStatistic history.
+    prune_log: bool = False
+    #: Runtime rows the unbind removes, by catalogue table, counted when planned.
+    runtime_rows: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def still_in_fabric(self) -> tuple[str, ...]:
@@ -53,6 +60,15 @@ class UnbindPlan(ReportAlias):
             "Catalogue",
             f"  {self.catalogue.ljust(width)}  preserved; claims removed",
         ]
+        if self.runtime_rows:
+            column = max(len(name) for name in self.runtime_rows)
+            lines += ["", "Runtime rows removed"]
+            lines += [
+                f"  {name.ljust(column)}  {count}"
+                for name, count in self.runtime_rows.items()
+            ]
+        if not self.prune_log:
+            lines += ["", "Log and LoadStatistic history kept; --prune-log removes it."]
         return "\n".join(lines)
 
     def to_mapping(self) -> dict:
@@ -67,6 +83,8 @@ class UnbindPlan(ReportAlias):
                 }
                 for target in self.targets
             ],
+            "prune_log": self.prune_log,
+            "runtime_rows": dict(self.runtime_rows),
         }
 
 
@@ -91,9 +109,14 @@ def plan_unbind(
     catalogue: str | None = None,
     environment: str | None = None,
     workspace_config: str | Path | None = None,
+    prune_log: bool = False,
     session=None,
 ) -> UnbindPlan:
-    """Settle which claims an unbind removes, and whether each item still exists."""
+    """Settle which claims an unbind removes, and whether each item still exists.
+
+    The plan counts the runtime rows the unbind removes. ``prune_log`` adds the
+    targets' Log and LoadStatistic history to them.
+    """
 
     values = (targets,) if isinstance(targets, str) else tuple(targets)
     selected = tuple(dict.fromkeys(WipeTarget.parse(value) for value in values))
@@ -117,23 +140,32 @@ def plan_unbind(
             )
 
     from ..catalogue.connection import catalogue_connection
+    from ..catalogue.unbind import runtime_row_counts
     from ..sessions.host import use_or_create_session
     from .wipe import installations
 
     with use_or_create_session(session, workspace=resolved) as opened:
         with opened.task("Read the installed estate", resolved.catalogue):
-            recorded = installations(catalogue_connection(opened, resolved))
+            connection = catalogue_connection(opened, resolved)
+            recorded = installations(connection)
+            installed: dict[str, list[str]] = {}
+            spelled: dict[str, WipeTarget] = {}
+            for item, target in recorded:
+                installed.setdefault(str(target).casefold(), []).append(item)
+                spelled[str(target).casefold()] = target
+            unclaimed = [str(t) for t in selected if str(t).casefold() not in installed]
+            if unclaimed:
+                raise CommandError(
+                    f"{resolved.catalogue} records no item in "
+                    f"{', '.join(unclaimed)}. Check the target names."
+                )
+            # The catalogue's spelling, which its rows are matched by exactly.
+            selected = tuple(spelled[str(t).casefold()] for t in selected)
+            counts = runtime_row_counts(
+                connection, _claims(connection, selected, prune_log=prune_log)
+            )
             items = opened.resolver(resolved).discover()
 
-    installed: dict[str, list[str]] = {}
-    for item, target in recorded:
-        installed.setdefault(str(target).casefold(), []).append(item)
-    unclaimed = [str(t) for t in selected if str(t).casefold() not in installed]
-    if unclaimed:
-        raise CommandError(
-            f"{resolved.catalogue} records no item in {', '.join(unclaimed)}. "
-            "Check the target names."
-        )
     existing = {(item.type, item.name.casefold()) for item in items}
     return UnbindPlan(
         workspace=resolved,
@@ -145,6 +177,27 @@ def plan_unbind(
             for t in selected
             if (t.item_type, t.physical_name.casefold()) in existing
         ),
+        prune_log=prune_log,
+        runtime_rows=counts,
+    )
+
+
+def _claims(connection, targets, *, prune_log: bool):
+    """Render the claim deletion for ``targets`` from the catalogue."""
+
+    from ..catalogue.unbind import plan_claim_deletion
+    from .wipe import LAKEHOUSE, REPORT, SEMANTIC_MODEL, WAREHOUSE
+
+    def names(kind):
+        return sorted({t.physical_name for t in targets if t.item_type == kind})
+
+    return plan_claim_deletion(
+        connection,
+        lakehouses=names(LAKEHOUSE),
+        warehouses=names(WAREHOUSE),
+        semantic_models=names(SEMANTIC_MODEL),
+        reports=names(REPORT),
+        prune_log=prune_log,
     )
 
 
@@ -156,13 +209,15 @@ def unbind(
     catalogue: str | None = None,
     environment: str | None = None,
     workspace_config: str | Path | None = None,
+    prune_log: bool = False,
     dry_run: bool = False,
     session=None,
 ) -> UnbindResult:
     """Delete the catalogue's claims for the plan's targets.
 
     Pass either a settled ``plan`` or arguments from which :func:`plan_unbind`
-    builds one. Nothing in Fabric changes.
+    builds one. The claims include current runtime state; ``prune_log`` also
+    removes Log and LoadStatistic history. Nothing in Fabric changes.
     """
 
     if plan is None:
@@ -172,9 +227,17 @@ def unbind(
             catalogue=catalogue,
             environment=environment,
             workspace_config=workspace_config,
+            prune_log=prune_log,
             session=session,
         )
-    elif targets or workspace or catalogue or environment or workspace_config:
+    elif (
+        targets
+        or workspace
+        or catalogue
+        or environment
+        or workspace_config
+        or prune_log
+    ):
         raise CommandError(
             "unbind accepts a settled plan or planning arguments, not both."
         )
@@ -182,29 +245,16 @@ def unbind(
         return UnbindResult(plan=plan, dry_run=True)
 
     from ..catalogue.connection import catalogue_connection
-    from ..catalogue.unbind import plan_claim_deletion
     from ..sessions.host import use_or_create_session
     from ..wipe_plan import wipe_mutation_plan
-    from .wipe import (
-        LAKEHOUSE,
-        REPORT,
-        SEMANTIC_MODEL,
-        UNBIND,
-        WAREHOUSE,
-        WipePlan,
-    )
-
-    def names(kind):
-        return sorted({t.physical_name for t in plan.targets if t.item_type == kind})
+    from .wipe import UNBIND, WipePlan
 
     with use_or_create_session(session, workspace=plan.workspace) as opened:
         with opened.task("Unbind", ", ".join(map(str, plan.targets))):
-            claims = plan_claim_deletion(
+            claims = _claims(
                 catalogue_connection(opened, plan.workspace),
-                lakehouses=names(LAKEHOUSE),
-                warehouses=names(WAREHOUSE),
-                semantic_models=names(SEMANTIC_MODEL),
-                reports=names(REPORT),
+                plan.targets,
+                prune_log=plan.prune_log,
             )
             # An unbind is a wipe of no targets: only the claim deletion runs.
             mutation, payloads = wipe_mutation_plan(

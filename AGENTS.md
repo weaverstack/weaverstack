@@ -142,6 +142,16 @@ its place with the error, and an object that reads it is reported as
 unverified. `health.assess_joined` is pure; the operation only reads, and makes
 no Power BI call to find bindings.
 
+A Health finding's `detail` is what the catalogue already recorded about why:
+the `_.Log` row its subject's current `_.LoadStatus` or `_.TestStatus` names
+(by workflow, schema and object, the target settling a tie), a validation's
+TestDictionary rule and counts, and the ancestor that left it without data.
+`catalogue.history` reads those `_.Log` rows bounded to unsettled current state
+in the same request as the catalogue's tables. `weaver.health_detail` keeps
+the recorded text as it is and caps each text and each detail, so one long stack
+trace cannot swamp a report. The catalogue records no
+traceback or failing rows, and Health adds no write to make it.
+
 A load or test given several catalogues is one run. It reads each catalogue
 once (`operations.joined.read_run_places`) into `RunState.joined`, whose places
 supply each catalogue's Workspace and writable catalogue. `weaver.joined_dag`

@@ -90,7 +90,10 @@ SIGNED_COPY_ROWS = 1_000_000
 REJECT_SUFFIX = "_Reject"
 DELETE_SUFFIX = "_Delete"
 
-#: What a load that published its accepted rows says of the rest.
+#: Rejection status records whether the target was left unchanged.
+INTOLERANT_MESSAGE = (
+    "rows were rejected and fault_tolerant = 0, so the target was not modified"
+)
 TOLERATED_MESSAGE = "rows were rejected and excluded from the load"
 
 #: Proposed-target conflicts are not row-level rejects or fault-tolerant.
@@ -459,16 +462,21 @@ def _append_only_body(names: dict, contract: LoadContract) -> str:
 def _reject_refusal(contract: LoadContract) -> str:
     """The gate a load with rejected rows meets before anything is written.
 
-    Only a table declaring ``On violation: abort`` has one, opening on its own
-    line; a rejecting load publishes its accepted rows. The refusal is settled here rather than at the
-    procedure's end, because it returns from inside the load body with nothing
-    written. ``@fault_tolerant`` decides only whether it is raised or returned,
-    as at the stability gate.
+    The refusal is settled here rather than at the procedure's end, because it
+    returns from inside the load body with nothing written. A table declaring
+    ``On violation: abort`` refuses whatever ``@fault_tolerant`` says, which
+    then decides only whether the refusal is raised or returned, as at the
+    stability gate.
     """
 
-    if not contract.aborts_on_violation:
-        return ""
-    message = _escape_literal(ABORTED_MESSAGE)
+    if contract.aborts_on_violation:
+        message = _escape_literal(ABORTED_MESSAGE)
+        condition = "@weaver_rows_rejected > 0"
+        raise_when = "@fault_tolerant = 0 and @return_refusal = 0"
+    else:
+        message = _escape_literal(INTOLERANT_MESSAGE)
+        condition = "@weaver_rows_rejected > 0 and @fault_tolerant = 0"
+        raise_when = "@return_refusal = 0"
     assignment = _indent(
         _result_assignment(
             succeeded="cast(0 as bit)",
@@ -481,9 +489,8 @@ def _reject_refusal(contract: LoadContract) -> str:
         4,
     )
     return (
-        "\n-- Nothing is written yet, so the target is left as it was.\n"
-        f"if @weaver_rows_rejected > 0\nbegin\n{assignment}\n"
-        "    if @fault_tolerant = 0 and @return_refusal = 0\n"
+        f"if {condition}\nbegin\n{assignment}\n"
+        f"    if {raise_when}\n"
         f"        throw 51020, '{message}', 1;\n"
         "    return;\nend;"
     )
@@ -1348,6 +1355,7 @@ def _indent(text: str, spaces: int) -> str:
 
 
 __all__ = [
+    "INTOLERANT_MESSAGE",
     "IS_NEW_COLUMN",
     "MERGE_CONFLICT_MESSAGE",
     "RANK_COLUMN",

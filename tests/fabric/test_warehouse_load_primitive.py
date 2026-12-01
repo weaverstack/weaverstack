@@ -36,9 +36,7 @@ afterwards would describe whichever sequence ran last.
 The ordinary path goes further and runs as a chain, seed, update, shrink,
 because each of those steps is the next one's starting state. Rejection keeps
 its own sequences, because refusing and tolerating are a different subject and
-neither follows from the other. A load refuses its rejected rows only when its
-table declares ``On violation: abort``; otherwise it publishes the accepted rows
-in any run. So every claim about a refusal is made against ``LoadAbort``.
+neither follows from the other.
 """
 
 from __future__ import annotations
@@ -84,7 +82,8 @@ OBJECT = "LoadCustomer"
 STATIC_OBJECT = "LoadStatic"
 #: The same table under thresholds a two-row change can breach.
 STRICT_OBJECT = "LoadStrict"
-#: The same table declaring ``On violation: abort``: the one that refuses.
+#: The same table declaring ``On violation: abort``: it refuses even in a
+#: fault-tolerant run.
 ABORT_OBJECT = "LoadAbort"
 
 
@@ -240,11 +239,7 @@ def estate(clean_disposable_warehouse, fabric_workspace, fabric_initialise_catal
 def static_estate(
     clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
 ):
-    """The same table declared static, under a name of its own.
-
-    It also declares ``On violation: abort``, so a reload over a rejecting
-    source is refused after the target was emptied.
-    """
+    """The same table declared static, under a name of its own."""
 
     yield from _module_estate(
         _install,
@@ -254,7 +249,6 @@ def static_estate(
         fabric_initialise_catalogue,
         STATIC_OBJECT,
         static=True,
-        aborting=True,
     )
 
 
@@ -604,31 +598,29 @@ def _refused(estate):
     _load(estate, fault_tolerant=False)
 
     _source_rows(estate, REJECTABLE)
-    with pytest.raises(Exception, match="On violation is abort") as raised:
+    with pytest.raises(Exception, match="rows were rejected") as raised:
         _load(estate, fault_tolerant=False)
     return Ran(result=None, contents=_contents(estate), extra={"raised": raised.value})
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_an_intolerant_abort_with_rejects_raises_and_leaves_the_target_untouched(
-    abort_estate,
-):
+def test_an_intolerant_run_with_rejects_raises_and_leaves_the_target_untouched(estate):
     """`exec [_].[Load S.N]` fails the way `.load()` does.
 
     The procedure throws rather than returning a row saying `succeeded = 0`, so
     a caller does not have to special-case which primitive it is driving.
     """
 
-    refused = _refused(abort_estate)
-    assert "On violation is abort" in str(refused.extra["raised"])
+    refused = _refused(estate)
+    assert "rows were rejected" in str(refused.extra["raised"])
     assert refused.contents == CLEAN
 
 
-def _tolerated(estate, *, fault_tolerant: bool = True):
-    """One load over a rejecting source, and the evidence it kept."""
+def _tolerated(estate):
+    """One tolerant load over a rejecting source, and the evidence it kept."""
 
     _reset(estate, REJECTABLE)
-    result = _load(estate, fault_tolerant=fault_tolerant)
+    result = _load(estate, fault_tolerant=True)
 
     # Read here because the reject table is this run's evidence, and the next
     # sequence's `_reset` takes it away.
@@ -648,17 +640,10 @@ def _tolerated(estate, *, fault_tolerant: bool = True):
 
 
 @weaver_test(remote=True, resources={"tds"})
-@pytest.mark.parametrize("fault_tolerant", [True, False])
-def test_a_rejecting_load_preserves_valid_rows_and_rejection_evidence(
-    estate, fault_tolerant
-):
-    """``On violation: reject`` publishes the accepted rows in any run.
+def test_a_tolerant_run_preserves_valid_rows_and_rejection_evidence(estate):
+    """Tolerating rejects changes what is written, never what is reported."""
 
-    Fault tolerance decides what a failure does to the rest of a run, and a
-    load that set rows aside has not failed.
-    """
-
-    tolerated = _tolerated(estate, fault_tolerant=fault_tolerant)
+    tolerated = _tolerated(estate)
     assert tolerated.result.succeeded is False
     assert tolerated.result.rows_rejected == 3
     assert tolerated.result.rows_inserted == 3
@@ -891,7 +876,7 @@ def test_a_load_that_rejected_rows_is_rejected_and_keeps_its_bookmark(estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_refusal_is_recorded_and_then_raised_to_the_caller(abort_estate):
+def test_a_refusal_is_recorded_and_then_raised_to_the_caller(estate):
     """Both halves, because either alone is the wrong behaviour.
 
     A refusal that left no row would make the estate silent about exactly the
@@ -901,7 +886,6 @@ def test_a_refusal_is_recorded_and_then_raised_to_the_caller(abort_estate):
 
     from weaver.sql.errors import SqlError
 
-    estate = abort_estate
     _reset(estate, REJECTABLE)
 
     with pytest.raises((SqlError, Exception)) as raised:
@@ -917,7 +901,7 @@ def test_a_refusal_is_recorded_and_then_raised_to_the_caller(abort_estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_refusal_through_the_entry_point_records_what_it_counted(abort_estate):
+def test_a_refusal_through_the_entry_point_records_what_it_counted(estate):
     """The manual call records the same evidence an orchestrated run reports.
 
     ``_.Load`` asks the implementation procedure to return its refusal rather
@@ -928,7 +912,6 @@ def test_a_refusal_through_the_entry_point_records_what_it_counted(abort_estate)
 
     from weaver.sql.errors import SqlError
 
-    estate = abort_estate
     _reset(estate, CLEAN)
     _standalone(estate)
     before = _read(estate, "contents", "bookmark")
@@ -1682,8 +1665,6 @@ Primary key: Customer id
 
 Incremental: true
 
-On violation: abort
-
 Schema:
   Customer id: varchar(50)
   Customer name: varchar(200)
@@ -1798,8 +1779,8 @@ def _reload_run(estate):
     _reload(estate)
     reloaded = _latest(_read(estate, "contents", "statistics", "status", "bookmark"))
 
-    # A reload that cannot settle. The row with no key is refused, and the table
-    # declares abort, so the procedure raises after the target was emptied.
+    # A reload that cannot settle. The row with no key is refused, and the run
+    # is intolerant, so the procedure raises after the target was emptied.
     _source_rows(estate, GROWN + [(None, "NoKey")])
     with pytest.raises(Exception) as raised:
         _reload(estate)
@@ -1895,7 +1876,7 @@ def _static_reload_run(estate):
     seeded = _read(estate, "contents", "bookmark")
 
     # A reload that cannot settle: the target is emptied, the blank key is
-    # refused, and the table declares abort, so the intolerant run raises.
+    # refused, and the intolerant run raises.
     _source_rows(estate, CLEAN + [(None, "NoKey")])
     with pytest.raises(Exception) as raised:
         _reload(estate)
@@ -1947,7 +1928,7 @@ def test_a_failed_static_reload_leaves_the_next_load_to_run(static_estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_thrown_refusal_returns_no_output_values_at_all(abort_estate):
+def test_a_thrown_refusal_returns_no_output_values_at_all(estate):
     """The engine fact the returned-refusal contract exists for.
 
     The procedure assigns its outputs before it throws, and the outer batch
@@ -1955,7 +1936,6 @@ def test_a_thrown_refusal_returns_no_output_values_at_all(abort_estate):
     counts from a thrown call is therefore not possible here.
     """
 
-    estate = abort_estate
     _reset(estate, REJECTABLE)
 
     # The final result set, because the procedure's own statements come first.
@@ -1982,14 +1962,13 @@ def test_a_thrown_refusal_returns_no_output_values_at_all(abort_estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_returned_refusal_carries_the_counts_it_settled(abort_estate):
+def test_a_returned_refusal_carries_the_counts_it_settled(estate):
     """What an orchestrated run reads instead: the same refusal, as a result.
 
     It says it refused, so the run records a failure rather than a success with
     rejects, and it still says how many rows it read and set aside.
     """
 
-    estate = abort_estate
     _reset(estate, CLEAN)
     _load(estate, fault_tolerant=False, return_refusal=True)
     loaded = _contents(estate)

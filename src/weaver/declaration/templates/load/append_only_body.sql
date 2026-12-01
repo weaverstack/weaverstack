@@ -9,7 +9,8 @@ where 1 = 0;
 
 $reject_discovery
 
-select @weaver_rows_rejected = count(*) from $reject_table;$reject_refusal
+select @weaver_rows_rejected = count(*) from $reject_table;
+$reject_refusal
 
 /*-- The accepted rows in this append window --*/
 

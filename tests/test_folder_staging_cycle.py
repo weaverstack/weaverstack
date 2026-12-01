@@ -58,7 +58,6 @@ class Sales__Export(Folder):
     fail_in_read = False
     returns = None
     static = False
-    on_violation = None
     seen: list = []
 
     def _document(self):
@@ -67,8 +66,6 @@ class Sales__Export(Folder):
         text = MODULE_DOC.strip()
         if self.static:
             text = f"{text}\n\nStatic: true"
-        if self.on_violation:
-            text = f"{text}\n\nOn violation: {self.on_violation}"
         return parse_document(text, language=PYTHON)
 
     def read(self):
@@ -87,7 +84,6 @@ def export(tmp_path):
     Sales__Export.fail_in_read = False
     Sales__Export.returns = None
     Sales__Export.static = False
-    Sales__Export.on_violation = None
     Sales__Export.seen = []
     # Nothing loaded yet, which is the state every load here starts from. A
     # static test says otherwise by rebuilding the object with `loaded(...)`.
@@ -401,16 +397,14 @@ def test_staging_survives_a_refused_return_value(export):
 
 
 @weaver_test()
-def test_staging_survives_a_refused_rejection(export):
+def test_staging_survives_an_intolerant_rejection(export):
     """A rejected file is the case where the directory matters most.
 
-    The folder declares ``On violation: abort``, so the load refused because
-    something was staged that the file key does not claim, and the staged tree
-    is the evidence of what that was.
+    The load refused because something was staged that the file key does not
+    claim, and the staged tree is the evidence of what that was.
     """
 
     export.files = {"good.csv": "x", "notes.txt": "not claimed by *.csv"}
-    Sales__Export.on_violation = "abort"
 
     with pytest.raises(LoadError, match="rejected"):
         export.load(fault_tolerant=False)

@@ -18,7 +18,7 @@ settled by a different rule:
 .. code-block:: text
 
     Success      a result reporting success
-    Rejects      rows written and rows refused, in any run
+    Rejects      rows written and rows refused, tolerated, or not
     Failure      a reported failure, nothing raised, declaring
                  ``Fault tolerance: block``
     Raises       an exception the primitive never normalised

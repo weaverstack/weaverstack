@@ -86,16 +86,6 @@ def _no_key(source: str) -> str:
     return source.replace("Primary key: Customer id\n\n", "")
 
 
-def _aborting(source: str) -> str:
-    """The same table, declaring ``On violation: abort``: the one load that
-    refuses its rejected rows rather than publishing the rest."""
-
-    return source.replace(
-        "Lineage: The sales system.",
-        "Lineage: The sales system.\n\nOn violation: abort",
-    )
-
-
 # --- what owns a generated load ----------------------------------------------
 
 
@@ -175,16 +165,16 @@ def test_a_view_has_no_generated_load():
 #: describes it. See the test below.
 GENERATED_FINGERPRINTS = {
     "tsql": (
-        24,
-        "2fa7de10ca6a9a6655394b15bdb708c7f694400f171305a08e0483667f41f624",
+        23,
+        "45d4c3a35c71a531e1b0c24c04cf917cea5b73cacf1bf17a65e34aa6c2086169",
     ),
     "tsql_append": (
-        24,
-        "ad404ecb64b17320a1405383aa107825040fbbcfd62a0af5ed71ac6faa9f7d8c",
+        23,
+        "029d684dcaf635224ef0e568fd78aa8b95fbdef482cfa120f8b75abf2882f09f",
     ),
     "tsql_append_validated": (
-        24,
-        "ed1ed41926430b659fb92d4fcb065420714a368ded42e9555d141ae8f088f748",
+        23,
+        "0b0aeda651bcc9f3a853921958763c57e2c998238bf915fb1a84279d69473434",
     ),
     "spark": (
         9,
@@ -273,10 +263,8 @@ def test_an_intolerant_run_raises_rather_than_returning_a_quiet_row():
         .payload.decode()
     )
 
-    # Rejected rows refuse nothing: the accepted rows publish in any run.
-    assert "throw 51020" not in payload
+    assert "throw 51020" in payload  # rows rejected, intolerant
     assert "throw 51021" in payload  # over a stability threshold, intolerant
-    assert "throw 51020" in _body(_aborting(WAREHOUSE_TABLE))
 
 
 @weaver_test()
@@ -527,17 +515,18 @@ def test_an_incremental_unkeyed_warehouse_load_validates_staging_constraints():
     assert "null_column: Customer name" in payload
     assert "partition by s.[Email]" in payload
     assert "duplicate_unique_key: Email" in payload
-    assert "throw 51020" not in payload
+    assert "@weaver_rows_rejected > 0 and @fault_tolerant = 0" in payload
     assert "rows were rejected and excluded from the load" in payload
     assert "create table [Sales].[Customer_Upsert] as" in payload
     assert "from [Sales].[Customer_Upsert] as u" in payload
     assert "join [Sales].[Customer]" not in payload
     assert "update c\n" not in payload
 
+    strict_gate = payload.index("@weaver_rows_rejected > 0 and @fault_tolerant = 0")
     survivors = payload.index("create table [Sales].[Customer_Upsert] as")
     target_insert = payload.index("insert into [Sales].[Customer] (")
     tolerated_result = payload.index("rows were rejected and excluded from the load")
-    assert survivors < target_insert < tolerated_result
+    assert strict_gate < survivors < target_insert < tolerated_result
 
 
 @weaver_test()
@@ -826,7 +815,7 @@ def test_a_null_in_a_unique_key_does_not_claim_its_value():
 def test_the_rejection_gate_comes_before_any_staging_change():
     """Evidence first, then the decision, then the change."""
 
-    body = _body(_aborting(WAREHOUSE_TABLE))
+    body = _body()
     discovery = body.index("insert into [Sales].[Customer_Reject]")
     gate = body.index("throw 51020")
     purge = body.index("delete from [Sales].[Customer_Staging]")
@@ -1209,6 +1198,7 @@ def test_the_procedure_can_be_asked_to_return_a_refusal_rather_than_throw():
     payload = _body()
 
     assert "@return_refusal bit = 0" in payload
+    assert "if @return_refusal = 0" in payload
     assert "if @fault_tolerant = 0 and @return_refusal = 0" in payload
 
 
@@ -1232,7 +1222,7 @@ def test_a_refused_load_reports_its_counts_and_no_writes(source):
     """Whichever body refused it: the rejected rows are known, and the target
     took nothing."""
 
-    payload = _body(_aborting(source))
+    payload = _body(source)
     refusal = payload[: payload.index("throw 51020")]
 
     assert "set @weaver_is_refusal = cast(1 as bit);" in refusal

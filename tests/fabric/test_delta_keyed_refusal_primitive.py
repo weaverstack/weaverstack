@@ -8,15 +8,14 @@ blind to the engine.
 
 This is the engine boundary, once. One declaration with a primary key, a
 required column and two unique keys, one staging frame carrying every kind of bad
-row, and the two outcomes ``On violation`` can produce:
+row, and the outcomes that declaration can produce:
 
 .. code-block:: text
 
-    abort, in a tolerant run      nothing is written, and the rejects say why
-    reject, in an intolerant run  the survivors load, and the rejects stand
-                                  beside them
-
-Each is decided by the declaration, whatever fault tolerance the run allows.
+    intolerant   nothing is written, and the rejects say why
+    tolerant     the survivors load, and the rejects stand beside them
+    abort        ``On violation: abort`` in a tolerant run: nothing is written,
+                 and the refusal is returned rather than raised
 
 Then ``Comparison exclusions``: a provenance column moved on its own changes no
 row, and moved with a compared change is written with it.
@@ -354,16 +353,19 @@ seen = {}
 try:
     arrange()
 
-    # Aborting, in a tolerant run: nothing may be written and the evidence must
-    # stand.
+    # Refusing, intolerantly: nothing may be written and the evidence must stand.
+    seen["intolerant"] = run(False)
+    seen["intolerant_contents"] = contents()
+    seen["intolerant_reasons"] = reasons()
+    seen["intolerant_artefacts"] = artefacts()
+    seen["intolerant_held"] = held()
+
+    # The same source, declaring abort, in a tolerant run: still nothing.
     seen["aborted"] = run(True, aborting)
     seen["aborted_contents"] = contents()
-    seen["aborted_reasons"] = reasons()
-    seen["aborted_artefacts"] = artefacts()
-    seen["aborted_held"] = held()
 
-    # The same source, rejecting, in an intolerant run: the survivors load.
-    seen["tolerated"] = run(False)
+    # The same source, tolerated: the survivors load.
+    seen["tolerated"] = run(True)
     seen["tolerated_contents"] = contents()
     seen["tolerated_signatures"] = {
         row["Customer id"]: row["sig"]
@@ -435,15 +437,10 @@ def seen(livy_session, fabric_workspace, fabric_target_lakehouse):
 def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(seen):
     """Bad rows out, good rows in, and the physical state each outcome leaves."""
 
-    # Aborted, though the run tolerates failure: nothing written, and the
-    # evidence left to explain why. Returned rather than raised.
-    aborted = seen["aborted"]["result"]
-    assert seen["aborted"]["raised"] is None
-    assert aborted["is_refusal"] is True
-    assert "On violation is abort" in aborted["error_message"]
-    assert (aborted["rows_read"], aborted["rows_rejected"]) == (9, 5)
-    assert seen["aborted_contents"] == []
-    assert seen["aborted_reasons"] == [
+    # Intolerant: nothing written, and the evidence left to explain why.
+    assert "rows were rejected" in seen["intolerant"]["raised"]
+    assert seen["intolerant_contents"] == []
+    assert seen["intolerant_reasons"] == [
         [None, "blank_primary_key"],
         ["c4", "duplicate_primary_key"],
         ["c6", "duplicate_unique_key: Email"],
@@ -454,12 +451,19 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(seen
     # What the source proposed and what was refused, and nothing else: the load
     # stopped at the gate, so it had no delete set to propose. Every phase it did
     # reach was a relation held in Spark and given back.
-    assert seen["aborted_artefacts"] == ["_Reject", "_Staging"]
-    assert seen["aborted_held"] == []
+    assert seen["intolerant_artefacts"] == ["_Reject", "_Staging"]
+    assert seen["intolerant_held"] == []
 
-    # Rejecting, though the run tolerates nothing: one row per refusal refused,
-    # and the survivors loaded.
-    assert seen["tolerated"]["raised"] is None
+    # Aborted, though the run tolerates failure: nothing written, and the
+    # refusal returned rather than raised.
+    aborted = seen["aborted"]["result"]
+    assert seen["aborted"]["raised"] is None
+    assert aborted["is_refusal"] is True
+    assert "On violation is abort" in aborted["error_message"]
+    assert (aborted["rows_read"], aborted["rows_rejected"]) == (9, 5)
+    assert seen["aborted_contents"] == []
+
+    # Tolerated: one row per refusal refused, and the survivors loaded.
     tolerated = seen["tolerated"]["result"]
     assert tolerated["rows_rejected"] == 5
     assert tolerated["rows_inserted"] == 4

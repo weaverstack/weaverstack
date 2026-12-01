@@ -402,8 +402,9 @@ def _on_violation(*, rejected: str, owner: str) -> CatalogueColumn:
         "on_violation",
         description=(
             f"What a load does when a {rejected} is rejected: reject sets it "
-            f"aside and publishes the rest; abort leaves the {owner} unchanged. "
-            "Null where nothing is loaded."
+            "aside and the run's fault tolerance decides whether the rest "
+            f"publishes; abort leaves the {owner} unchanged. Null where nothing "
+            "is loaded."
         ),
     )
 

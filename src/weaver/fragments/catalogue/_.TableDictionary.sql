@@ -86,9 +86,9 @@ Column notes:
   Prohibit rebuild: >-
     Whether build may drop and recreate this object.
   On violation: >-
-    What a load does when a row is rejected: reject sets it aside and
-    publishes the rest; abort leaves the table unchanged. Null where nothing
-    is loaded.
+    What a load does when a row is rejected: reject sets it aside and the
+    run's fault tolerance decides whether the rest publishes; abort leaves the
+    table unchanged. Null where nothing is loaded.
   Fault tolerance: >-
     What a failed load does to the rest of a fault-tolerant run: continue
     runs its dependants on its last published state, block blocks them, stop

@@ -223,6 +223,13 @@ def test_the_refusal_says_the_counts_the_share_and_the_threshold():
     )
 
 
+@weaver_test()
+def test_the_share_rounds_half_up_as_the_warehouse_procedure_does():
+    """A Warehouse casts the share to decimal(18, 1), which rounds 6.25 up."""
+
+    assert "6.3%" in rejects_breach(staged=16, rejected=1, limit=5, unit="rows")
+
+
 # --- a Delta table ------------------------------------------------------------
 
 

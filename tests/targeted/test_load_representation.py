@@ -166,7 +166,7 @@ def test_a_view_has_no_generated_load():
 GENERATED_FINGERPRINTS = {
     "tsql": (
         24,
-        "698fcd3695a77569b938063434f294af6195069dedf357407aa2154229319386",
+        "d6da0aa425014ff6ec63cc9f7a54f7a9d07c84383708191b7b0c9229f2bde5b7",
     ),
     "tsql_append": (
         24,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..declaration.metadata import (
     AUDIT_DELETE,
@@ -184,9 +185,13 @@ def rejects_breach(*, staged: int, rejected: int, limit: int, unit: str) -> str 
 
     if not rejected or rejected * 100 <= limit * staged:
         return None
-    percentage = rejected * 100 / staged
+    # Exact and rounded half up, as the procedure's decimal(18, 1) cast rounds:
+    # a float rounds 1 in 16 (6.25%) down to 6.2.
+    percentage = (Decimal(rejected * 100) / Decimal(staged)).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP
+    )
     return (
-        f"{rejected} of {staged} {unit} were rejected, {percentage:.1f}%, "
+        f"{rejected} of {staged} {unit} were rejected, {percentage}%, "
         f"over the {limit}% reject threshold"
     )
 

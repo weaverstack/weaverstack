@@ -165,16 +165,16 @@ def test_a_view_has_no_generated_load():
 #: describes it. See the test below.
 GENERATED_FINGERPRINTS = {
     "tsql": (
-        23,
-        "45d4c3a35c71a531e1b0c24c04cf917cea5b73cacf1bf17a65e34aa6c2086169",
+        24,
+        "d6da0aa425014ff6ec63cc9f7a54f7a9d07c84383708191b7b0c9229f2bde5b7",
     ),
     "tsql_append": (
-        23,
-        "029d684dcaf635224ef0e568fd78aa8b95fbdef482cfa120f8b75abf2882f09f",
+        24,
+        "b0ea432e4ee02670ee24642b43abf08560e7bfa6ccde625d04047c73a86608fb",
     ),
     "tsql_append_validated": (
-        23,
-        "0b0aeda651bcc9f3a853921958763c57e2c998238bf915fb1a84279d69473434",
+        24,
+        "30f806d0de38753171a89174c27fca38ab054f8dfc69dca63335add4ed18714c",
     ),
     "spark": (
         9,

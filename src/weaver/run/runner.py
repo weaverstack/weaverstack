@@ -114,8 +114,8 @@ class RunRequest:
     #: what the request selected.
     reload: bool = False
     #: Waive the declared delete and update stability limits for this run only.
-    #: ``load`` only. It waives nothing else: null and unique key checks, fault
-    #: tolerance, selection and bookmarks are untouched.
+    #: ``load`` only. It waives nothing else: null and unique key checks, the
+    #: reject threshold, fault tolerance, selection and bookmarks are untouched.
     ignore_stability_threshold: bool = False
     #: Recursively expand original Load seeds within the requested items.
     ancestors: bool = False

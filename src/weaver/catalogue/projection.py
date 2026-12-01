@@ -280,10 +280,13 @@ def project_item_catalogue(
                     **described,
                     "file_key": column_set(source.document.file_keys),
                     **_behaviour(source),
+                    "reject_percentage_threshold": (source.document.reject_threshold),
                     "signature": signature,
                 }
             )
         else:
+            # Nothing loads a view, or a table without a load.
+            loaded = source.kind == TABLE and source.document.has_load_procedure
             rows[TABLE_DICTIONARY.name].append(
                 {
                     **common,
@@ -294,6 +297,18 @@ def project_item_catalogue(
                     "identity_column": source.document.identity,
                     "comparison_columns": _comparison_columns(source.document),
                     **_behaviour(source),
+                    "delete_percentage_threshold": (
+                        source.document.delete_threshold if loaded else None
+                    ),
+                    "update_percentage_threshold": (
+                        source.document.update_threshold if loaded else None
+                    ),
+                    "stability_row_threshold": (
+                        source.document.stability_rows if loaded else None
+                    ),
+                    "reject_percentage_threshold": (
+                        source.document.reject_threshold if loaded else None
+                    ),
                     "signature": signature,
                 }
             )

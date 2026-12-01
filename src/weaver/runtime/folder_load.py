@@ -50,6 +50,8 @@ INTOLERANT_MESSAGE = (
     "staged files were rejected and fault_tolerant = 0, so the folder was not modified"
 )
 TOLERATED_MESSAGE = "staged files were rejected and excluded from the load"
+#: Too many staged files were rejected, so nothing was published.
+FOLDER_BREACH_MESSAGE = "{reason}; the folder was not modified"
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,15 @@ def load_folder(
             result=LoadResult.failure(
                 INTOLERANT_MESSAGE, rows_read=rows_read, rows_rejected=len(rejected)
             ),
+        )
+
+    breach = contract.rejects_breach(staged=rows_read, rejected=len(rejected))
+    if breach:
+        # Only a fault-tolerant run reaches here, so the refusal is returned.
+        return LoadResult.refusal(
+            FOLDER_BREACH_MESSAGE.format(reason=breach),
+            rows_read=rows_read,
+            rows_rejected=len(rejected),
         )
 
     inserted, updated = _publish(staged_entries, staging, destination, current)
@@ -714,6 +725,7 @@ __all__ = [
     "adopt_existing_files",
     "CHANGE_DATETIME_FORMAT",
     "FolderFiles",
+    "FOLDER_BREACH_MESSAGE",
     "INTOLERANT_MESSAGE",
     "REJECT_SUFFIX",
     "TOLERATED_MESSAGE",

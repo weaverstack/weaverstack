@@ -55,6 +55,7 @@ from weaver.load_report import (
 )
 from weaver.operations.load import run_load
 from weaver.run import RunState
+from weaver.runtime.load_contract import rejects_breach
 from weaver.store import FilesystemStore
 
 if TYPE_CHECKING:  # names used only in annotations
@@ -682,3 +683,94 @@ def test_a_load_for_another_workspace_stages_in_that_workspace_s_lakehouse(
         )
 
     assert homes == ["Raw_LH"]
+
+
+# --- a load over its Reject percentage threshold ---------------------------------
+
+#: What either engine hands back when one duplicate key of three is over the
+#: default threshold.
+ABORTED = LoadResult.refusal(
+    rejects_breach(staged=3, rejected=1, limit=5, unit="rows")
+    + "; the target was not modified",
+    rows_read=3,
+    rows_rejected=1,
+)
+#: The same input under a threshold it does not exceed: the survivors loaded.
+TOLERATED = LoadResult(succeeded=False, rows_read=3, rows_inserted=2, rows_rejected=1)
+
+
+@weaver_test()
+def test_a_tolerant_run_records_the_abort_as_failed_and_finishes_the_rest(
+    session, dispatched
+):
+    dispatched.answers[ORDER] = ABORTED
+
+    report = _run(session, fault_tolerant=True)
+
+    assert report.by_node[ORDER].status == FAILED
+    assert report.by_node[ORDER].result.rows_rejected == 1
+    assert _result_for(session, ORDER) == "Failed"
+    # Independent branches are not held up by it.
+    for independent in (EXPORT, DAILY):
+        assert independent in dispatched.calls
+        assert report.by_node[independent].status == SUCCEEDED
+
+
+@weaver_test()
+def test_the_abort_keeps_its_count_in_the_load_statistic(session, dispatched):
+    dispatched.answers[ORDER] = ABORTED
+
+    _run(session, fault_tolerant=True)
+    session.session.flush()
+
+    statistics = "\n".join(
+        statement
+        for call in session.session.calls
+        if call.kind == "tsql"
+        for statement in call.body
+        if "INSERT INTO [_].[LoadStatistic]" in statement
+    )
+    # Rows read 3, nothing written, one rejected.
+    assert "N'Tables/Sales', N'Order'" in statistics
+    order = statistics[statistics.index("N'Tables/Sales', N'Order'") :]
+    assert ", 3, 0, 0, 0, 1, " in order.split("\n")[0]
+
+
+@weaver_test()
+def test_dependants_of_an_abort_follow_the_runs_fault_tolerance(session, dispatched):
+    """The target holds what it held, so this is any failed load to its readers.
+
+    An intolerant run blocks them; a tolerant run continues through a failed
+    load and its readers read the unchanged target.
+    """
+
+    dispatched.answers[ORDER] = ABORTED
+    tolerant = _run(session, fault_tolerant=True)
+
+    assert tolerant.by_node[REFRESH].status == SUCCEEDED
+    assert SUMMARY in dispatched.calls
+
+    dispatched.calls.clear()
+    with pytest.raises(LoadError):
+        _run(session, fault_tolerant=False)
+    assert SUMMARY not in dispatched.calls
+
+
+@weaver_test()
+def test_a_tolerant_run_without_abort_still_succeeds_with_rejects(session, dispatched):
+    dispatched.answers[ORDER] = TOLERATED
+
+    report = _run(session, fault_tolerant=True)
+
+    assert report.by_node[ORDER].status == SUCCEEDED_WITH_REJECTS
+    assert _result_for(session, ORDER) == "Rejected"
+
+
+@weaver_test()
+def test_a_tolerant_run_records_a_warehouse_abort_as_failed(session, dispatched):
+    dispatched.answers[SUMMARY] = ABORTED
+
+    report = _run(session, fault_tolerant=True)
+
+    assert report.by_node[SUMMARY].status == FAILED
+    assert _result_for(session, SUMMARY) == "Failed"

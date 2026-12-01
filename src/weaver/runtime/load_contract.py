@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..declaration.metadata import (
     AUDIT_DELETE,
     AUDIT_INSERT,
     AUDIT_UPDATE,
     DEFAULT_DELETE_THRESHOLD,
+    DEFAULT_REJECT_THRESHOLD,
     DEFAULT_STABILITY_ROWS,
     DEFAULT_UPDATE_THRESHOLD,
     FOLDER,
@@ -41,6 +43,8 @@ class LoadContract:
     delete_threshold: int = DEFAULT_DELETE_THRESHOLD
     update_threshold: int = DEFAULT_UPDATE_THRESHOLD
     stability_rows: int = DEFAULT_STABILITY_ROWS
+    #: The largest percentage of staged rows a load may reject and still publish.
+    reject_threshold: int = DEFAULT_REJECT_THRESHOLD
 
     @property
     def qualified(self) -> str:
@@ -93,6 +97,13 @@ class LoadContract:
                 )
         return None
 
+    def rejects_breach(self, *, staged: int, rejected: int) -> str | None:
+        """Why this many rejected rows refuse the load, or ``None``."""
+
+        return rejects_breach(
+            staged=staged, rejected=rejected, limit=self.reject_threshold, unit="rows"
+        )
+
     @classmethod
     def from_document(cls, document: SesDocument) -> "LoadContract":
         if document.kind != TABLE:
@@ -111,6 +122,7 @@ class LoadContract:
             delete_threshold=document.delete_threshold,
             update_threshold=document.update_threshold,
             stability_rows=document.stability_rows,
+            reject_threshold=document.reject_threshold,
         )
 
 
@@ -121,6 +133,9 @@ class FolderLoadContract:
     incremental: bool = False
     #: Load the folder only when it is absent.
     static: bool = False
+    #: The largest percentage of staged files a load may reject and still
+    #: publish.
+    reject_threshold: int = DEFAULT_REJECT_THRESHOLD
 
     @property
     def qualified(self) -> str:
@@ -129,6 +144,16 @@ class FolderLoadContract:
     @property
     def replaces_wholesale(self) -> bool:
         return not self.incremental
+
+    def rejects_breach(self, *, staged: int, rejected: int) -> str | None:
+        """Why this many rejected files refuse the load, or ``None``."""
+
+        return rejects_breach(
+            staged=staged,
+            rejected=rejected,
+            limit=self.reject_threshold,
+            unit="staged files",
+        )
 
     @classmethod
     def from_document(cls, document: SesDocument) -> "FolderLoadContract":
@@ -141,7 +166,29 @@ class FolderLoadContract:
             file_keys=document.file_keys,
             incremental=document.is_incremental,
             static=document.static,
+            reject_threshold=document.reject_threshold,
         )
+
+
+def rejects_breach(*, staged: int, rejected: int, limit: int, unit: str) -> str | None:
+    """Whether rejects exceed ``limit`` percent of what was staged.
+
+    Applies to every load, however small, and nothing waives it. Worded as the
+    Warehouse procedure words it, so the refusal reads the same from either
+    engine.
+    """
+
+    if not rejected or rejected * 100 <= limit * staged:
+        return None
+    # Exact and rounded half up, as the procedure's decimal(18, 1) cast rounds:
+    # a float rounds 1 in 16 (6.25%) down to 6.2.
+    percentage = (Decimal(rejected * 100) / Decimal(staged)).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP
+    )
+    return (
+        f"{rejected} of {staged} {unit} were rejected, {percentage}%, "
+        f"over the {limit}% reject threshold"
+    )
 
 
 def module_metadata_text(module) -> str:

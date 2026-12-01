@@ -309,6 +309,15 @@ def _reconcile(
                     rows_rejected=rows_rejected,
                 ),
             )
+        breach = contract.rejects_breach(staged=rows_read, rejected=rows_rejected)
+        if breach:
+            # Refused as a stability breach is, and nothing waives it. Only a
+            # fault-tolerant run reaches here, so the refusal is returned.
+            return LoadResult.refusal(
+                BREACH_MESSAGE.format(reason=breach),
+                rows_read=rows_read,
+                rows_rejected=rows_rejected,
+            )
         staging_view, rows_accepted = _purge_staging(
             spark, held, names["target"], staging_view, contract, columns, signature
         )

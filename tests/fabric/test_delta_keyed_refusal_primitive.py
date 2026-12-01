@@ -8,14 +8,17 @@ blind to the engine.
 
 This is the engine boundary, once. One declaration with a primary key, a
 required column and two unique keys, one staging frame carrying every kind of bad
-row, and the two outcomes that declaration can produce:
+row, and the outcomes that declaration can produce:
 
 .. code-block:: text
 
     intolerant   nothing is written, and the rejects say why
     tolerant     the survivors load, and the rejects stand beside them
+    over         5 of 9 rejected, over the default 5% reject threshold, in a
+                 tolerant run: nothing is written, and the refusal is
+                 returned rather than raised
 
-No build and no estate. The table is arranged in the session the way a build
+No build and no estate. Each table is arranged in the session the way a build
 would have made it, business columns, the audit columns and the row signature,
 and the schema goes when the body ends. One submission, one evidence payload.
 
@@ -28,6 +31,7 @@ suite's, matched claim for claim with
 
 from __future__ import annotations
 
+import pytest
 from support.weaver_test import weaver_test
 
 #: The schema this body owns. Its own, so nothing an estate declares is beside
@@ -116,7 +120,18 @@ COLUMNS = ["Customer id", "Customer name", "Email", "Region id", "External ref"]
 TYPES = ["string", "string", "string", "int", "string"]
 WORKING = ("_Staging", "_Reject", "_Delete", "_Upsert", "_Change", "_StagingKeep")
 
+# Tolerates any share of rejects, so the survivors load.
 contract = LoadContract.from_document(
+    parse_document(
+        HEADER.format(schema=SCHEMA, object=OBJECT).replace(
+            "Primary key: Customer id",
+            "Primary key: Customer id\n\nReject percentage threshold: 100",
+        ),
+        language=PYTHON,
+    )
+)
+# The default threshold, 5%, which five rejects of nine exceed.
+aborting = LoadContract.from_document(
     parse_document(HEADER.format(schema=SCHEMA, object=OBJECT), language=PYTHON)
 )
 stability_contract = LoadContract.from_document(
@@ -147,7 +162,7 @@ def arrange():
     )
 
 
-def run(fault_tolerant):
+def run(fault_tolerant, contract=contract):
     """One load, reported the way a caller sees it however it ended."""
 
     frame = spark.createDataFrame(
@@ -269,6 +284,10 @@ try:
     seen["intolerant_artefacts"] = artefacts()
     seen["intolerant_held"] = held()
 
+    # The same source at the default threshold, in a tolerant run: nothing.
+    seen["aborted"] = run(True, aborting)
+    seen["aborted_contents"] = contents()
+
     # The same source, tolerated: the survivors load.
     seen["tolerated"] = run(True)
     seen["tolerated_contents"] = contents()
@@ -301,11 +320,9 @@ emit(seen)
 '''
 
 
-@weaver_test(integration=True)
-def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
-    livy_session, fabric_workspace, fabric_target_lakehouse
-):
-    """Bad rows out, good rows in, and the physical state each outcome leaves."""
+@pytest.fixture(scope="module")
+def seen(livy_session, fabric_workspace, fabric_target_lakehouse):
+    """The one submission, and the evidence payload every claim here reads."""
 
     preamble = (
         "from weaver.workspaces import Workspace\n"
@@ -326,7 +343,12 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
         f"SHRUNK = {SHRUNK!r}\n"
     )
 
-    seen = livy_session.run(preamble + BODY).payload
+    return livy_session.run(preamble + BODY).payload
+
+
+@weaver_test(integration=True)
+def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(seen):
+    """Bad rows out, good rows in, and the physical state each outcome leaves."""
 
     # Intolerant: nothing written, and the evidence left to explain why.
     assert "rows were rejected" in seen["intolerant"]["raised"]
@@ -344,6 +366,18 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
     # reach was a relation held in Spark and given back.
     assert seen["intolerant_artefacts"] == ["_Reject", "_Staging"]
     assert seen["intolerant_held"] == []
+
+    # Over the threshold, though the run tolerates failure: nothing written, and the
+    # refusal returned rather than raised.
+    aborted = seen["aborted"]["result"]
+    assert seen["aborted"]["raised"] is None
+    assert aborted["is_refusal"] is True
+    assert aborted["error_message"] == (
+        "5 of 9 rows were rejected, 55.6%, over the 5% reject threshold; "
+        "the target was not modified"
+    )
+    assert (aborted["rows_read"], aborted["rows_rejected"]) == (9, 5)
+    assert seen["aborted_contents"] == []
 
     # Tolerated: one row per refusal refused, and the survivors loaded.
     tolerated = seen["tolerated"]["result"]

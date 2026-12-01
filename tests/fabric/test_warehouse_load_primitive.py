@@ -82,10 +82,22 @@ OBJECT = "LoadCustomer"
 STATIC_OBJECT = "LoadStatic"
 #: The same table under thresholds a two-row change can breach.
 STRICT_OBJECT = "LoadStrict"
+#: The same table under the default ``Reject percentage threshold``, so one
+#: rejected row of four refuses even in a fault-tolerant run. Every other table
+#: here declares 100, because its claims are about what a tolerated reject
+#: leaves.
+ABORT_OBJECT = "LoadAbort"
 
 
-def _source(object_name: str, *, static: bool = False, strict: bool = False) -> str:
+def _source(
+    object_name: str,
+    *,
+    static: bool = False,
+    strict: bool = False,
+    aborting: bool = False,
+) -> str:
     static_line = "\nStatic: true\n" if static else ""
+    threshold_line = "" if aborting else "\nReject percentage threshold: 100\n"
     # Low enough that removing one row of two breaches, so a refusal needs no
     # large fixture to provoke.
     strict_lines = (
@@ -101,7 +113,7 @@ Description: Customers.
 Lineage: The sales system.
 
 Primary key: Customer id
-{static_line}{strict_lines}
+{static_line}{strict_lines}{threshold_line}
 Identity: Customer key
 
 Schema:
@@ -116,6 +128,8 @@ CLEAN = [("c1", "One"), ("c2", "Two")]
 CHANGED = [("c1", "One"), ("c2", "Changed")]
 SHRUNK = [("c1", "One")]
 REJECTABLE = CLEAN + [(None, "NoKey"), ("   ", "Blank"), ("c4", "A"), ("c4", "B")]
+#: One primary key held twice, and nothing else wrong.
+DUPLICATED = CLEAN + [("c3", "Three"), ("c3", "Again")]
 
 
 # --- the estate ---------------------------------------------------------------
@@ -148,10 +162,13 @@ def _install(
     workspace_name,
     static: bool,
     strict: bool = False,
+    aborting: bool = False,
 ) -> Estate:
     document = read_source_document(
         f"{SCHEMA}.{object_name}.sql",
-        _source(object_name, static=static, strict=strict).encode("utf-8"),
+        _source(object_name, static=static, strict=strict, aborting=aborting).encode(
+            "utf-8"
+        ),
         WAREHOUSE,
     )
     prepare_hand_installed(
@@ -234,6 +251,25 @@ def static_estate(
         fabric_initialise_catalogue,
         STATIC_OBJECT,
         static=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def abort_estate(
+    clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
+):
+    """The same table under the default reject threshold, under a name of its
+    own."""
+
+    yield from _module_estate(
+        _install,
+        _drop,
+        clean_disposable_warehouse,
+        fabric_workspace,
+        fabric_initialise_catalogue,
+        ABORT_OBJECT,
+        static=False,
+        aborting=True,
     )
 
 
@@ -618,6 +654,73 @@ def test_a_tolerant_run_preserves_valid_rows_and_rejection_evidence(estate):
     assert tolerated.extra["reasons"] == {REASON_BLANK_PK, REASON_DUPLICATE_PK}
 
 
+def _aborted_beside_a_rejecting_load(abort_estate, estate):
+    """One duplicated key of four reaches a table at the default reject
+    threshold and one that tolerates any share.
+
+    Both through the entry point, which is what records, and both told the run
+    is fault tolerant. The first is over its threshold and is refused; the
+    second, independent of it, then runs over the same source.
+    """
+
+    from weaver.sql.errors import SqlError
+
+    _reset(abort_estate, CLEAN)
+    _standalone(abort_estate, fault_tolerant=True)
+    before = _read(abort_estate, "contents", "bookmark")
+    _reset(estate, DUPLICATED)
+
+    _source_rows(abort_estate, DUPLICATED)
+    with pytest.raises((SqlError, Exception)) as raised:
+        _standalone(abort_estate, fault_tolerant=True)
+    _standalone(estate, fault_tolerant=True)
+    return SimpleNamespace(
+        raised=str(raised.value),
+        before=before,
+        aborted=_read(
+            abort_estate,
+            "contents",
+            "status",
+            "statistics",
+            "bookmark",
+            "reject_reasons",
+        ),
+        rejecting=_read(estate, "contents", "status", "reject_reasons"),
+    )
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_a_load_over_its_reject_threshold_is_failed_and_an_independent_load_completes(
+    abort_estate, estate
+):
+    """One reject in four is over the default 5% in a fault-tolerant run.
+
+    That table is recorded Failed with its target as it was and its reject
+    kept. A table declaring 100 loads the safe rows of the same source.
+    """
+
+    run = _aborted_beside_a_rejecting_load(abort_estate, estate)
+    aborted, rejecting = run.aborted, run.rejecting
+
+    assert "1 of 4 rows were rejected" in run.raised
+    assert "over the 5% reject threshold" in run.raised
+    assert aborted["status"]["result"] == "Failed"
+    assert aborted["contents"] == run.before["contents"] == CLEAN
+    assert aborted["bookmark"] == run.before["bookmark"]
+    assert aborted["reject_reasons"] == {"c3": REASON_DUPLICATE_PK}
+    statistic = aborted["statistics"][-1]
+    assert (statistic["read"], statistic["rejected"]) == (len(DUPLICATED), 1)
+    assert (statistic["inserted"], statistic["updated"], statistic["deleted"]) == (
+        0,
+        0,
+        0,
+    )
+
+    assert rejecting["status"]["result"] == "Rejected"
+    assert [key for key, _name in rejecting["contents"]] == ["c1", "c2", "c3"]
+    assert rejecting["reject_reasons"] == {"c3": REASON_DUPLICATE_PK}
+
+
 # --- static -------------------------------------------------------------------
 #
 # The fourth authored form, and the only one whose static behaviour is written in
@@ -953,6 +1056,8 @@ Unique keys:
   - Email
   - Region id, External ref
 {policy}
+Reject percentage threshold: 100
+
 Schema:
   Customer id: varchar(50)
   Customer name: varchar(200)

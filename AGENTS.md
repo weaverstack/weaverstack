@@ -765,6 +765,14 @@ finish and settle, and nodes not yet started stay pending. Two concurrent load
 commands are separate writers of the same catalogue tables, which a Warehouse
 can refuse as an update conflict.
 
+A fault is anything that keeps a load from publishing all it staged: an error,
+a stability breach, or rejected rows or files. `Reject percentage threshold`
+(default 5) refuses a load whose rejects exceed that share of what it staged,
+on every load however small and whatever `ignore_stability_threshold` says; at
+or under it a fault-tolerant run publishes the accepted rows. Without fault
+tolerance any reject refuses. The refusal is the stability breach's: nothing
+written, rejects kept, `failed` in the run and `Failed` in the catalogue.
+
 Load and Test carry optional total `concurrency` in their RunRequest. Admission
 requires a free total slot and a free resource lane. Omission retains the pool
 and lanes, and every invocation leaves Workspace settings unchanged.

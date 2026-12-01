@@ -69,6 +69,12 @@ DELETE_THRESHOLD = "Delete percentage threshold"
 UPDATE_THRESHOLD = "Update percentage threshold"
 STABILITY_ROWS = "Stability row threshold"
 
+#: The largest share of a load's staged rows (or, for a Folder, staged files)
+#: that may be rejected before the load refuses and publishes nothing. Measured
+#: on every load, however small, and never waived. A run without fault
+#: tolerance refuses any rejected row whatever is declared.
+REJECT_THRESHOLD = "Reject percentage threshold"
+
 #: Whether Weaver installs a load for this table. True unless declared otherwise.
 #:
 #: A table declaring ``false`` is one something other than a load populates.
@@ -86,6 +92,8 @@ HAS_LOAD_PROCEDURE = "Has load procedure"
 #: being established.
 DEFAULT_DELETE_THRESHOLD = 5
 DEFAULT_UPDATE_THRESHOLD = 20
+#: One rejected row in twenty is tolerated; one in ten is not.
+DEFAULT_REJECT_THRESHOLD = 5
 DEFAULT_STABILITY_ROWS = 1_000_000
 
 # Keys accepted per kind. Anything else is a typo and is refused by name.
@@ -119,7 +127,7 @@ _DATA_OBJECT_KEYS = (
 _VALIDATION_KEYS = DOCUMENT_KEYS | DEPENDENCY_KEYS
 
 _KIND_KEYS = {
-    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental"},
+    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental", REJECT_THRESHOLD},
     TABLE: _DATA_OBJECT_KEYS
     | {
         "Schema",
@@ -137,6 +145,7 @@ _KIND_KEYS = {
         DELETE_THRESHOLD,
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
+        REJECT_THRESHOLD,
     },
     # A view's keys are logical: it stores no rows, so they describe the shape of
     # the result rather than constraining storage. They are declared so the model
@@ -446,6 +455,8 @@ class WeaverDocument:
     stability_rows: int = DEFAULT_STABILITY_ROWS
     file_keys: tuple[str, ...] = ()
     is_incremental: bool = False
+    #: See :data:`REJECT_THRESHOLD`.
+    reject_threshold: int = DEFAULT_REJECT_THRESHOLD
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
@@ -708,6 +719,9 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         loaded, UPDATE_THRESHOLD, DEFAULT_UPDATE_THRESHOLD
     )
     stability_rows = _parse_row_count(loaded, STABILITY_ROWS, DEFAULT_STABILITY_ROWS)
+    reject_threshold = _parse_percentage(
+        loaded, REJECT_THRESHOLD, DEFAULT_REJECT_THRESHOLD
+    )
     identity = _parse_identity(loaded.get("Identity"))
     if identity is not None and language not in IDENTITY_LANGUAGES:
         raise MetadataError(_IDENTITY_UNSUPPORTED)
@@ -770,6 +784,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         stability_rows=stability_rows,
         file_keys=file_keys,
         is_incremental=is_incremental,
+        reject_threshold=reject_threshold,
         has_load_procedure=has_load_procedure,
         prohibit_rebuild=prohibit_rebuild,
         static=static,

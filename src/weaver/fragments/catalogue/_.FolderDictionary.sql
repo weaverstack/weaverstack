@@ -37,6 +37,7 @@ Schema:
   Is incremental: bit
   Is static: bit
   Prohibit rebuild: bit
+  Reject percentage threshold: bigint
   Signature: varchar(128)
 
 Column notes:
@@ -65,6 +66,10 @@ Column notes:
     Whether the object is loaded once rather than refreshed.
   Prohibit rebuild: >-
     Whether build may drop and recreate this object.
+  Reject percentage threshold: >-
+    The largest percentage of staged files a fault-tolerant load may reject
+    and still publish the rest; over it the folder is left unchanged. Null
+    where nothing is loaded.
   Signature: >-
     Content hash of the object's source file, so a change can be detected.
 */
@@ -80,5 +85,6 @@ select cast(null as varchar(128)) as [Item type]
      , cast(null as bit) as [Is incremental]
      , cast(null as bit) as [Is static]
      , cast(null as bit) as [Prohibit rebuild]
+     , cast(null as bigint) as [Reject percentage threshold]
      , cast(null as varchar(128)) as [Signature]
  where 1 = 0

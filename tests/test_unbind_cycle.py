@@ -31,8 +31,9 @@ class _Catalogue:
     deletes an unbind renders run against real rows.
     """
 
-    def __init__(self, rows, runtime=None):
+    def __init__(self, rows, runtime=None, missing=()):
         self._rows = rows
+        self.missing = {table.name for table in missing}
         self.executed = []
         self.runtime = sqlite3.connect(":memory:")
         self.runtime.execute("ATTACH ':memory:' AS [_]")
@@ -51,6 +52,8 @@ class _Catalogue:
                 )
 
     def columns_of(self, table):
+        if table.name in self.missing:
+            return None
         return {
             table.public_name_of(name).casefold(): table.public_name_of(name)
             for name in table.physical_columns
@@ -393,3 +396,38 @@ def test_a_semantic_model_clears_its_current_state_before_the_reset_as_before():
         "LoadStatus": 0,
         "TestStatus": 0,
     }
+
+
+@weaver_test()
+def test_an_older_catalogue_without_current_state_tables_still_unbinds():
+    """Bookmark, LoadStatus and TestStatus were introduced after the first
+    catalogues, so an unbind names no table the catalogue does not hold."""
+
+    from weaver.catalogue.tables import (
+        BOOKMARK,
+        LOAD_STATISTIC,
+        LOAD_STATUS,
+        LOG,
+        TEST_STATUS,
+    )
+
+    absent = (BOOKMARK, LOAD_STATUS, TEST_STATUS)
+    runtime = {
+        table: rows for table, rows in _runtime_rows().items() if table not in absent
+    }
+    catalogue = _Catalogue(ROWS, runtime, missing=absent)
+    planned = plan_claim_deletion(catalogue, lakehouses=("Sales_Dev",), prune_log=True)
+
+    assert set(planned.runtime) == {"Log", "LoadStatistic"}
+    assert runtime_row_counts(catalogue, planned) == {"Log": 4, "LoadStatistic": 3}
+    for statement in planned.statements:
+        catalogue.execute(statement)
+    tables = [statement.split("\n", 1)[0] for statement in planned.statements]
+    for table in absent:
+        assert f"DELETE FROM [_].[{table.name}]" not in tables
+    assert "DELETE FROM [_].[Installation]" in tables
+    assert catalogue.held(LOAD_STATISTIC, "item_type") == (
+        ["Lakehouse"] * 3 + ["Warehouse"] * 3
+    )
+    assert "Sales_Dev" in catalogue.held(LOG, "target_name")  # the Warehouse's
+    assert catalogue.held(LOG, "target_type").count("Lakehouse") == 4

@@ -1,4 +1,4 @@
-"""What the catalogue recorded about a Health finding, fit to publish.
+"""What the catalogue recorded about a Health finding.
 
 A finding says what is wrong. Its detail carries the evidence the catalogue
 already holds about why: the ``_.Log`` row the subject's current status was
@@ -6,10 +6,9 @@ written with, the declared rule of a validation, and the upstream object whose
 state left this one without data. It lets a reader of the published report
 diagnose a failure without querying the catalogue.
 
-Everything here is scrubbed before it is kept, because a published report
-travels further than the catalogue it was read from. Storage paths, workspace
-and item GUIDs, credentials and token-like strings are replaced with a
-placeholder, and each detail is capped in size.
+Recorded text is kept as the catalogue holds it; anyone who can run Health
+can already read it there. Each text and each detail is capped in size, so one
+long stack trace cannot swamp a report.
 
 The catalogue records no traceback and no failing rows: a run keeps validation
 diagnostics out of durable evidence. What a detail carries is what an error's
@@ -47,77 +46,7 @@ _COUNTS = {
 }
 
 
-# --- scrubbing ----------------------------------------------------------------
-
-_REDACTED = "<redacted>"
-
-#: Applied in order: a URL is replaced whole before its parts could be.
-_SCRUB = (
-    # OneLake and ADLS addresses, by scheme or by host.
-    (re.compile(r"\b(?:abfss?|wasbs?|adl)://[^\s'\"<>]+", re.I), "<path>"),
-    (
-        re.compile(
-            r"\bhttps?://[^\s/'\"<>]*(?:onelake|dfs\.core\.windows\.net|"
-            r"blob\.core\.windows\.net|\.fabric\.microsoft\.com|"
-            r"\.pbidedicated\.windows\.net)[^\s'\"<>]*",
-            re.I,
-        ),
-        "<url>",
-    ),
-    # The default Lakehouse mount and SQL endpoint hosts.
-    (re.compile(r"/lakehouse/default/[^\s'\"<>]*", re.I), "<path>"),
-    (
-        re.compile(
-            r"\b[\w-]+(?:\.[\w-]+)*\.(?:datawarehouse\.fabric\.microsoft\.com|"
-            r"pbidedicated\.windows\.net|database\.windows\.net)(?:,\d+)?",
-            re.I,
-        ),
-        "<endpoint>",
-    ),
-    # Bearer and JSON Web Tokens.
-    (re.compile(r"\bBearer\s+[\w.~+/=-]+", re.I), f"Bearer {_REDACTED}"),
-    (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), "<token>"),
-    # Secrets in query strings and connection strings.
-    (
-        re.compile(
-            r"\b(sig|key|token|access_token|code|se|st|skoid|sktid|sv)=[^&\s'\";]+",
-            re.I,
-        ),
-        rf"\1={_REDACTED}",
-    ),
-    (
-        re.compile(
-            r"\b(AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd|"
-            r"AccessToken|ClientSecret|Client Secret|User ID|UID|"
-            r"Server|Data Source|Initial Catalog|Database)\s*=\s*[^;'\"\s]+",
-            re.I,
-        ),
-        rf"\1={_REDACTED}",
-    ),
-    # Workspace, item and tenant GUIDs.
-    (
-        re.compile(
-            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-            re.I,
-        ),
-        "<guid>",
-    ),
-    # Anything else shaped like a key: a long run mixing letters and digits.
-    (
-        re.compile(r"(?<![\w+/=-])(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{40,}"),
-        "<token>",
-    ),
-)
-
-
-def scrub(text: str | None) -> str | None:
-    """``text`` with storage paths, GUIDs and credentials replaced."""
-
-    if text is None:
-        return None
-    for pattern, replacement in _SCRUB:
-        text = pattern.sub(replacement, text)
-    return text
+# --- capping ------------------------------------------------------------------
 
 
 def _cut(text: str | None, limit: int = TEXT_LIMIT) -> str | None:
@@ -126,11 +55,11 @@ def _cut(text: str | None, limit: int = TEXT_LIMIT) -> str | None:
     return text[: limit - len(ELLIPSIS)] + ELLIPSIS
 
 
-def public_text(text, limit: int = TEXT_LIMIT) -> str | None:
-    """``text`` scrubbed and capped, or ``None`` when it is blank."""
+def capped_text(text, limit: int = TEXT_LIMIT) -> str | None:
+    """``text`` stripped and capped at ``limit``, or ``None`` when it is blank."""
 
     value = str(text).strip() if text is not None else ""
-    return _cut(scrub(value), limit) if value else None
+    return _cut(value, limit) if value else None
 
 
 # --- the detail ---------------------------------------------------------------
@@ -187,7 +116,7 @@ class Rule:
 
 @dataclass(frozen=True)
 class FindingDetail:
-    """Evidence for one finding. Every text in it is scrubbed and capped."""
+    """Evidence for one finding. Every text in it is capped."""
 
     error: RecordedError | None = None
     rule: Rule | None = None
@@ -265,14 +194,14 @@ def finding_detail(
         rule=rule,
         counts={name: found_counts[name] for name in _COUNTS if name in found_counts},
         caused_by=tuple(
-            Cause(object_id=public_text(name) or "", status=status)
+            Cause(object_id=capped_text(name) or "", status=status)
             for name, status in caused_by
         ),
         messages=tuple(
             {
                 "severity": str(each.get("severity")),
-                "code": public_text(each.get("code"), 100),
-                "message": public_text(each.get("message")),
+                "code": capped_text(each.get("code"), 100),
+                "message": capped_text(each.get("message")),
             }
             for each in messages[:MESSAGE_LIMIT]
         ),
@@ -353,10 +282,10 @@ def _error(log, recorded, messages) -> RecordedError | None:
     # Indentation is how a trace reads, so it is kept.
     trace = "\n".join(line.rstrip() for line in rest[:TRACE_LINES])
     return RecordedError(
-        message=public_text(first) or "",
+        message=capped_text(first) or "",
         type=None if found is None else found.group(1),
-        code=public_text(code, 100),
-        trace=_cut(scrub(trace), TRACE_LIMIT) if trace else None,
+        code=capped_text(code, 100),
+        trace=_cut(trace, TRACE_LIMIT) if trace else None,
     )
 
 
@@ -409,7 +338,6 @@ __all__ = [
     "RecordedError",
     "Rule",
     "capped",
+    "capped_text",
     "finding_detail",
-    "public_text",
-    "scrub",
 ]

@@ -45,7 +45,7 @@ from .catalogue.tables import (
     TEST_STATUS,
 )
 from .declaration.model import WeaverDocumentId, WeaverItemId
-from .health_detail import Evidence, FindingDetail, Rule, finding_detail, public_text
+from .health_detail import Evidence, FindingDetail, Rule, capped_text, finding_detail
 from .installed import InstalledDag, InstalledNode, stored_identity
 from .representation import ReportAlias
 from .targets import PhysicalTargetRef
@@ -279,7 +279,7 @@ class HealthFinding(ReportAlias):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     failure_count: int | None = None
-    #: What the catalogue recorded about why, scrubbed for publication.
+    #: What the catalogue recorded about why, capped in size.
     detail: FindingDetail | None = None
 
     @property
@@ -1236,7 +1236,7 @@ class _ValidationHealth:
             ),
             rule=Rule(
                 kind=node.role,
-                description=public_text(node.description),
+                description=capped_text(node.description),
                 primary_key=tuple(node.primary_key),
             ),
         )

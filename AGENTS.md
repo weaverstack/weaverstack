@@ -147,9 +147,9 @@ the `_.Log` row its subject's current `_.LoadStatus` or `_.TestStatus` names
 (by workflow, schema and object, the target settling a tie), a validation's
 TestDictionary rule and counts, and the ancestor that left it without data.
 `catalogue.history` reads those `_.Log` rows bounded to unsettled current state
-in the same request as the catalogue's tables. `weaver.health_detail` scrubs
-every recorded text and caps each detail before it reaches a report, because a
-published report travels further than the catalogue. The catalogue records no
+in the same request as the catalogue's tables. `weaver.health_detail` keeps
+the recorded text as it is and caps each text and each detail, so one long stack
+trace cannot swamp a report. The catalogue records no
 traceback or failing rows, and Health adds no write to make it.
 
 A run writes nothing for a node it pruned, so Health reads a pruned or stale

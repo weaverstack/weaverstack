@@ -2057,28 +2057,3 @@ def test_a_mirrored_objects_evidence_comes_from_the_catalogue_it_mirrors():
 
     (finding,) = about(report.load, LOAD_FAILED)
     assert finding.detail.error.type == "KeyError"
-
-
-@weaver_test()
-def test_recorded_text_is_scrubbed_before_it_is_reported():
-    from weaver.run.result import RunFailure
-
-    order = f"{RAW}/Tables/Sales.Order"
-    workspace = "0f5e3c1a-2b4d-4e6f-8a9b-1c2d3e4f5a6b"
-    text = (
-        f"FileNotFoundError: abfss://{workspace}@onelake.dfs.fabric.microsoft.com/"
-        "Raw.Lakehouse/Files/in.csv?sig=abc123&se=2026"
-    )
-    logged = _logged(order, raised=True, result=RunFailure(text))
-    report = (
-        _Estate()
-        .table(order, loaded=at(1), result="error")
-        .report(load_history=_evidence(logged))
-    )
-
-    (finding,) = about(report.load, LOAD_FAILED)
-    assert finding.detail.error.message == "FileNotFoundError: <path>"
-    import json
-
-    published = json.dumps(report.to_mapping())
-    assert workspace not in published and "sig=abc123" not in published

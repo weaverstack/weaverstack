@@ -1,110 +1,47 @@
-"""What a Health finding's detail keeps, and what it never publishes.
+"""What a Health finding's detail keeps.
 
-A published report travels further than the catalogue it was read from, so
-everything recorded text contributes is scrubbed of storage addresses, Fabric
-GUIDs and credentials, and each finding's detail fits a fixed size.
+Recorded text comes through as the catalogue holds it, and each finding's
+detail fits a fixed size.
 """
 
 from __future__ import annotations
 
 import json
 
-import pytest
 from support.weaver_test import weaver_test
 
 from weaver.health_detail import (
     DETAIL_LIMIT,
     FindingDetail,
     RecordedError,
-    Rule,
     capped,
     finding_detail,
-    scrub,
 )
 
 GUID = "0f5e3c1a-2b4d-4e6f-8a9b-1c2d3e4f5a6b"
 
 
-@pytest.mark.parametrize(
-    "recorded, published",
-    [
-        (
-            f"abfss://{GUID}@onelake.dfs.fabric.microsoft.com/{GUID}/Files/a.csv",
-            "<path>",
-        ),
-        (
-            "https://onelake.dfs.fabric.microsoft.com/Sales/Raw.Lakehouse/Files/a",
-            "<url>",
-        ),
-        (
-            "https://acct.blob.core.windows.net/c/a.csv?sv=2024&sig=Zm9v%3D",
-            "<url>",
-        ),
-        ("/lakehouse/default/Files/landing/a.csv", "<path>"),
-        (f"workspace {GUID} item", "workspace <guid> item"),
-        (
-            "GET /files?sig=Zm9vYmFy&key=secret&name=a",
-            "GET /files?sig=<redacted>&key=<redacted>&name=a",
-        ),
-        (
-            "Server=tcp:x1y2.datawarehouse.fabric.microsoft.com,1433;"
-            "Database=Sales;Password=hunter2;",
-            "Server=<redacted>;Database=<redacted>;Password=<redacted>;",
-        ),
-        (
-            "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=Zm9vYmFyYmF6==;",
-            "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=<redacted>;",
-        ),
-        ("Authorization: Bearer abc.def-ghi", "Authorization: Bearer <redacted>"),
-        ("token eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl here", "token <token> here"),
-        ("secret " + "a1" * 24 + " end", "secret <token> end"),
-    ],
-)
 @weaver_test()
-def test_recorded_text_loses_addresses_identifiers_and_secrets(recorded, published):
-    assert scrub(recorded) == published
-
-
-@pytest.mark.parametrize(
-    "ordinary",
-    [
-        "KeyError: 'Region'",
-        "Lakehouse/Raw/Tables/Sales.Order raised ValueError: bad date 2026-04-23",
-        "Cannot run Warehouse/Reporting/Sales.Order: Sales.Line did not succeed",
-        "Sales_OrderLineAggregatedByRegionAndMonthForTheWholeEstate",
-    ],
-)
-@weaver_test()
-def test_ordinary_diagnostic_text_is_left_as_it_reads(ordinary):
-    assert scrub(ordinary) == ordinary
-
-
-@weaver_test()
-def test_scrubbing_reaches_every_text_a_detail_carries():
-    text = f"OSError: cannot open abfss://{GUID}@onelake/x\n  at {GUID}"
+def test_recorded_text_comes_through_as_the_catalogue_holds_it():
+    text = (
+        f"SqlError: code=42000 reading abfss://{GUID}@onelake.dfs.fabric.microsoft.com"
+        f"/{GUID}/Files/a.csv"
+    )
     detail = finding_detail(
         log={
-            "message": text,
+            "message": text + f"\n  at /lakehouse/default/Files/{GUID}",
             "details": json.dumps(
-                {
-                    "messages": [
-                        {
-                            "severity": "warning",
-                            "code": "x",
-                            "message": f"read {GUID}",
-                        }
-                    ]
-                }
+                {"messages": [{"severity": "warning", "code": "x", "message": text}]}
             ),
         },
         error=True,
-        rule=Rule(kind="test", description="checks"),
         caused_by=((f"Lakehouse/Raw/{GUID}", "failed"),),
     )
 
-    assert GUID not in json.dumps(detail.to_mapping())
-    assert detail.error.message == "OSError: cannot open <path>"
-    assert detail.error.trace == "  at <guid>"
+    assert detail.error.message == text
+    assert detail.error.trace == f"  at /lakehouse/default/Files/{GUID}"
+    assert detail.messages[0]["message"] == text
+    assert detail.caused_by[0].object_id == f"Lakehouse/Raw/{GUID}"
 
 
 @weaver_test()

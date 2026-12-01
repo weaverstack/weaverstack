@@ -153,3 +153,70 @@ def test_export_json_is_the_result_mapping(exported, capsys):
 def test_the_bare_command_still_deploys(captured, capsys):
     assert _run() == 0
     assert captured["name"] == "Estate"
+
+
+def _planned(mode="directLake", status="created"):
+    return CatalogueDashboardResult(
+        workspace="Demo",
+        catalogue="Demo/Warehouse/Catalogue",
+        catalogues=("Demo/Warehouse/Catalogue", "Finance/Warehouse/Weaver"),
+        mode=mode,
+        name="Estate Dashboard",
+        items=(
+            DashboardItem("SemanticModel", "Estate Dashboard", status),
+            DashboardItem("Report", "Estate Dashboard", status),
+        ),
+        sources=tuple(f"_.Table{n}" for n in range(22)),
+        dry_run=True,
+    )
+
+
+@weaver_test()
+def test_a_dry_run_reads_as_the_shared_plan_frame():
+    assert str(_planned()) == "\n".join(
+        (
+            "Catalogue dashboard plan (dry run) — Workspace Demo",
+            "",
+            "Estate Dashboard",
+            "  Create",
+            "    1 semantic model, refreshed after deployment",
+            "    1 report",
+            "",
+            "Catalogues",
+            "  Keep",
+            "    2 catalogues, read over Direct Lake, never changed",
+            "      Demo/Warehouse/Catalogue",
+            "      Finance/Warehouse/Weaver",
+            "",
+            "Run weaver catalogue-dashboard without --dry-run to deploy it.",
+            "Nothing was changed.",
+            "--json gives every action.",
+        )
+    )
+
+
+@weaver_test()
+def test_updating_an_import_model_says_its_data_is_imported_again():
+    text = _planned(mode="import", status="updated").summary()
+
+    assert "  Update\n    1 semantic model" in text
+    assert "imported into the model, never changed" in text
+    assert "Updating the model clears its imported data." in text
+    assert "22" not in text and "tables" not in text
+    assert not any(
+        word.isupper() and word not in ("SQL",)
+        for word in text.split()
+        if len(word) > 1
+    )
+
+
+@weaver_test()
+def test_the_cli_prints_the_dry_run_summary_and_json_stays_the_mapping(
+    monkeypatch, desktop_credential, capsys
+):
+    monkeypatch.setattr(weaver, "deploy_catalogue_dashboard", lambda **_: _planned())
+
+    assert _run("--dry-run") == 0
+    assert capsys.readouterr().out == _planned().summary() + "\n"
+    assert _run("--dry-run", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == _planned().to_mapping()

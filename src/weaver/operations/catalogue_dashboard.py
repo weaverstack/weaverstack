@@ -65,6 +65,16 @@ class CatalogueDashboardResult(ReportAlias):
     def succeeded(self) -> bool:
         return self.status == "succeeded"
 
+    def summary(self) -> str:
+        """The dry-run text: the Dashboard's items and the catalogues it reads."""
+
+        from ..dry_run import render_plan
+
+        return render_plan(dashboard_frame(self))
+
+    def __str__(self) -> str:
+        return self.summary() if self.dry_run else repr(self)
+
     def to_mapping(self) -> dict:
         return {
             "workspace": self.workspace,
@@ -79,6 +89,78 @@ class CatalogueDashboardResult(ReportAlias):
             "errors": list(self.errors),
             "warnings": list(self.warnings),
         }
+
+
+_KINDS = {"SemanticModel": "semantic_model", "Report": "report"}
+
+
+def dashboard_frame(result: CatalogueDashboardResult) -> dict:
+    """A dry run's plan in the shared frame of :mod:`weaver.dry_run`.
+
+    Deployment builds the model and Report, then refreshes the model: a Direct
+    Lake model frames the catalogue tables, and an Import model, whose updated
+    definition clears its imported data, imports them again over each SQL
+    endpoint's connection.
+    """
+
+    from ..dashboard_model import IMPORT
+    from ..dry_run import CREATED as MADE
+    from ..dry_run import KEPT
+    from ..dry_run import UPDATED as CHANGED
+
+    imported = result.mode == IMPORT
+    over = "imported into the model" if imported else "read over Direct Lake"
+    consequence = {CREATED: MADE, UPDATED: CHANGED}
+    groups = [
+        {
+            "consequence": consequence[item.status],
+            "kind": _KINDS.get(item.kind, item.kind),
+            "count": 1,
+            **(
+                {"detail": "refreshed after deployment"}
+                if item.kind == "SemanticModel"
+                else {}
+            ),
+        }
+        for item in result.items
+    ]
+    catalogues = list(result.catalogues or (result.catalogue,))
+    items = [
+        {"target": result.name, "groups": groups},
+        {
+            "target": "Catalogues",
+            "groups": [
+                {
+                    "consequence": KEPT,
+                    "kind": "catalogue",
+                    "detail": f"{over}, never changed",
+                    "names": catalogues,
+                }
+            ],
+        },
+    ]
+    warnings = list(result.warnings)
+    model_updated = any(
+        item.kind == "SemanticModel" and item.status == UPDATED for item in result.items
+    )
+    if imported and model_updated:
+        warnings.append(
+            "Updating the model clears its imported data. The deployment imports "
+            "it again; if no connection reaches a catalogue's SQL endpoint, the "
+            "model stays empty until you create one and deploy again."
+        )
+    elif imported:
+        warnings.append(
+            "The model imports each catalogue over a connection to its SQL "
+            "endpoint; create a cloud connection to each before deploying."
+        )
+    return {
+        "command": "Catalogue dashboard",
+        "workspace": result.workspace,
+        "items": items,
+        "warnings": warnings,
+        "next": "Run weaver catalogue-dashboard without --dry-run to deploy it.",
+    }
 
 
 def deploy_catalogue_dashboard(

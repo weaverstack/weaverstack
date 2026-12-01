@@ -430,28 +430,83 @@ def test_workspace_option_starts_at_project_folder(capsys):
     assert "Examples: Curated, Silver" in text
 
 
-@weaver_test()
-def test_dry_run_keeps_columns_apart_and_counts_kept_files(tmp_path, capsys):
-    from weaver_cli.initialise import render_dry_run
+def _planned(folder, **values):
+    return InitialiseReport(
+        project_folder=str(folder),
+        workspace="Analytics",
+        resources=(
+            FabricItemOutcome("Catalogue", "Catalogue", "existing"),
+            FabricItemOutcome("Environment", "Weaver", "existing"),
+            FabricItemOutcome("Report", "Executive summary for the board", "planned"),
+        ),
+        files=("README.md", "workspace-config.yml"),
+        dry_run=True,
+        **values,
+    )
 
-    (tmp_path / "workspace-config.yml").write_text("workspace: Analytics\n")
-    render_dry_run(
-        InitialiseReport(
-            project_folder=str(tmp_path),
-            workspace="Analytics",
-            resources=(
-                FabricItemOutcome("Catalogue", "Catalogue", "existing"),
-                FabricItemOutcome(
-                    "Report", "Executive summary for the board", "planned"
-                ),
-            ),
-            files=("README.md", "workspace-config.yml"),
-            dry_run=True,
+
+@weaver_test()
+def test_a_dry_run_reads_as_the_shared_plan_frame(tmp_path):
+    (tmp_path / "README.md").write_text("# Analytics\n")
+
+    assert str(_planned(tmp_path)) == "\n".join(
+        (
+            "Initialise plan (dry run) — Workspace Analytics",
+            "",
+            "Fabric items",
+            "  Create",
+            "    1 report: Executive summary for the board",
+            "  Keep",
+            "    Catalogue (already exists)",
+            "    Environment Weaver (already exists)",
+            "",
+            f"Project files in {tmp_path}",
+            "  Create",
+            "    1 file: workspace-config.yml",
+            "  Keep",
+            "    1 file already there",
+            "",
+            "Environment Weaver is not published now; run weaver initialise "
+            "--publish-environment (or publish later with weaver fabric "
+            "environment publish).",
+            "",
+            "Run weaver initialise without --dry-run to apply this plan.",
+            "Nothing was changed.",
+            "--json gives every action.",
         )
     )
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[1].endswith("Executive summary for the board  create")
-    assert lines[0].rindex("Catalogue") == lines[1].index("Executive")
-    assert (
-        f"Project files in {tmp_path}: 1 to write, 1 already there and kept." in lines
+
+
+@weaver_test()
+def test_a_dry_run_that_would_publish_says_so_and_names_the_example(tmp_path):
+    from weaver.initialise import ExampleOutcome
+
+    text = _planned(
+        tmp_path,
+        publish_requested=True,
+        example=ExampleOutcome(generated=True, name="Sales"),
+    ).summary()
+
+    assert "2 files, including the Sales example's source: README.md" in text
+    assert "Environment Weaver would be published" in text
+    assert "--publish-environment" not in text
+    assert not any(
+        word.isupper() and word not in ("SQL",)
+        for word in text.split()
+        if len(word) > 1
     )
+
+
+@weaver_test()
+def test_the_cli_prints_the_dry_run_summary_and_json_stays_the_mapping(
+    tmp_path, capsys
+):
+    cli = importlib.import_module("weaver_cli.main")
+    report = _planned(tmp_path)
+
+    cli._report(parse("--dry-run"), report, asked=False)
+    assert capsys.readouterr().out == report.summary() + "\n"
+
+    cli._report(parse("--dry-run", "--json"), report, asked=False)
+    assert json.loads(capsys.readouterr().out) == report.to_mapping()
+    assert "publish_requested" not in report.to_mapping()

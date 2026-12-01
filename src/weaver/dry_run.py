@@ -91,6 +91,7 @@ KIND_NOUNS = {
     "runtime_reference": ("runtime shortcut", "runtime shortcuts"),
     "semantic_model": ("semantic model", "semantic models"),
     "report": ("report", "reports"),
+    "catalogue": ("catalogue", "catalogues"),
     "object": ("object", "objects"),
     "shortcut": ("shortcut", "shortcuts"),
     "relationship": ("relationship", "relationships"),

@@ -2128,6 +2128,8 @@ def handle_catalogue_dashboard(args: argparse.Namespace) -> int:
         )
     if args.json:
         print(json.dumps(result.to_mapping(), indent=2))
+    elif result.dry_run:
+        print(result.summary())
     else:
         print(render_catalogue_dashboard(result))
     return 0 if result.succeeded else 1
@@ -2171,14 +2173,11 @@ def render_catalogue_dashboard(result) -> str:
         *(f"    {reference}" for reference in catalogues),
     ]
     for item in result.items:
-        status = f"would be {item.status}" if result.dry_run else item.status
-        lines.append(f"  {item.kind:<14}{item.name}  {status}")
+        lines.append(f"  {item.kind:<14}{item.name}  {item.status}")
     for error in result.errors:
         lines.append(f"  error: {error}")
     for warning in result.warnings:
         lines.append(f"  warning: {warning}")
-    if result.dry_run:
-        lines.append("No changes were made.")
     return "\n".join(lines) + "\n"
 
 
@@ -2721,12 +2720,12 @@ def handle_initialise(args: argparse.Namespace) -> int:
 def _report(args: argparse.Namespace, report, *, asked: bool) -> int:
     import json
 
-    from .initialise import equivalent_command, render, render_dry_run
+    from .initialise import equivalent_command, render
 
     if args.json:
         print(json.dumps(report.to_mapping(), indent=2))
     elif args.dry_run:
-        render_dry_run(report)
+        print(report.summary())
     else:
         render(report)
         if asked:

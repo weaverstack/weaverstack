@@ -38,6 +38,14 @@ _BOUNDARY_KEYWORDS = {
     "FOR",
 }
 
+# Clause keywords that also appear inside an expression, keyed to the word that
+# precedes them there: ``string_agg(...) within group (order by ...)`` and
+# ``next value for <sequence>``. In those positions they do not end a clause.
+_EXPRESSION_KEYWORD_PREFIXES = {
+    "GROUP": "WITHIN",
+    "FOR": "VALUE",
+}
+
 _STATEMENT_START_KEYWORDS = {
     "ALTER",
     "CREATE",
@@ -248,7 +256,7 @@ def selects_into(sql_text: str, span: QuerySpan) -> bool:
         head = _keyword_head(token)
         if head == "INTO":
             return True
-        if head == "FROM" or _is_boundary(token):
+        if head == "FROM" or _is_boundary(tokens, index):
             return False
     return False
 
@@ -271,7 +279,7 @@ def _find_select_into_insert_position(
             continue
         if _keyword_head(token) == "FROM":
             return _end_before_trivia(tokens, query_span.select_index + 1, index)
-        if _is_select_into_boundary(token):
+        if _is_select_into_boundary(tokens, index):
             return _end_before_trivia(tokens, query_span.select_index + 1, index)
 
     end_index = _token_index_at_or_after(tokens, query_span.end)
@@ -289,7 +297,10 @@ def _select_into_text(sql_text: str, insert_at: int, table_name: str) -> str:
     return f" into {table_name}"
 
 
-def _is_select_into_boundary(token: _FlatToken) -> bool:
+def _is_select_into_boundary(tokens: list[_FlatToken], index: int) -> bool:
+    token = tokens[index]
+    if _is_expression_keyword(tokens, index):
+        return False
     keyword = _keyword_head(token)
     return token.value == ";" or keyword in {
         "WHERE",
@@ -497,7 +508,7 @@ def _find_insert_position(
 ) -> int:
     for index in range(start, end):
         token = tokens[index]
-        if token.depth == depth and _is_boundary(token):
+        if token.depth == depth and _is_boundary(tokens, index):
             return _end_before_trivia(tokens, start, index)
 
     if end < len(tokens):
@@ -512,7 +523,7 @@ def _find_condition_end(
 ) -> int:
     for index in range(start, end):
         token = tokens[index]
-        if token.depth == depth and _is_boundary(token):
+        if token.depth == depth and _is_boundary(tokens, index):
             return _end_before_trivia(tokens, start, index)
 
     if end < len(tokens):
@@ -535,8 +546,19 @@ def _is_select(token: _FlatToken) -> bool:
     return token.ttype is T.DML and token.normalized == "SELECT"
 
 
-def _is_boundary(token: _FlatToken) -> bool:
+def _is_boundary(tokens: list[_FlatToken], index: int) -> bool:
+    token = tokens[index]
+    if _is_expression_keyword(tokens, index):
+        return False
     return token.value == ";" or _keyword_head(token) in _BOUNDARY_KEYWORDS
+
+
+def _is_expression_keyword(tokens: list[_FlatToken], index: int) -> bool:
+    prefix = _EXPRESSION_KEYWORD_PREFIXES.get(_keyword_head(tokens[index]))
+    if prefix is None:
+        return False
+    previous = _previous_significant_index(tokens, index, tokens[index].depth)
+    return previous is not None and _keyword_head(tokens[previous]) == prefix
 
 
 def _is_scope_terminator(token: _FlatToken) -> bool:

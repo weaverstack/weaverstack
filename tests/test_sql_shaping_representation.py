@@ -588,3 +588,133 @@ def test_does_not_treat_tsql_table_hint_with_as_statement_boundary():
         insert_where_one_eq_zero(sql)
         == "SELECT * from dbo.Users WITH (NOLOCK) where 1=0"
     )
+
+
+@weaver_test()
+def test_guard_follows_string_agg_within_group_without_where():
+    sql = (
+        "select a, string_agg(b, ', ') within group (order by b) as c from t group by a"
+    )
+
+    assert insert_where_one_eq_zero(sql) == (
+        "select a, string_agg(b, ', ') within group (order by b) as c "
+        "from t where 1=0 group by a"
+    )
+
+
+@weaver_test()
+def test_guard_wraps_where_beside_string_agg_within_group():
+    sql = (
+        "select a, string_agg(b, ', ') within group (order by b) as c "
+        "from t where x = 1 group by a"
+    )
+
+    assert insert_where_one_eq_zero(sql) == (
+        "select a, string_agg(b, ', ') within group (order by b) as c "
+        "from t where (x = 1) and 1=0 group by a"
+    )
+
+
+@weaver_test()
+def test_guard_skips_within_group_split_across_lines_and_comments():
+    sql = """select
+    a,
+    string_agg(b, ', ') WITHIN -- ordered list
+        GROUP (order by b) as c
+from t
+order by a"""
+
+    assert (
+        insert_where_one_eq_zero(sql)
+        == """select
+    a,
+    string_agg(b, ', ') WITHIN -- ordered list
+        GROUP (order by b) as c
+from t where 1=0
+order by a"""
+    )
+
+
+@weaver_test()
+def test_guard_skips_within_group_in_subqueries_and_ctes():
+    sql = """with Names as (
+    select a, string_agg(b, ', ') within group (order by b) as c
+    from t
+    group by a
+)
+select n.a, n.c, s.d
+from Names as n
+join (
+    select a, string_agg(d, ';') within group (order by d desc) as d
+    from u
+    where e = 1
+    group by a
+) as s
+    on s.a = n.a"""
+
+    assert (
+        insert_where_one_eq_zero(sql)
+        == """with Names as (
+    select a, string_agg(b, ', ') within group (order by b) as c
+    from t where 1=0
+    group by a
+)
+select n.a, n.c, s.d
+from Names as n
+join (
+    select a, string_agg(d, ';') within group (order by d desc) as d
+    from u
+    where (e = 1) and 1=0
+    group by a
+) as s
+    on s.a = n.a where 1=0"""
+    )
+
+
+@weaver_test()
+def test_guard_follows_percentile_cont_within_group():
+    sql = (
+        "select distinct a, percentile_cont(0.5) within group (order by b) "
+        "over (partition by a) as m from t order by a"
+    )
+
+    assert insert_where_one_eq_zero(sql) == (
+        "select distinct a, percentile_cont(0.5) within group (order by b) "
+        "over (partition by a) as m from t where 1=0 order by a"
+    )
+
+
+@weaver_test()
+def test_guard_follows_window_function_over_partition_and_order():
+    sql = (
+        "select a, sum(x) over (partition by a order by b) as running "
+        "from t group by a, b, x"
+    )
+
+    assert insert_where_one_eq_zero(sql) == (
+        "select a, sum(x) over (partition by a order by b) as running "
+        "from t where 1=0 group by a, b, x"
+    )
+
+
+@weaver_test()
+def test_guard_follows_next_value_for_sequence():
+    sql = "select next value for dbo.Ids as Id, a from t"
+
+    assert insert_where_one_eq_zero(sql) == (
+        "select next value for dbo.Ids as Id, a from t where 1=0"
+    )
+
+
+@weaver_test()
+def test_select_into_follows_expression_keywords_to_from():
+    sql = (
+        "select next value for dbo.Ids as Id, "
+        "string_agg(b, ', ') within group (order by b) as c from t group by a"
+    )
+
+    assert insert_select_into(sql, "#shape") == (
+        "select next value for dbo.Ids as Id, "
+        "string_agg(b, ', ') within group (order by b) as c into #shape "
+        "from t group by a"
+    )

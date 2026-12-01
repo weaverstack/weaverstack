@@ -19,13 +19,7 @@ select @weaver_rows_rejected = count(*) from $reject_table;
 $duplicate_key_count
 end;
 -- Nothing is written yet, so the target is left as it was.
-if @weaver_rows_rejected > 0 and @fault_tolerant = 0
-begin
-$reject_refusal_assignment
-    if @return_refusal = 0
-        throw 51020, '$intolerant_message', 1;
-    return;
-end;
+$reject_refusal
 
 /*-- Staging becomes the accepted incoming state --*/
 

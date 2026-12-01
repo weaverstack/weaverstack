@@ -280,6 +280,7 @@ def project_item_catalogue(
                     **described,
                     "file_key": column_set(source.document.file_keys),
                     **_behaviour(source),
+                    "on_violation": source.document.on_violation,
                     "signature": signature,
                 }
             )
@@ -294,6 +295,12 @@ def project_item_catalogue(
                     "identity_column": source.document.identity,
                     "comparison_columns": _comparison_columns(source.document),
                     **_behaviour(source),
+                    # Nothing loads a view, or a table without a load.
+                    "on_violation": (
+                        source.document.on_violation
+                        if source.kind == TABLE and source.document.has_load_procedure
+                        else None
+                    ),
                     "signature": signature,
                 }
             )

@@ -69,6 +69,15 @@ DELETE_THRESHOLD = "Delete percentage threshold"
 UPDATE_THRESHOLD = "Update percentage threshold"
 STABILITY_ROWS = "Stability row threshold"
 
+#: What a load does with its safe rows when any incoming row (or, for a Folder,
+#: any staged file) is rejected. ``reject`` keeps the rejects and lets the run's
+#: fault tolerance decide whether the safe rows publish. ``abort`` refuses the
+#: whole load, so a partial result never publishes whatever the run allows.
+ON_VIOLATION = "On violation"
+ON_VIOLATION_REJECT = "reject"
+ON_VIOLATION_ABORT = "abort"
+ON_VIOLATION_VALUES = (ON_VIOLATION_REJECT, ON_VIOLATION_ABORT)
+
 #: Whether Weaver installs a load for this table. True unless declared otherwise.
 #:
 #: A table declaring ``false`` is one something other than a load populates.
@@ -119,7 +128,7 @@ _DATA_OBJECT_KEYS = (
 _VALIDATION_KEYS = DOCUMENT_KEYS | DEPENDENCY_KEYS
 
 _KIND_KEYS = {
-    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental"},
+    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental", ON_VIOLATION},
     TABLE: _DATA_OBJECT_KEYS
     | {
         "Schema",
@@ -137,6 +146,7 @@ _KIND_KEYS = {
         DELETE_THRESHOLD,
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
+        ON_VIOLATION,
     },
     # A view's keys are logical: it stores no rows, so they describe the shape of
     # the result rather than constraining storage. They are declared so the model
@@ -446,6 +456,8 @@ class WeaverDocument:
     stability_rows: int = DEFAULT_STABILITY_ROWS
     file_keys: tuple[str, ...] = ()
     is_incremental: bool = False
+    #: ``reject`` or ``abort``; see :data:`ON_VIOLATION`.
+    on_violation: str = ON_VIOLATION_REJECT
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
@@ -692,6 +704,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
     has_load_procedure = _parse_flag_with_default(
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
+    on_violation = _parse_on_violation(loaded)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -770,6 +783,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         stability_rows=stability_rows,
         file_keys=file_keys,
         is_incremental=is_incremental,
+        on_violation=on_violation,
         has_load_procedure=has_load_procedure,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
@@ -1159,6 +1173,15 @@ def _parse_flag_with_default(raw: dict[str, Any], key: str, *, default: bool) ->
     if key not in raw:
         return default
     return _parse_bool(raw[key], key)
+
+
+def _parse_on_violation(raw: dict[str, Any]) -> str:
+    if ON_VIOLATION not in raw:
+        return ON_VIOLATION_REJECT
+    value = raw[ON_VIOLATION]
+    if not isinstance(value, str) or value not in ON_VIOLATION_VALUES:
+        raise MetadataError(f"{ON_VIOLATION} must be reject or abort, got {value!r}")
+    return value
 
 
 def _parse_column_set(value: Any, key: str) -> tuple[str, ...]:

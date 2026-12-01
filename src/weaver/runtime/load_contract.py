@@ -13,6 +13,7 @@ from ..declaration.metadata import (
     DEFAULT_STABILITY_ROWS,
     DEFAULT_UPDATE_THRESHOLD,
     FOLDER,
+    ON_VIOLATION_ABORT,
     PYTHON,
     TABLE,
     ObjectId,
@@ -41,6 +42,9 @@ class LoadContract:
     delete_threshold: int = DEFAULT_DELETE_THRESHOLD
     update_threshold: int = DEFAULT_UPDATE_THRESHOLD
     stability_rows: int = DEFAULT_STABILITY_ROWS
+    #: Refuse the whole load when any row is rejected, whatever fault tolerance
+    #: the run allows. Declared ``On violation: abort``.
+    aborts_on_violation: bool = False
 
     @property
     def qualified(self) -> str:
@@ -111,6 +115,7 @@ class LoadContract:
             delete_threshold=document.delete_threshold,
             update_threshold=document.update_threshold,
             stability_rows=document.stability_rows,
+            aborts_on_violation=document.on_violation == ON_VIOLATION_ABORT,
         )
 
 
@@ -121,6 +126,9 @@ class FolderLoadContract:
     incremental: bool = False
     #: Load the folder only when it is absent.
     static: bool = False
+    #: Refuse the whole load when any staged file is rejected, whatever fault
+    #: tolerance the run allows. Declared ``On violation: abort``.
+    aborts_on_violation: bool = False
 
     @property
     def qualified(self) -> str:
@@ -141,6 +149,7 @@ class FolderLoadContract:
             file_keys=document.file_keys,
             incremental=document.is_incremental,
             static=document.static,
+            aborts_on_violation=document.on_violation == ON_VIOLATION_ABORT,
         )
 
 
@@ -182,6 +191,12 @@ REASON_DUPLICATE_PK = "duplicate_primary_key"
 REASON_NULL_COLUMN = "null_column"
 REASON_DUPLICATE_UNIQUE = "duplicate_unique_key"
 
+#: Why a load declared ``On violation: abort`` wrote nothing. Shared by the
+#: Warehouse and Delta loads so the refusal reads the same from either engine.
+ABORTED_MESSAGE = (
+    "rows were rejected and On violation is abort, so the target was not modified"
+)
+
 #: The column a reject table carries the reason in.
 REJECTION_REASON = "_reject_reason"
 
@@ -206,6 +221,7 @@ def delta_audit_columns() -> tuple[str, str, str]:
 
 
 __all__ = [
+    "ABORTED_MESSAGE",
     "FolderLoadContract",
     "LoadContract",
     "delta_audit_columns",

@@ -17,6 +17,7 @@ from ..catalogue.tables import (
 from ..catalogue.tsql import identifier
 from ..errors import DiscoveryError
 from ..runtime.load_contract import (
+    ABORTED_MESSAGE,
     REASON_BLANK_PK,
     REASON_DUPLICATE_PK,
     REJECTION_REASON,
@@ -418,7 +419,6 @@ def _primary_key_body(names: dict, contract: LoadContract, claims_deletes: bool)
         delete_threshold=contract.delete_threshold,
         update_threshold=contract.update_threshold,
         stability_rows=contract.stability_rows,
-        intolerant_message=_escape_literal(INTOLERANT_MESSAGE),
         tolerated_message=_escape_literal(TOLERATED_MESSAGE),
         breach_result_assignment=_indent(
             # A refusal preserves rows_read but reports no target writes.
@@ -431,7 +431,7 @@ def _primary_key_body(names: dict, contract: LoadContract, claims_deletes: bool)
             ),
             8,
         ),
-        reject_refusal_assignment=_reject_refusal_assignment(),
+        reject_refusal=_reject_refusal(contract),
     ).rstrip()
 
 
@@ -454,29 +454,45 @@ def _append_only_body(names: dict, contract: LoadContract) -> str:
         reason_width=REJECTION_REASON_WIDTH,
         reject_discovery=_unkeyed_reject_discovery(names, contract),
         survivor_materialisation=_unkeyed_survivor_materialisation(names, contract),
-        intolerant_message=_escape_literal(INTOLERANT_MESSAGE),
         tolerated_message=_escape_literal(TOLERATED_MESSAGE),
-        reject_refusal_assignment=_reject_refusal_assignment(),
+        reject_refusal=_reject_refusal(contract),
     ).rstrip()
 
 
-def _reject_refusal_assignment() -> str:
-    """What a load that refuses its rejected rows reports.
+def _reject_refusal(contract: LoadContract) -> str:
+    """The gate a load with rejected rows meets before anything is written.
 
-    Settled here rather than at the procedure's end, because the refusal
-    returns from inside the load body with nothing written.
+    The refusal is settled here rather than at the procedure's end, because it
+    returns from inside the load body with nothing written. A table declaring
+    ``On violation: abort`` refuses whatever ``@fault_tolerant`` says, which
+    then decides only whether the refusal is raised or returned, as at the
+    stability gate.
     """
 
-    return _indent(
+    if contract.aborts_on_violation:
+        message = _escape_literal(ABORTED_MESSAGE)
+        condition = "@weaver_rows_rejected > 0"
+        raise_when = "@fault_tolerant = 0 and @return_refusal = 0"
+    else:
+        message = _escape_literal(INTOLERANT_MESSAGE)
+        condition = "@weaver_rows_rejected > 0 and @fault_tolerant = 0"
+        raise_when = "@return_refusal = 0"
+    assignment = _indent(
         _result_assignment(
             succeeded="cast(0 as bit)",
             is_refusal="cast(1 as bit)",
-            error_message=f"'{_escape_literal(INTOLERANT_MESSAGE)}'",
+            error_message=f"'{message}'",
             rows_inserted="cast(0 as bigint)",
             rows_updated="cast(0 as bigint)",
             rows_deleted="cast(0 as bigint)",
         ),
         4,
+    )
+    return (
+        f"if {condition}\nbegin\n{assignment}\n"
+        f"    if {raise_when}\n"
+        f"        throw 51020, '{message}', 1;\n"
+        "    return;\nend;"
     )
 
 

@@ -50,6 +50,10 @@ INTOLERANT_MESSAGE = (
     "staged files were rejected and fault_tolerant = 0, so the folder was not modified"
 )
 TOLERATED_MESSAGE = "staged files were rejected and excluded from the load"
+FOLDER_ABORTED_MESSAGE = (
+    "staged files were rejected and On violation is abort, so the folder was not "
+    "modified"
+)
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,16 @@ def load_folder(
     reject = destination.sibling(REJECT_SUFFIX)
     _reset_reject_evidence(reject)
     _keep_reject_evidence(rejected, staging, reject)
+
+    if rejected and contract.aborts_on_violation:
+        refused = LoadResult.refusal(
+            FOLDER_ABORTED_MESSAGE, rows_read=rows_read, rows_rejected=len(rejected)
+        )
+        if not fault_tolerant:
+            raise LoadError(
+                f"{contract.qualified}: {FOLDER_ABORTED_MESSAGE}", result=refused
+            )
+        return refused
 
     if rejected and not fault_tolerant:
         raise LoadError(
@@ -714,6 +728,7 @@ __all__ = [
     "adopt_existing_files",
     "CHANGE_DATETIME_FORMAT",
     "FolderFiles",
+    "FOLDER_ABORTED_MESSAGE",
     "INTOLERANT_MESSAGE",
     "REJECT_SUFFIX",
     "TOLERATED_MESSAGE",

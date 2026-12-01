@@ -88,13 +88,24 @@ def plan_claim_deletion(
     # Runtime rows carry the logical item's identity, except Log, which records
     # the physical target the work ran in. Installation's own target name is
     # what a run recorded there, so the Log rows are found by it.
-    scoped = {table: claimed for table in CURRENT_STATE_TABLES}
+    # A catalogue older than a runtime table does not hold it yet, and a DELETE
+    # against it would fail; it holds no rows to remove, so it is left out.
+    held = tuple(
+        table
+        for table in CURRENT_STATE_TABLES
+        if catalogue.columns_of(table) is not None
+    )
+    scoped = {table: claimed for table in held}
     if prune_log:
         logged = TargetScopes(
             tuple(sorted({(str(r["item_type"]), str(r["target_name"])) for r in rows}))
         )
         scoped.update(
-            {table: logged if table is LOG else claimed for table in HISTORY_TABLES}
+            {
+                table: logged if table is LOG else claimed
+                for table in HISTORY_TABLES
+                if catalogue.columns_of(table) is not None
+            }
         )
     # One pass over the tables for every selected installation, rather than one
     # pass per installation: a DELETE costs a transaction whether it removes one
@@ -114,10 +125,7 @@ def plan_claim_deletion(
         semantic = InstallationScopes(semantic_scopes)
         before_reset = (
             render_delete_scope(REGISTRY, scope=semantic),
-            *(
-                render_delete_scope(table, scope=semantic)
-                for table in CURRENT_STATE_TABLES
-            ),
+            *(render_delete_scope(table, scope=semantic) for table in held),
         )
     return ClaimDeletion(
         targets=targets,
@@ -131,7 +139,7 @@ def plan_claim_deletion(
 def runtime_row_counts(catalogue, deletion: ClaimDeletion) -> dict[str, int]:
     """Count the runtime rows ``deletion`` removes, by table, in one query.
 
-    A table the catalogue does not hold yet counts zero.
+    Only tables the catalogue holds are in ``deletion.runtime``.
     """
 
     tables = {table.name: table for table in (*CURRENT_STATE_TABLES, *HISTORY_TABLES)}
@@ -141,7 +149,6 @@ def runtime_row_counts(catalogue, deletion: ClaimDeletion) -> dict[str, int]:
         f"COUNT_BIG(*) AS {identifier('Rows')} "
         f"FROM {qualified_name(tables[name])} WHERE {predicate}"
         for name, predicate in deletion.runtime.items()
-        if catalogue.columns_of(tables[name]) is not None
     ]
     if parts:
         for row in catalogue.rows("\nUNION ALL\n".join(parts)):

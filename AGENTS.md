@@ -79,6 +79,9 @@ preflight. A bundle-only Build creates nothing and refuses a missing target,
 because a bundle freezes each target's item ID. A command naming
 no workspace and inheriting none reads `workspace-config.yml` in the directory
 it was run from, which is the last resort in `weaver.config.resolve_workspace`.
+A command naming a workspace also reads that file when the file names the same
+workspace, so its targets and Environment still apply. A file naming another
+workspace is not read.
 
 `weaver.build(..., dry_run=True)` and `weaver build --dry-run` inspect the same
 target state and compile the same plan as execution. They return before runtime

@@ -1,4 +1,4 @@
-"""``On failure: continue | block | stop``: what one object's failure does.
+"""``Fault tolerance: continue | block | stop``: what one object's failure does.
 
 A run's ``fault_tolerant`` option says whether a failure may be survived at all.
 An object's declaration says how, for that object alone:
@@ -10,13 +10,17 @@ An object's declaration says how, for that object alone:
     not tolerant      anything     stop: nothing new starts anywhere
     tolerant          (none)       continue, as a tolerant run always has
     tolerant          continue     dependants run on its last published state
-    tolerant          block        dependants are blocked; other branches run
+    tolerant          block        its chain is pruned; other branches run
     tolerant          stop         nothing new starts anywhere
 
 So the run option can make a run stricter than a declaration, never looser.
 
-A dependant that ran past a failed producer is recorded as having read stale
-input, in the words Health already uses for it: ``load_ancestor_unestablished``.
+A pruned node is never dispatched and the run records nothing for it: its
+``_.LoadStatus`` keeps its last real outcome, and Health reads the failed
+ancestor from ancestry. The run report still lists it, with the failure that
+caused it. A dependant that ran past a failed producer is noted in the run
+report, in the words Health uses for it: ``load_ancestor_unestablished``.
+Validations are never pruned: they check the data as it stands.
 
 Two layers. The Runner is driven over stated graphs, where a barrier shared by
 two producers and a cycle can be drawn exactly. Then the whole path: the header
@@ -60,9 +64,9 @@ from weaver.catalogue.projection import project_item_catalogue
 from weaver.catalogue.tables import FOLDER_DICTIONARY, TABLE_DICTIONARY
 from weaver.declaration import parse_item_repository
 from weaver.declaration.metadata import (
-    ON_FAILURE_BLOCK,
-    ON_FAILURE_CONTINUE,
-    ON_FAILURE_STOP,
+    FAULT_TOLERANCE_BLOCK,
+    FAULT_TOLERANCE_CONTINUE,
+    FAULT_TOLERANCE_STOP,
     PYTHON,
     SQL,
     parse_document,
@@ -70,7 +74,7 @@ from weaver.declaration.metadata import (
 from weaver.declaration.model import WeaverItemId
 from weaver.errors import LoadError, MetadataError, WeaverError
 from weaver.health import LOAD_ANCESTOR_UNESTABLISHED
-from weaver.load_report import BLOCKED, FAILED, PENDING, SUCCEEDED
+from weaver.load_report import FAILED, PENDING, PRUNED, SUCCEEDED
 from weaver.locations import Location
 from weaver.operations.load import run_load
 from weaver.run import RunState
@@ -101,7 +105,7 @@ File key: "*.csv"
 def _declared(text: str, value=None, *, language: str = SQL):
     text = text.strip()
     if value is not None:
-        text += f"\n\nOn failure: {value}"
+        text += f"\n\nFault tolerance: {value}"
     return parse_document(text, language=language)
 
 
@@ -110,22 +114,22 @@ def _declared(text: str, value=None, *, language: str = SQL):
 
 @weaver_test()
 def test_an_object_that_declares_nothing_takes_the_runs_choice():
-    assert _declared(TABLE).on_failure is None
-    assert _declared(FOLDER, language=PYTHON).on_failure is None
+    assert _declared(TABLE).fault_tolerance is None
+    assert _declared(FOLDER, language=PYTHON).fault_tolerance is None
 
 
 @weaver_test()
 @pytest.mark.parametrize("value", ["continue", "block", "stop"])
 def test_a_table_and_a_folder_declare_each_value(value):
-    assert _declared(TABLE, value).on_failure == value
-    assert _declared(FOLDER, value, language=PYTHON).on_failure == value
+    assert _declared(TABLE, value).fault_tolerance == value
+    assert _declared(FOLDER, value, language=PYTHON).fault_tolerance == value
 
 
 @weaver_test()
 @pytest.mark.parametrize("value", ["skip", "Block", "true", "[stop]", "abort"])
 def test_any_other_value_is_refused_by_name(value):
     with pytest.raises(
-        MetadataError, match="On failure must be continue, block or stop"
+        MetadataError, match="Fault tolerance must be continue, block or stop"
     ):
         _declared(TABLE, value)
 
@@ -134,7 +138,9 @@ def test_any_other_value_is_refused_by_name(value):
 def test_a_view_cannot_declare_it():
     view = TABLE.replace("Table ID", "View ID").replace("Primary key: Entry id", "")
 
-    with pytest.raises(MetadataError, match="On failure belongs to Folder and Table"):
+    with pytest.raises(
+        MetadataError, match="Fault tolerance belongs to Folder and Table"
+    ):
         _declared(view, "block")
 
 
@@ -142,7 +148,7 @@ def test_a_view_cannot_declare_it():
 def test_an_invalid_value_stops_the_project_from_being_read(tmp_path):
     root = _fixture(tmp_path, "halt")
 
-    with pytest.raises(WeaverError, match="On failure must be continue"):
+    with pytest.raises(WeaverError, match="Fault tolerance must be continue"):
         with prepare_repository(
             Location(root.as_posix()), source_store=FilesystemStore()
         ):
@@ -161,7 +167,7 @@ def _fixture(tmp_path, value) -> Path:
         document = root / "Lakehouse" / "Raw" / "Tables" / "DWG__Customer.py"
         text = document.read_text(encoding="utf-8")
         document.write_text(
-            text.replace("Lineage:", f"On failure: {value}\n\nLineage:", 1),
+            text.replace("Lineage:", f"Fault tolerance: {value}\n\nLineage:", 1),
             encoding="utf-8",
         )
     return root
@@ -189,7 +195,7 @@ def test_the_table_dictionary_records_what_was_declared(tmp_path, value):
 
     tables, _folders = _recorded(tmp_path, value)
 
-    assert tables["Customer"]["on_failure"] == value
+    assert tables["Customer"]["fault_tolerance"] == value
 
 
 @weaver_test()
@@ -197,9 +203,9 @@ def test_a_folder_records_it_and_a_view_records_nothing(tmp_path):
     tables, folders = _recorded(tmp_path, "block")
 
     assert tables["ActiveCustomer"]["object_type"] == "view"
-    assert tables["ActiveCustomer"]["on_failure"] is None
+    assert tables["ActiveCustomer"]["fault_tolerance"] is None
     assert folders
-    assert {row["on_failure"] for row in folders} == {None}
+    assert {row["fault_tolerance"] for row in folders} == {None}
 
 
 @weaver_test()
@@ -229,7 +235,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
             }
             for table in CHECKED_TABLES
             for column in table.columns
-            if column.name != "on_failure"
+            if column.name != "fault_tolerance"
         ],
     )
 
@@ -241,7 +247,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
         repository,
         bindings,
         BuildState(catalogue, state.target_inventories),
-        "on-failure-upgrade",
+        "fault-tolerance-upgrade",
     )
     upgrade = next(
         action
@@ -251,11 +257,13 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
     sql = bundle.store.read(bundle.location / upgrade.payload).decode()
 
     assert set(catalogue.schema_additions) == {
-        ("TableDictionary", "On failure"),
-        ("FolderDictionary", "On failure"),
+        ("TableDictionary", "Fault tolerance"),
+        ("FolderDictionary", "Fault tolerance"),
     }
     for table in ("TableDictionary", "FolderDictionary"):
-        assert f"ALTER TABLE [_].[{table}] ADD [On failure] varchar(128) NULL;" in sql
+        assert (
+            f"ALTER TABLE [_].[{table}] ADD [Fault tolerance] varchar(128) NULL;" in sql
+        )
     assert "DROP " not in sql
     assert "DELETE FROM" not in sql
 
@@ -264,7 +272,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
 
 
 def _declaring(node_id: str, value: str | None, **kwargs):
-    return replace(node(node_id, logical_id=node_id, **kwargs), on_failure=value)
+    return replace(node(node_id, logical_id=node_id, **kwargs), fault_tolerance=value)
 
 
 def _refresh(node_id: str = "refresh"):
@@ -311,18 +319,31 @@ def _barrier_run(*, first: str | None, fault_tolerant: bool = True, **lanes):
 
 
 def _stale(result, node_id: str) -> list[str]:
+    """What the run report says of a node that read a failed load's last
+    published state. Said once for the run, and never on the node itself,
+    because the node's messages are what ``_.Log`` records."""
+
+    name = result.by_node[node_id].logical_id or node_id
+    assert all(
+        message.code != LOAD_ANCESTOR_UNESTABLISHED
+        for message in result.by_node[node_id].messages
+    )
     return [
         message.message
-        for message in result.by_node[node_id].messages
+        for message in result.messages
         if message.code == LOAD_ANCESTOR_UNESTABLISHED
+        and message.message.startswith(f"{name} ran ")
     ]
 
 
 @weaver_test()
-def test_a_failed_block_producer_blocks_only_its_own_readers_behind_a_shared_barrier():
+def test_a_failed_block_producer_prunes_only_its_own_chain_behind_a_shared_barrier():
+    seen = []
     dispatch = controlled({"first": Outcome(status=FAILED)})
 
-    result = _barrier_run(first=ON_FAILURE_BLOCK).run(dispatch=dispatch)
+    result = _barrier_run(first=FAULT_TOLERANCE_BLOCK).run(
+        dispatch=dispatch, on_node=seen.append
+    )
 
     statuses = {one.node_id: one.status for one in result.nodes}
     assert statuses == {
@@ -331,19 +352,32 @@ def test_a_failed_block_producer_blocks_only_its_own_readers_behind_a_shared_bar
         # The refresh holds no data of the failed load, so it runs for the
         # reader of the producer that succeeded.
         "refresh": SUCCEEDED,
-        "reads first": BLOCKED,
-        "after": BLOCKED,
+        "reads first": PRUNED,
+        # Transitively: it reads a node the failure pruned.
+        "after": PRUNED,
         "reads second": SUCCEEDED,
     }
-    assert "first" in result.by_node["reads first"].messages[0].message
     assert not {"reads first", "after"} & set(dispatch.seen)
+    # Nothing reaches the record for a pruned node.
+    assert {one.node_id for one in seen} == {
+        "first",
+        "second",
+        "refresh",
+        "reads second",
+    }
+    # The report names the failure that caused it, through the whole chain.
+    for pruned in ("reads first", "after"):
+        (said,) = result.by_node[pruned].messages
+        assert said.code == "dependency_pruned"
+        assert said.message == "Not run, and nothing recorded: first failed"
+        assert said.detail == "first"
 
 
 @weaver_test()
 def test_a_failed_continue_producer_is_read_past_and_its_readers_say_so():
     dispatch = controlled({"first": Outcome(status=FAILED)})
 
-    result = _barrier_run(first=ON_FAILURE_CONTINUE).run(dispatch=dispatch)
+    result = _barrier_run(first=FAULT_TOLERANCE_CONTINUE).run(dispatch=dispatch)
 
     assert result.by_node["reads first"].status == SUCCEEDED
     assert result.by_node["after"].status == SUCCEEDED
@@ -382,7 +416,7 @@ def test_a_failed_stop_producer_starts_nothing_new_in_a_tolerant_run(concurrent)
     dispatch = controlled({"first": Outcome(status=FAILED)})
     lanes = Lanes(spark=1, warehouse=1, other=1) if concurrent else None
 
-    result = _barrier_run(first=ON_FAILURE_STOP, concurrency=1).run(
+    result = _barrier_run(first=FAULT_TOLERANCE_STOP, concurrency=1).run(
         dispatch=dispatch, lanes=lanes
     )
 
@@ -390,7 +424,7 @@ def test_a_failed_stop_producer_starts_nothing_new_in_a_tolerant_run(concurrent)
     assert result.by_node["first"].status == FAILED
     for one in result.nodes:
         if one.node_id != "first":
-            assert one.status in (PENDING, BLOCKED), one
+            assert one.status in (PENDING, PRUNED), one
             assert not one.executed
 
 
@@ -409,14 +443,16 @@ def test_a_stop_lets_what_is_running_finish_and_settle():
             started.wait(timeout=5)
         return Outcome(status=FAILED) if node.node_id == "first" else Outcome()
 
-    result = _barrier_run(first=ON_FAILURE_STOP).run(dispatch=dispatch, lanes=Lanes())
+    result = _barrier_run(first=FAULT_TOLERANCE_STOP).run(
+        dispatch=dispatch, lanes=Lanes()
+    )
 
     assert result.by_node["first"].status == FAILED
     assert result.by_node["second"].status == SUCCEEDED
     assert result.by_node["second"].executed
     # Nothing new started: the refresh both readers wait on was never begun.
     assert result.by_node["refresh"].status == PENDING
-    assert result.by_node["reads second"].status in (PENDING, BLOCKED)
+    assert result.by_node["reads second"].status == PENDING
 
 
 @weaver_test()
@@ -430,7 +466,7 @@ def test_an_intolerant_run_stops_whatever_is_declared(declared):
 
     assert dispatch.seen == ["first"]
     assert result.by_node["second"].status == PENDING
-    assert result.by_node["reads first"].status in (PENDING, BLOCKED)
+    assert result.by_node["reads first"].status in (PENDING, PRUNED)
 
 
 @weaver_test()
@@ -442,7 +478,7 @@ def test_a_cycle_still_runs_each_member_once_around_a_blocking_failure():
     made = runner(
         nodes=[
             _declaring("a", None),
-            _declaring("b", ON_FAILURE_BLOCK),
+            _declaring("b", FAULT_TOLERANCE_BLOCK),
             _declaring("c", None),
         ],
         edges=[("a", "b"), ("b", "a"), ("a", "c")],
@@ -461,27 +497,184 @@ def test_a_cycle_still_runs_each_member_once_around_a_blocking_failure():
 
 
 @weaver_test()
-def test_a_cycle_member_that_blocks_holds_back_the_rest_of_the_cycle():
+def test_a_cycle_member_that_blocks_prunes_the_rest_of_the_cycle():
     dispatch = controlled({"a": Outcome(status=FAILED)})
     made = runner(
-        nodes=[_declaring("a", ON_FAILURE_BLOCK), _declaring("b", None)],
+        nodes=[_declaring("a", FAULT_TOLERANCE_BLOCK), _declaring("b", None)],
         edges=[("a", "b"), ("b", "a")],
         fault_tolerant=True,
     )
 
     result = made.run(dispatch=dispatch)
 
-    assert result.by_node["b"].status == BLOCKED
+    assert result.by_node["b"].status == PRUNED
 
 
 @weaver_test()
-def test_a_failed_refresh_blocks_its_readers_whatever_their_producers_declare():
+def test_a_failed_refresh_prunes_its_readers_whatever_their_producers_declare():
+    seen = []
     dispatch = controlled({"refresh": Outcome(status=FAILED)})
 
-    result = _barrier_run(first=ON_FAILURE_CONTINUE).run(dispatch=dispatch)
+    result = _barrier_run(first=FAULT_TOLERANCE_CONTINUE).run(
+        dispatch=dispatch, on_node=seen.append
+    )
 
-    assert result.by_node["reads first"].status == BLOCKED
-    assert result.by_node["reads second"].status == BLOCKED
+    for reader in ("reads first", "reads second", "after"):
+        assert result.by_node[reader].status == PRUNED
+        (said,) = result.by_node[reader].messages
+        assert "Refresh" in said.message and "SQL endpoint failed" in said.message
+    assert {one.node_id for one in seen} == {"first", "second", "refresh"}
+
+
+@weaver_test()
+def test_a_failed_publication_wait_prunes_its_readers():
+    publication = node(
+        "publish", primitive_kind="onelake_publication", primitive_object=None
+    )
+    dispatch = controlled({"publish": Outcome(status=FAILED)})
+    made = runner(
+        nodes=[_declaring("load", None), publication, _declaring("reader", None)],
+        edges=[("load", "publish"), ("publish", "reader")],
+        fault_tolerant=True,
+    )
+
+    seen = []
+    result = made.run(dispatch=dispatch, on_node=seen.append)
+
+    assert result.by_node["reader"].status == PRUNED
+    assert "reader" not in dispatch.seen
+    assert [one.node_id for one in seen] == ["load", "publish"]
+
+
+@weaver_test()
+def test_a_failed_producer_a_barrier_runs_past_does_not_prune_another_producer():
+    """A load pruned beneath a block failure still lets the shared refresh run,
+    so a reader of another producer behind it is not pruned."""
+
+    dispatch = controlled({"root": Outcome(status=FAILED)})
+    made = runner(
+        nodes=[
+            _declaring("root", FAULT_TOLERANCE_BLOCK),
+            _declaring("first", None),
+            _declaring("second", None),
+            _refresh(),
+            _declaring("reads first", None),
+            _declaring("reads second", None),
+        ],
+        edges=[
+            ("root", "first"),
+            ("first", "refresh"),
+            ("second", "refresh"),
+            ("refresh", "reads first"),
+            ("refresh", "reads second"),
+        ],
+        fault_tolerant=True,
+    )
+    made._graph = replace(
+        made.graph,
+        barrier_reads=(("first", "reads first"), ("second", "reads second")),
+    )
+
+    result = made.run(dispatch=dispatch)
+
+    assert result.by_node["first"].status == PRUNED
+    assert result.by_node["refresh"].status == SUCCEEDED
+    assert result.by_node["reads second"].status == SUCCEEDED
+    assert result.by_node["reads first"].status == PRUNED
+    (said,) = result.by_node["reads first"].messages
+    assert said.message == "Not run, and nothing recorded: root failed"
+
+
+@weaver_test()
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_a_pruned_chain_reports_the_same_whether_serial_or_concurrent(concurrent):
+    from weaver.run.runner import Lanes
+
+    dispatch = controlled({"first": Outcome(status=FAILED)})
+    result = _barrier_run(first=FAULT_TOLERANCE_BLOCK).run(
+        dispatch=dispatch, lanes=Lanes() if concurrent else None
+    )
+
+    assert result.by_node["after"].status == PRUNED
+    assert result.status == "partially_succeeded"
+
+
+# --- validations are never pruned ------------------------------------------------
+
+
+def _validation(node_id: str):
+    return node(
+        node_id,
+        logical_id=node_id,
+        primitive_kind="python_validation",
+        installed=node_id,
+        role="test",
+    )
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "declared", [FAULT_TOLERANCE_CONTINUE, FAULT_TOLERANCE_BLOCK, None]
+)
+def test_a_validation_on_a_failed_load_still_runs(declared):
+    """It checks the data as it stands: what the failed load last published."""
+
+    dispatch = controlled({"load": Outcome(status=FAILED)})
+    made = runner(
+        nodes=[_declaring("load", declared), _validation("check")],
+        edges=[("load", "check")],
+        fault_tolerant=True,
+    )
+
+    seen = []
+    result = made.run(dispatch=dispatch, on_node=seen.append)
+
+    assert "check" in dispatch.seen
+    assert result.by_node["check"].status == SUCCEEDED
+    assert "check" in {one.node_id for one in seen}
+
+
+@weaver_test()
+def test_a_validation_on_a_load_a_block_failure_pruned_still_runs():
+    dispatch = controlled({"root": Outcome(status=FAILED)})
+    made = runner(
+        nodes=[
+            _declaring("root", FAULT_TOLERANCE_BLOCK),
+            _declaring("child", None),
+            _validation("check"),
+        ],
+        edges=[("root", "child"), ("child", "check")],
+        fault_tolerant=True,
+    )
+
+    result = made.run(dispatch=dispatch)
+
+    assert result.by_node["child"].status == PRUNED
+    assert result.by_node["check"].status == SUCCEEDED
+    assert dispatch.seen == ["root", "check"]
+
+
+@weaver_test()
+@pytest.mark.parametrize("fault_tolerant", [True, False])
+def test_a_validation_does_not_start_once_a_run_stops(fault_tolerant):
+    dispatch = controlled({"load": Outcome(status=FAILED)})
+    made = runner(
+        nodes=[
+            _declaring("load", FAULT_TOLERANCE_STOP),
+            _declaring("other", None),
+            _validation("check"),
+            _validation("elsewhere"),
+        ],
+        edges=[("load", "check"), ("other", "elsewhere")],
+        fault_tolerant=fault_tolerant,
+        concurrency=1,
+    )
+
+    result = made.run(dispatch=dispatch)
+
+    assert dispatch.seen == ["load"]
+    assert result.by_node["check"].status == PENDING
+    assert result.by_node["elsewhere"].status == PENDING
 
 
 # --- the whole path: declared, built, read back, enforced, recorded ---------------
@@ -503,7 +696,7 @@ def _estate(tmp_path, declared: str | None):
         document = root / LOAD_PRODUCER / "Tables" / "Sales__Order.py"
         text = document.read_text(encoding="utf-8")
         document.write_text(
-            text.replace("Schema:", f"On failure: {declared}\nSchema:", 1),
+            text.replace("Schema:", f"Fault tolerance: {declared}\nSchema:", 1),
             encoding="utf-8",
         )
     return parse_item_repository(Location(str(root)))
@@ -565,6 +758,19 @@ def dispatched(monkeypatch):
     return dispatch
 
 
+def _load_status_statements(prepared) -> list[str]:
+    """Every ``_.LoadStatus`` write the run made, flushed and read back."""
+
+    prepared.session.flush()
+    return [
+        statement
+        for call in prepared.session.calls
+        if call.kind == "tsql"
+        for statement in call.body
+        if "[_].[LoadStatus]" in statement
+    ]
+
+
 def _run(prepared, *, fault_tolerant: bool, concurrency=None):
     return run_load(
         prepared.session,
@@ -579,7 +785,7 @@ def _run(prepared, *, fault_tolerant: bool, concurrency=None):
 
 @weaver_test()
 def test_the_declaration_reaches_the_run_graph_from_the_catalogue(estate):
-    prepared = estate(ON_FAILURE_BLOCK)
+    prepared = estate(FAULT_TOLERANCE_BLOCK)
 
     from weaver.run import Runner, RunRequest
 
@@ -589,37 +795,42 @@ def test_the_declaration_reaches_the_run_graph_from_the_catalogue(estate):
     ).graph
 
     assert isinstance(graph, RunGraph)
-    assert graph.by_id[ORDER].on_failure == ON_FAILURE_BLOCK
-    assert graph.by_id[DAILY].on_failure is None
+    assert graph.by_id[ORDER].fault_tolerance == FAULT_TOLERANCE_BLOCK
+    assert graph.by_id[DAILY].fault_tolerance is None
     # Summary reads Order through the endpoint, so its edge is from the refresh.
     assert (ORDER, SUMMARY) in graph.barrier_reads
     assert ORDER not in graph.upstream(SUMMARY)
 
 
 @weaver_test()
-def test_a_block_producer_blocks_its_readers_and_an_independent_branch_completes(
+def test_a_block_producer_prunes_its_chain_and_an_independent_branch_completes(
     estate, dispatched
 ):
-    prepared = estate(ON_FAILURE_BLOCK)
+    prepared = estate(FAULT_TOLERANCE_BLOCK)
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     report = _run(prepared, fault_tolerant=True)
 
     assert report.by_node[ORDER].status == FAILED
-    assert report.by_node[DAILY].status == BLOCKED
-    assert report.by_node[SUMMARY].status == BLOCKED
+    assert report.by_node[DAILY].status == PRUNED
+    assert report.by_node[SUMMARY].status == PRUNED
     assert report.by_node[EXPORT].status == SUCCEEDED
     assert {DAILY, SUMMARY}.isdisjoint(dispatched.calls)
-    assert _result_for(prepared, DAILY) == "Blocked"
-    assert _result_for(prepared, SUMMARY) == "Blocked"
+    # Pruned nodes write nothing: no _.Log row and no _.LoadStatus row.
+    for pruned in (DAILY, SUMMARY):
+        with pytest.raises(AssertionError, match="no _.Log row"):
+            _result_for(prepared, pruned)
+        (said,) = report.by_node[pruned].messages
+        assert "Lakehouse/Raw/Tables/Sales.Order failed" in said.message
+    statuses = "\n".join(_load_status_statements(prepared))
+    assert "N'Order'" in statuses and "N'Export'" in statuses
+    assert "N'Daily'" not in statuses and "N'Summary'" not in statuses
     assert _result_for(prepared, EXPORT) == "Succeeded"
 
 
 @weaver_test()
-def test_a_continue_producer_is_read_past_and_the_readers_are_recorded_stale(
-    estate, dispatched
-):
-    prepared = estate(ON_FAILURE_CONTINUE)
+def test_a_continue_producer_is_read_past_and_the_report_says_so(estate, dispatched):
+    prepared = estate(FAULT_TOLERANCE_CONTINUE)
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     report = _run(prepared, fault_tolerant=True)
@@ -631,7 +842,7 @@ def test_a_continue_producer_is_read_past_and_the_readers_are_recorded_stale(
         (said,) = _stale(report, reader)
         assert "the last load of Lakehouse/Raw/Tables/Sales.Order failed" in said
     assert _stale(report, EXPORT) == []
-    # The record says it too, in each reader's _.Log row and in no other.
+    # Health reads it from ancestry, so no _.Log row says it.
     rows = [
         row
         for statement in _log_statements(prepared)
@@ -644,21 +855,21 @@ def test_a_continue_producer_is_read_past_and_the_readers_are_recorded_stale(
         for node in (ORDER, DAILY, EXPORT, REFRESH, SUMMARY)
         if node in row
     }
-    assert stale == {DAILY, SUMMARY}
+    assert stale == set()
 
 
 @weaver_test()
 def test_a_stop_producer_starts_nothing_new_in_a_tolerant_run(estate, dispatched):
     """Returned rather than raised: the run was tolerant, and reports."""
 
-    prepared = estate(ON_FAILURE_STOP)
+    prepared = estate(FAULT_TOLERANCE_STOP)
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     report = _run(prepared, fault_tolerant=True, concurrency=1)
 
     assert dispatched.calls == [ORDER]
     assert report.by_node[EXPORT].status == PENDING
-    assert report.by_node[DAILY].status in (PENDING, BLOCKED)
+    assert report.by_node[DAILY].status in (PENDING, PRUNED)
     assert _result_for(prepared, EXPORT) == "Pending"
 
 
@@ -674,7 +885,7 @@ def test_no_declaration_in_a_tolerant_run_continues_as_today(estate, dispatched)
 
 
 @weaver_test()
-@pytest.mark.parametrize("declared", [None, ON_FAILURE_CONTINUE])
+@pytest.mark.parametrize("declared", [None, FAULT_TOLERANCE_CONTINUE])
 def test_an_intolerant_run_stops_and_raises_whatever_is_declared(
     estate, dispatched, declared
 ):

@@ -1884,6 +1884,37 @@ def test_a_load_behind_a_failed_one_names_it_as_the_cause():
 
 
 @weaver_test()
+def test_a_chain_a_block_failure_pruned_is_amber_from_the_failed_ancestor():
+    """A pruned run records nothing for B and C, so each keeps the success it
+    had before A failed. Ancestry alone makes them amber and names A."""
+
+    a, b, c = (f"{RAW}/Tables/Sales.{name}" for name in "ABC")
+    report = (
+        _Estate()
+        .table(a, loaded=at(9), result="failed")
+        .table(b, loaded=at(5), moved=at(5))
+        .table(c, loaded=at(6), moved=at(6))
+        .reads(b, "Sales.A")
+        .reads(c, "Sales.B")
+        .report()
+    )
+
+    behind = about(report.load, LOAD_ANCESTOR_UNESTABLISHED)
+    assert {each.object_id for each in behind} == {b, c}
+    for finding in behind:
+        assert finding.severity == AMBER
+        assert finding.message == f"the last load of {a} failed"
+        assert finding.detail.caused_by[0].to_mapping() == {
+            "object_id": a,
+            "status": "failed",
+        }
+    # Neither is Red: neither failed, and neither was recorded Blocked.
+    assert {
+        each.object_id for each in report.load.findings if each.severity == RED
+    } == {a}
+
+
+@weaver_test()
 def test_a_load_that_read_a_failed_ones_last_state_carries_the_recorded_warning():
     """The run recorded ``load_ancestor_unestablished``; the upstream has since
     loaded, so Health finds this object behind and shows what the run said."""

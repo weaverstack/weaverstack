@@ -93,6 +93,8 @@ MODULE_IMPORT_FAILURE = "module_import_failure"
 RESULT_CONTRACT_INVALID = "result_contract_invalid"
 ENDPOINT_REFRESH_FAILURE = "endpoint_refresh_failure"
 DEPENDENCY_BLOCKED = "dependency_blocked"
+#: A node left out of a run because something it depends on failed.
+DEPENDENCY_PRUNED = "dependency_pruned"
 CATALOGUE_BINDING_INVALID = "catalogue_binding_invalid"
 DAG_CYCLE = "dag_cycle"
 DEPENDENCY_UNRESOLVED = "dependency_unresolved"
@@ -157,6 +159,10 @@ SUCCEEDED = "succeeded"
 SUCCEEDED_WITH_REJECTS = "succeeded_with_rejects"
 FAILED = "failed"
 BLOCKED = "blocked"
+#: Left out of the run because something it depends on failed. It never
+#: started and the run records nothing for it, so its catalogue state stays
+#: what its last real load left.
+PRUNED = "pruned"
 SKIPPED = "skipped"
 PENDING = "pending"
 #: Resolution failed before dispatch; the primitive did not run.
@@ -320,7 +326,7 @@ def run_status(nodes, *, dry_run: bool = False) -> str:
         # did not happen. A dry run either proved the run could happen or found
         # a reason it could not.
         return RUN_INVALID if statuses & {INVALID, BLOCKED} else RUN_SUCCEEDED
-    if FAILED in statuses or BLOCKED in statuses or INVALID in statuses:
+    if statuses & {FAILED, BLOCKED, PRUNED, INVALID}:
         succeeded = {SUCCEEDED, SUCCEEDED_WITH_REJECTS, VALIDATED, SKIPPED}
         return RUN_PARTIALLY_SUCCEEDED if statuses & succeeded else RUN_FAILED
     if SUCCEEDED_WITH_REJECTS in statuses:
@@ -333,6 +339,7 @@ __all__ = [
     "FAILED",
     "INVALID",
     "PENDING",
+    "PRUNED",
     "RUN_FAILED",
     "RUN_INVALID",
     "RUN_PARTIALLY_SUCCEEDED",

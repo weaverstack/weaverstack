@@ -82,8 +82,10 @@ OBJECT = "LoadCustomer"
 STATIC_OBJECT = "LoadStatic"
 #: The same table under thresholds a two-row change can breach.
 STRICT_OBJECT = "LoadStrict"
-#: The same table declaring ``On rejects: abort``: it refuses even in a
-#: fault-tolerant run.
+#: The same table under the default ``Reject percentage threshold``, so one
+#: rejected row of four refuses even in a fault-tolerant run. Every other table
+#: here declares 100, because its claims are about what a tolerated reject
+#: leaves.
 ABORT_OBJECT = "LoadAbort"
 
 
@@ -95,7 +97,7 @@ def _source(
     aborting: bool = False,
 ) -> str:
     static_line = "\nStatic: true\n" if static else ""
-    abort_line = "\nOn rejects: abort\n" if aborting else ""
+    threshold_line = "" if aborting else "\nReject percentage threshold: 100\n"
     # Low enough that removing one row of two breaches, so a refusal needs no
     # large fixture to provoke.
     strict_lines = (
@@ -111,7 +113,7 @@ Description: Customers.
 Lineage: The sales system.
 
 Primary key: Customer id
-{static_line}{strict_lines}{abort_line}
+{static_line}{strict_lines}{threshold_line}
 Identity: Customer key
 
 Schema:
@@ -256,7 +258,8 @@ def static_estate(
 def abort_estate(
     clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
 ):
-    """The same table declaring ``On rejects: abort``, under a name of its own."""
+    """The same table under the default reject threshold, under a name of its
+    own."""
 
     yield from _module_estate(
         _install,
@@ -652,11 +655,12 @@ def test_a_tolerant_run_preserves_valid_rows_and_rejection_evidence(estate):
 
 
 def _aborted_beside_a_rejecting_load(abort_estate, estate):
-    """One duplicated key reaches an aborting table and a rejecting one.
+    """One duplicated key of four reaches a table at the default reject
+    threshold and one that tolerates any share.
 
     Both through the entry point, which is what records, and both told the run
-    is fault tolerant. The aborting load goes first and is refused; the
-    rejecting one, independent of it, then runs over the same source.
+    is fault tolerant. The first is over its threshold and is refused; the
+    second, independent of it, then runs over the same source.
     """
 
     from weaver.sql.errors import SqlError
@@ -686,19 +690,20 @@ def _aborted_beside_a_rejecting_load(abort_estate, estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_an_abort_in_a_tolerant_run_is_failed_and_an_independent_load_completes(
+def test_a_load_over_its_reject_threshold_is_failed_and_an_independent_load_completes(
     abort_estate, estate
 ):
-    """``On rejects: abort`` wins over the run's fault tolerance.
+    """One reject in four is over the default 5% in a fault-tolerant run.
 
-    The aborting table is recorded Failed with its target as it was and its
-    reject kept. The default, ``continue``, loads the safe rows of the same source.
+    That table is recorded Failed with its target as it was and its reject
+    kept. A table declaring 100 loads the safe rows of the same source.
     """
 
     run = _aborted_beside_a_rejecting_load(abort_estate, estate)
     aborted, rejecting = run.aborted, run.rejecting
 
-    assert "On rejects is abort" in run.raised
+    assert "1 of 4 rows were rejected" in run.raised
+    assert "over the 5% reject threshold" in run.raised
     assert aborted["status"]["result"] == "Failed"
     assert aborted["contents"] == run.before["contents"] == CLEAN
     assert aborted["bookmark"] == run.before["bookmark"]

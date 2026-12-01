@@ -120,8 +120,8 @@ class InstalledNode:
     description: str | None = None
     #: True for an object loaded once.
     is_static: bool = False
-    #: The declared ``On failure``, or ``None`` to take the run's.
-    on_failure: str | None = None
+    #: The declared ``Fault tolerance``, or ``None`` to take the run's.
+    fault_tolerance: str | None = None
     #: Source ownership when another target supplies this object's data.
     mirror: InstalledMirror | None = None
     #: The typed semantic item frozen by Build, independent of display-name reuse.
@@ -734,14 +734,14 @@ def _registered(catalogue: Catalogue, installations):
 
     # Join declarations and artefacts only after all installed identities are known.
     static = _static_declarations(catalogue)
-    on_failure = _on_failure_declarations(catalogue)
+    fault_tolerance = _fault_tolerance_declarations(catalogue)
     for identity, node in list(data.items()):
         if node.role != ROLE_DATA:
             continue
         node = replace(
             node,
             is_static=identity in static,
-            on_failure=on_failure.get(identity),
+            fault_tolerance=fault_tolerance.get(identity),
         )
         data[identity] = node
         if node.object_type == "semantic_model":
@@ -791,16 +791,16 @@ def _static_declarations(catalogue: Catalogue) -> frozenset[WeaverDocumentId]:
     )
 
 
-def _on_failure_declarations(
+def _fault_tolerance_declarations(
     catalogue: Catalogue,
 ) -> Mapping[WeaverDocumentId, str]:
-    """Each declared ``On failure``. A catalogue built before the column
+    """Each declared ``Fault tolerance``. A catalogue built before the column
     existed holds none, so its objects take the run's."""
 
     return {
-        identity: row["on_failure"]
+        identity: row["fault_tolerance"]
         for identity, row in _dictionary_rows(catalogue)
-        if row.get("on_failure")
+        if row.get("fault_tolerance")
     }
 
 

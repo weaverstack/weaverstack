@@ -378,7 +378,7 @@ def test_source_absent_load_uses_published_dependencies_for_order_and_blocking(
                 next(
                     n for n in report.nodes if n.primitive_kind == "semantic_refresh"
                 ).status
-                == "blocked"
+                == "pruned"
             )
             assert "refresh" not in order
         else:

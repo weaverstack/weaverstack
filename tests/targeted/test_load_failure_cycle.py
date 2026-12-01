@@ -43,9 +43,9 @@ from weaver.declaration.model import WeaverItemId
 from weaver.errors import LoadError
 from weaver.fabric.resolution import FabricResolver
 from weaver.load_report import (
-    BLOCKED,
     FAILED,
     PENDING,
+    PRUNED,
     SUCCEEDED,
     SUCCEEDED_WITH_REJECTS,
     TASK_FAILED,
@@ -55,7 +55,7 @@ from weaver.load_report import (
 )
 from weaver.operations.load import run_load
 from weaver.run import RunState
-from weaver.runtime.load_contract import ABORTED_MESSAGE
+from weaver.runtime.load_contract import rejects_breach
 from weaver.store import FilesystemStore
 
 if TYPE_CHECKING:  # names used only in annotations
@@ -344,7 +344,7 @@ def test_an_intolerant_failure_leaves_every_unstarted_node_unrun(session, dispat
         started = node.node_id in dispatched.calls
         assert node.executed is started or node.node_id == REFRESH, node
         if not started:
-            assert node.status in (PENDING, BLOCKED), node
+            assert node.status in (PENDING, PRUNED), node
 
 
 # --- a tolerant run reports ---------------------------------------------------
@@ -475,14 +475,19 @@ def test_a_raised_rejection_is_a_failed_node_however_it_was_counted(
 
 @weaver_test()
 def test_every_planned_node_receives_exactly_one_final_record(session, dispatched):
+    """Except what the failure pruned: that never started, and its catalogue
+    state stays what its last load left."""
+
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     with pytest.raises(LoadError) as raised:
         _run(session)
 
-    planned = [node.node_id for node in raised.value.report.nodes]
+    report = raised.value.report
+    planned = [node.node_id for node in report.nodes if node.status != PRUNED]
     recorded = _recorded_nodes(session)
 
+    assert report.by_node[SUMMARY].status == PRUNED
     assert sorted(recorded) == sorted(planned)
     assert len(recorded) == len(set(recorded))
 
@@ -502,7 +507,8 @@ def test_a_record_says_what_became_of_the_node(session, dispatched):
         _run(session)
 
     assert _result_for(session, ORDER) == "Error"
-    assert _result_for(session, SUMMARY) == "Blocked"
+    # Sales.Summary reads Sales.Order: pruned, so it has no row at all.
+    assert SUMMARY not in _recorded_nodes(session)
     # And the detail no single value carries: whether the
     # node touched the target at all.
     statements = "\n".join(_log_statements(session))
@@ -543,7 +549,7 @@ def test_every_node_is_recorded_before_the_run_raises(session, dispatched):
         _run(session)
 
     assert sorted(_recorded_nodes(session)) == sorted(
-        node.node_id for node in raised.value.report.nodes
+        node.node_id for node in raised.value.report.nodes if node.status != PRUNED
     )
     assert _result_for(session, ORDER) == "Error"
 
@@ -685,11 +691,17 @@ def test_a_load_for_another_workspace_stages_in_that_workspace_s_lakehouse(
     assert homes == ["Raw_LH"]
 
 
-# --- a load declared On rejects: abort -----------------------------------------
+# --- a load over its Reject percentage threshold ---------------------------------
 
-#: What either engine hands back when a declared abort refused one duplicate key.
-ABORTED = LoadResult.refusal(ABORTED_MESSAGE, rows_read=3, rows_rejected=1)
-#: The same input under the default: the survivors loaded.
+#: What either engine hands back when one duplicate key of three is over the
+#: default threshold.
+ABORTED = LoadResult.refusal(
+    rejects_breach(staged=3, rejected=1, limit=5, unit="rows")
+    + "; the target was not modified",
+    rows_read=3,
+    rows_rejected=1,
+)
+#: The same input under a threshold it does not exceed: the survivors loaded.
 TOLERATED = LoadResult(succeeded=False, rows_read=3, rows_inserted=2, rows_rejected=1)
 
 

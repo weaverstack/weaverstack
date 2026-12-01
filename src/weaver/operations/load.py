@@ -24,6 +24,7 @@ from ..load_report import (
     BLOCKED,
     FAILED,
     PENDING,
+    PRUNED,
     SEVERITY_ERROR,
     SKIPPED,
     SUCCEEDED,
@@ -859,6 +860,7 @@ SUMMARY_STATUSES = (
     SUCCEEDED_WITH_REJECTS,
     FAILED,
     BLOCKED,
+    PRUNED,
     PENDING,
     SKIPPED,
 )

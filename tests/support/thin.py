@@ -286,7 +286,7 @@ def thin_estate(
     store=None,
     workspace=None,
     reads: Mapping[str, tuple[str, ...]] | None = None,
-    on_failure: Mapping[str, str] | None = None,
+    fault_tolerance: Mapping[str, str] | None = None,
 ) -> ThinEstate:
     """A RunState and deployed artefacts for what was named, and a Session.
 
@@ -306,7 +306,7 @@ def thin_estate(
         f"Tables/{SCHEMA}__{name}.py": _declared(
             lakehouse_table(f"{SCHEMA}.{name}"),
             reads=(reads or {}).get(name, ()),
-            on_failure=(on_failure or {}).get(name),
+            fault_tolerance=(fault_tolerance or {}).get(name),
         )
         for name in outcomes
     }
@@ -383,16 +383,16 @@ def thin_estate(
     )
 
 
-def _declared(document: str, *, reads, on_failure) -> str:
-    """A table document with the reads and ``On failure`` given."""
+def _declared(document: str, *, reads, fault_tolerance) -> str:
+    """A table document with the reads and ``Fault tolerance`` given."""
 
     header = ""
     if reads:
         header += "Dependencies:\n" + "".join(
             f"  - {SCHEMA}.{name}\n" for name in reads
         )
-    if on_failure:
-        header += f"On failure: {on_failure}\n"
+    if fault_tolerance:
+        header += f"Fault tolerance: {fault_tolerance}\n"
     return document.replace("Schema:", header + "Schema:", 1)
 
 

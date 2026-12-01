@@ -17,7 +17,6 @@ from ..catalogue.tables import (
 from ..catalogue.tsql import identifier
 from ..errors import DiscoveryError
 from ..runtime.load_contract import (
-    ABORTED_MESSAGE,
     REASON_BLANK_PK,
     REASON_DUPLICATE_PK,
     REJECTION_REASON,
@@ -460,38 +459,43 @@ def _append_only_body(names: dict, contract: LoadContract) -> str:
 
 
 def _reject_refusal(contract: LoadContract) -> str:
-    """The gate a load with rejected rows meets before anything is written.
+    """The gates a load with rejected rows meets before anything is written.
 
-    The refusal is settled here rather than at the procedure's end, because it
-    returns from inside the load body with nothing written. A table declaring
-    ``On rejects: abort`` refuses whatever ``@fault_tolerant`` says, which
-    then decides only whether the refusal is raised or returned, as at the
-    stability gate.
+    Settled here rather than at the procedure's end, because each returns from
+    inside the load body with nothing written. Without fault tolerance any
+    rejected row refuses. Otherwise the load refuses when its rejects exceed
+    the table's ``Reject percentage threshold`` of what was staged, worded as
+    the Delta load words it. Nothing waives that gate, and only a
+    fault-tolerant run reaches it, so its refusal is returned.
     """
 
-    if contract.aborts_on_rejects:
-        message = _escape_literal(ABORTED_MESSAGE)
-        condition = "@weaver_rows_rejected > 0"
-        raise_when = "@fault_tolerant = 0 and @return_refusal = 0"
-    else:
-        message = _escape_literal(INTOLERANT_MESSAGE)
-        condition = "@weaver_rows_rejected > 0 and @fault_tolerant = 0"
-        raise_when = "@return_refusal = 0"
-    assignment = _indent(
-        _result_assignment(
-            succeeded="cast(0 as bit)",
-            is_refusal="cast(1 as bit)",
-            error_message=f"'{message}'",
-            rows_inserted="cast(0 as bigint)",
-            rows_updated="cast(0 as bigint)",
-            rows_deleted="cast(0 as bigint)",
-        ),
-        4,
+    message = _escape_literal(INTOLERANT_MESSAGE)
+    refusal = dict(
+        succeeded="cast(0 as bit)",
+        is_refusal="cast(1 as bit)",
+        rows_inserted="cast(0 as bigint)",
+        rows_updated="cast(0 as bigint)",
+        rows_deleted="cast(0 as bigint)",
     )
+    intolerant = _indent(_result_assignment(error_message=f"'{message}'", **refusal), 4)
+    breached = _indent(_result_assignment(**refusal), 4)
+    limit = contract.reject_threshold
     return (
-        f"if {condition}\nbegin\n{assignment}\n"
-        f"    if {raise_when}\n"
+        "if @weaver_rows_rejected > 0 and @fault_tolerant = 0\n"
+        f"begin\n{intolerant}\n"
+        "    if @return_refusal = 0\n"
         f"        throw 51020, '{message}', 1;\n"
+        "    return;\nend;\n"
+        f"if @weaver_rows_rejected * 100 > {limit} * @weaver_rows_read\n"
+        "begin\n"
+        "    set @weaver_error = cast(@weaver_rows_rejected as varchar(20))\n"
+        "        + ' of ' + cast(@weaver_rows_read as varchar(20))\n"
+        "        + ' rows were rejected, '\n"
+        "        + cast(cast(@weaver_rows_rejected * 100.0 / @weaver_rows_read\n"
+        "            as decimal(18, 1)) as varchar(20))\n"
+        f"        + '%, over the {limit}% reject threshold; "
+        "the target was not modified';\n"
+        f"{breached}\n"
         "    return;\nend;"
     )
 

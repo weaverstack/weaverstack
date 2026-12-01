@@ -381,10 +381,14 @@ class _Lakehouse:
 
 
 def _contract(**overrides) -> LoadContract:
+    """A keyed table. It tolerates any share of rejects unless a test says
+    otherwise, because these tests are about what a tolerated reject leaves."""
+
     values = dict(
         object_id=ObjectId("DWG", "Customer"),
         primary_key=("Customer id",),
         incremental=False,
+        reject_threshold=100,
     )
     values.update(overrides)
     return LoadContract(**values)

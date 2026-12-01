@@ -761,7 +761,14 @@ the one Spark application, so settings and temporary views stay its own. Every
 node is decided as a serial run decides it, once its upstream has settled, and
 every settlement and catalogue write happens in the thread running
 the run. Without fault tolerance a failure starts nothing more: running nodes
-finish and settle, and nodes not yet started stay pending. Two concurrent load
+finish and settle, and nodes not yet started stay pending. In a fault-tolerant
+run a failed load's `Fault tolerance` decides: `continue` (the default) runs its
+readers on its last published state and records them with
+`load_ancestor_unestablished`, `block` blocks its readers, and `stop` starts
+nothing more. A barrier runs past a failed load, so a reader behind a shared
+refresh is judged by the loads it reads (`RunGraph.barrier_reads`), not by the
+refresh. The run option can make a run stricter than a declaration, never
+looser. `On violation: reject` publishes the accepted rows in any run. Two concurrent load
 commands are separate writers of the same catalogue tables, which a Warehouse
 can refuse as an update conflict.
 

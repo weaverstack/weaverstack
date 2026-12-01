@@ -46,9 +46,6 @@ _TMP_PREFIX = "._weaver_tmp_"
 STAGING_SUFFIX = "_Staging"
 REJECT_SUFFIX = "_Reject"
 
-INTOLERANT_MESSAGE = (
-    "staged files were rejected and fault_tolerant = 0, so the folder was not modified"
-)
 TOLERATED_MESSAGE = "staged files were rejected and excluded from the load"
 FOLDER_ABORTED_MESSAGE = (
     "staged files were rejected and On violation is abort, so the folder was not "
@@ -112,14 +109,6 @@ def load_folder(
                 f"{contract.qualified}: {FOLDER_ABORTED_MESSAGE}", result=refused
             )
         return refused
-
-    if rejected and not fault_tolerant:
-        raise LoadError(
-            f"{contract.qualified}: {INTOLERANT_MESSAGE}",
-            result=LoadResult.failure(
-                INTOLERANT_MESSAGE, rows_read=rows_read, rows_rejected=len(rejected)
-            ),
-        )
 
     inserted, updated = _publish(staged_entries, staging, destination, current)
     deleted = _reconcile_deletes(
@@ -729,7 +718,6 @@ __all__ = [
     "CHANGE_DATETIME_FORMAT",
     "FolderFiles",
     "FOLDER_ABORTED_MESSAGE",
-    "INTOLERANT_MESSAGE",
     "REJECT_SUFFIX",
     "TOLERATED_MESSAGE",
     "StagingFolder",

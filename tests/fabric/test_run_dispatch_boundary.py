@@ -18,10 +18,12 @@ settled by a different rule:
 .. code-block:: text
 
     Success      a result reporting success
-    Rejects      rows written and rows refused, tolerated, or not
-    Failure      a reported failure, nothing raised
+    Rejects      rows written and rows refused, in any run
+    Failure      a reported failure, nothing raised, declaring
+                 ``Fault tolerance: block``
     Raises       an exception the primitive never normalised
     Malformed    something that is not a result at all
+    Reader       a success that reads Failure, so it is never dispatched
 
 **No build, and almost no estate.** A run needs two things to reach a primitive:
 a catalogue saying it is installed, and the artefact being where the catalogue
@@ -47,7 +49,7 @@ from support.thin import OUTCOMES, report_node, thin_estate
 from support.weaver_test import weaver_test
 
 from weaver.errors import LoadError
-from weaver.load_report import FAILED, SUCCEEDED
+from weaver.load_report import BLOCKED, FAILED, SUCCEEDED
 from weaver.operations.load import run_load
 
 
@@ -76,6 +78,9 @@ def thin(
 
     estate = thin_estate(
         tmp_path_factory.mktemp("thin"),
+        outcomes=(*OUTCOMES, "Reader"),
+        reads={"Reader": ("Failure",)},
+        fault_tolerance={"Failure": "block"},
         lakehouse=lakehouse,
         workspace=fabric_workspace,
         resolver=FabricResolver(fabric_workspace, client=fabric_client),
@@ -111,7 +116,9 @@ def tolerated(thin):
 def test_every_deployed_primitive_is_reached(tolerated):
     """Dispatch found and imported all five, whatever each then reported."""
 
-    reached = {node.logical_id.rsplit(".", 1)[1] for node in tolerated.nodes}
+    reached = {
+        node.logical_id.rsplit(".", 1)[1] for node in tolerated.nodes if node.executed
+    }
 
     assert reached == set(OUTCOMES), (
         "dispatch did not reach every deployed artefact: a module the catalogue "
@@ -195,6 +202,23 @@ def test_an_intolerant_run_raises_and_names_the_node_that_stopped_it(thin):
     assert "reported failure" in said or "rejected" in said
 
 
+@weaver_test(hosted=True)
+def test_a_failed_block_producer_blocks_its_reader_and_the_rest_complete(tolerated):
+    """``Fault tolerance: block``, decided by the Runner where it runs in Fabric.
+
+    The run is tolerant, so every independent node still runs; only what reads
+    the failed load is held back, and it is never dispatched.
+    """
+
+    reader = report_node(tolerated, "Reader")
+
+    assert report_node(tolerated, "Failure").status == FAILED
+    assert reader.status == BLOCKED
+    assert not reader.executed
+    assert "Thin.Failure" in _said(reader)
+    assert report_node(tolerated, "Success").status == SUCCEEDED
+
+
 def _said(node) -> str:
     """Everything one node reported, as one string to look in."""
 
@@ -241,6 +265,7 @@ def test_every_settled_node_reaches_the_log(thin, tolerated, fabric_target_lakeh
         assert row["Target name"] == fabric_target_lakehouse.name
         assert row["Schema name"] == "Tables/Thin"
 
-    # And the frozen vocabulary, both values of it this run produces.
+    # And the frozen vocabulary, the values of it this run produces.
     assert logged["Success"]["Result"] == "Succeeded"
     assert logged["Failure"]["Result"] == "Failed"
+    assert logged["Reader"]["Result"] == "Blocked"

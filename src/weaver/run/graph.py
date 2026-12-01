@@ -43,6 +43,9 @@ class RunNode:
     #: Its place supplies the workspace the node runs in and the catalogue that
     #: records it; ``logical_id`` and ``physical_target`` stay local to it.
     owner: str | None = None
+    #: A load only: its declared ``Fault tolerance``, or ``None`` to take the
+    #: run's.
+    fault_tolerance: str | None = None
 
     @property
     def sort_key(self) -> tuple[str, str, str, str, str]:
@@ -69,6 +72,9 @@ class RunGraph:
     #: The catalogues a joined graph spans, in the order given. Their nodes are
     #: ordered in that order where the dependencies leave a choice.
     owners: tuple[str, ...] = ()
+    #: ``(producer, consumer)`` load pairs whose read crosses a barrier, so the
+    #: consumer's own edge is from the barrier.
+    barrier_reads: tuple[tuple[str, str], ...] = ()
 
     def _key(self, node_id: str):
         node = self.by_id[node_id]
@@ -154,6 +160,7 @@ def _load_graph(request, state) -> RunGraph:
                 direct_lake=node.direct_lake,
                 role="load",
                 owner=node.owner,
+                fault_tolerance=node.fault_tolerance,
             )
             for node in dag.nodes
         ),
@@ -161,6 +168,7 @@ def _load_graph(request, state) -> RunGraph:
         items=dag.items,
         messages=dag.messages,
         owners=tuple(place.label for place in state.places),
+        barrier_reads=dag.barrier_reads,
     )
 
 

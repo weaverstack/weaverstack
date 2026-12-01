@@ -8,16 +8,23 @@ blind to the engine.
 
 This is the engine boundary, once. One declaration with a primary key, a
 required column and two unique keys, one staging frame carrying every kind of bad
-row, and the two outcomes that declaration can produce:
+row, and the two outcomes ``On violation`` can produce:
 
 .. code-block:: text
 
-    intolerant   nothing is written, and the rejects say why
-    tolerant     the survivors load, and the rejects stand beside them
+    abort, in a tolerant run      nothing is written, and the rejects say why
+    reject, in an intolerant run  the survivors load, and the rejects stand
+                                  beside them
 
-No build and no estate. The table is arranged in the session the way a build
+Each is decided by the declaration, whatever fault tolerance the run allows.
+
+Then ``Comparison exclusions``: a provenance column moved on its own changes no
+row, and moved with a compared change is written with it.
+
+No build and no estate. Each table is arranged in the session the way a build
 would have made it, business columns, the audit columns and the row signature,
-and the schema goes when the body ends. One submission, one evidence payload.
+and the schema goes when the body ends. One submission, one evidence payload,
+which both tests read.
 
 ``full_integration``, because a real Spark reconciliation is the most expensive
 thing this file could ask for and it is asked once. The rest of the matrix, the
@@ -28,6 +35,7 @@ suite's, matched claim for claim with
 
 from __future__ import annotations
 
+import pytest
 from support.weaver_test import weaver_test
 
 #: The schema this body owns. Its own, so nothing an estate declares is beside
@@ -99,6 +107,30 @@ Schema:
 SEEDED = [["c1", "One"], ["c2", "Two"]]
 SHRUNK = [["c1", "One"]]
 
+#: A key, one compared column and one written but not compared.
+EXCLUDING_OBJECT = "DeltaExcluding"
+EXCLUDING_HEADER = """Table ID: {schema}.{object}
+
+Description: Customers, and the file each arrived in.
+
+Lineage: The sales system.
+
+Primary key: Customer id
+
+Comparison exclusions: Source file
+
+Schema:
+  Customer id: string
+  Customer name: string
+  Source file: string
+"""
+
+#: Loaded first, then with only the excluded column moved, then with a compared
+#: change in ``c1`` and the excluded column moved again everywhere.
+PROVENANCE = [["c1", "One", "a.csv"], ["c2", "Two", "a.csv"]]
+MOVED_ONLY = [["c1", "One", "b.csv"], ["c2", "Two", "b.csv"]]
+COMPARED_CHANGE = [["c1", "Renamed", "c.csv"], ["c2", "Two", "c.csv"]]
+
 BODY = r'''
 from weaver import lakehouse_for
 from weaver.declaration.metadata import PYTHON, parse_document
@@ -108,7 +140,7 @@ from weaver.runtime.delta_sql import (
     delta_audit_names,
     delta_signature_name,
 )
-from weaver.runtime.load_contract import LoadContract
+from weaver.runtime.load_contract import LoadContract, delta_audit_columns
 from weaver.runtime.table_load import load_table
 
 destination = lakehouse_for(resolver, target)
@@ -119,6 +151,22 @@ WORKING = ("_Staging", "_Reject", "_Delete", "_Upsert", "_Change", "_StagingKeep
 contract = LoadContract.from_document(
     parse_document(HEADER.format(schema=SCHEMA, object=OBJECT), language=PYTHON)
 )
+aborting = LoadContract.from_document(
+    parse_document(
+        HEADER.format(schema=SCHEMA, object=OBJECT).replace(
+            "Primary key: Customer id",
+            "Primary key: Customer id\n\nOn violation: abort",
+        ),
+        language=PYTHON,
+    )
+)
+excluding = LoadContract.from_document(
+    parse_document(
+        EXCLUDING_HEADER.format(schema=SCHEMA, object=EXCLUDING_OBJECT),
+        language=PYTHON,
+    )
+)
+EXCLUDING_COLUMNS = ["Customer id", "Customer name", "Source file"]
 stability_contract = LoadContract.from_document(
     parse_document(
         STABILITY_HEADER.format(schema=SCHEMA, object=STABILITY_OBJECT),
@@ -147,7 +195,7 @@ def arrange():
     )
 
 
-def run(fault_tolerant):
+def run(fault_tolerant, contract=contract):
     """One load, reported the way a caller sees it however it ended."""
 
     frame = spark.createDataFrame(
@@ -166,6 +214,50 @@ def run(fault_tolerant):
         return {"raised": None, "result": result.as_row()}
     except LoadError as refused:
         return {"raised": str(refused), "result": None}
+
+
+def excluding_qualified(suffix=""):
+    return destination.qualify(SCHEMA, EXCLUDING_OBJECT + suffix)
+
+
+def arrange_excluding():
+    for suffix in (*WORKING, ""):
+        spark.sql(f"DROP TABLE IF EXISTS {excluding_qualified(suffix)}")
+    business = ", ".join(f"`{name}` string" for name in EXCLUDING_COLUMNS)
+    audit = ", ".join(f"`{name}` timestamp NOT NULL" for name in delta_audit_names())
+    signature = f"`{delta_signature_name()}` string NOT NULL"
+    spark.sql(
+        f"CREATE TABLE {excluding_qualified()} ({business}, {audit}, {signature}) "
+        f"USING delta {COLUMN_MAPPING}"
+    )
+
+
+def run_excluding(rows):
+    """One load of the excluding object, and the table as it left it."""
+
+    frame = spark.createDataFrame(
+        [tuple(row) for row in rows],
+        ", ".join(f"`{name}` string" for name in EXCLUDING_COLUMNS),
+    )
+    result = load_table(
+        spark,
+        contract=excluding,
+        lakehouse=destination,
+        staging_frame=frame,
+        deletes=None,
+        fault_tolerant=False,
+    ).as_row()
+    updated = delta_audit_columns()[1]
+    columns = ", ".join("`" + name + "`" for name in EXCLUDING_COLUMNS)
+    rows = spark.sql(
+        f"SELECT {columns}, CAST(`{updated}` AS STRING) AS updated "
+        f"FROM {excluding_qualified()} ORDER BY `Customer id`"
+    ).collect()
+    return {
+        "result": result,
+        "contents": [[row[name] for name in EXCLUDING_COLUMNS] for row in rows],
+        "updated": {row["Customer id"]: row["updated"] for row in rows},
+    }
 
 
 def stability_qualified(suffix=""):
@@ -262,15 +354,16 @@ seen = {}
 try:
     arrange()
 
-    # Refusing, intolerantly: nothing may be written and the evidence must stand.
-    seen["intolerant"] = run(False)
-    seen["intolerant_contents"] = contents()
-    seen["intolerant_reasons"] = reasons()
-    seen["intolerant_artefacts"] = artefacts()
-    seen["intolerant_held"] = held()
+    # Aborting, in a tolerant run: nothing may be written and the evidence must
+    # stand.
+    seen["aborted"] = run(True, aborting)
+    seen["aborted_contents"] = contents()
+    seen["aborted_reasons"] = reasons()
+    seen["aborted_artefacts"] = artefacts()
+    seen["aborted_held"] = held()
 
-    # The same source, tolerated: the survivors load.
-    seen["tolerated"] = run(True)
+    # The same source, rejecting, in an intolerant run: the survivors load.
+    seen["tolerated"] = run(False)
     seen["tolerated_contents"] = contents()
     seen["tolerated_signatures"] = {
         row["Customer id"]: row["sig"]
@@ -290,6 +383,12 @@ try:
     seen["refused_contents"] = stability_contents()
     seen["waived"] = run_stability(SHRUNK, True)
     seen["waived_contents"] = stability_contents()
+
+    # A column written and not compared.
+    arrange_excluding()
+    seen["excluding_first"] = run_excluding(PROVENANCE)
+    seen["excluding_moved"] = run_excluding(MOVED_ONLY)
+    seen["excluding_changed"] = run_excluding(COMPARED_CHANGE)
 finally:
     spark.sql(
         "DROP SCHEMA IF EXISTS "
@@ -301,11 +400,9 @@ emit(seen)
 '''
 
 
-@weaver_test(integration=True)
-def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
-    livy_session, fabric_workspace, fabric_target_lakehouse
-):
-    """Bad rows out, good rows in, and the physical state each outcome leaves."""
+@pytest.fixture(scope="module")
+def seen(livy_session, fabric_workspace, fabric_target_lakehouse):
+    """The one submission, and the evidence payload every claim here reads."""
 
     preamble = (
         "from weaver.workspaces import Workspace\n"
@@ -324,14 +421,29 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
         f"STABILITY_HEADER = {STABILITY_HEADER!r}\n"
         f"SEEDED = {SEEDED!r}\n"
         f"SHRUNK = {SHRUNK!r}\n"
+        f"EXCLUDING_OBJECT = {EXCLUDING_OBJECT!r}\n"
+        f"EXCLUDING_HEADER = {EXCLUDING_HEADER!r}\n"
+        f"PROVENANCE = {PROVENANCE!r}\n"
+        f"MOVED_ONLY = {MOVED_ONLY!r}\n"
+        f"COMPARED_CHANGE = {COMPARED_CHANGE!r}\n"
     )
 
-    seen = livy_session.run(preamble + BODY).payload
+    return livy_session.run(preamble + BODY).payload
 
-    # Intolerant: nothing written, and the evidence left to explain why.
-    assert "rows were rejected" in seen["intolerant"]["raised"]
-    assert seen["intolerant_contents"] == []
-    assert seen["intolerant_reasons"] == [
+
+@weaver_test(integration=True)
+def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(seen):
+    """Bad rows out, good rows in, and the physical state each outcome leaves."""
+
+    # Aborted, though the run tolerates failure: nothing written, and the
+    # evidence left to explain why. Returned rather than raised.
+    aborted = seen["aborted"]["result"]
+    assert seen["aborted"]["raised"] is None
+    assert aborted["is_refusal"] is True
+    assert "On violation is abort" in aborted["error_message"]
+    assert (aborted["rows_read"], aborted["rows_rejected"]) == (9, 5)
+    assert seen["aborted_contents"] == []
+    assert seen["aborted_reasons"] == [
         [None, "blank_primary_key"],
         ["c4", "duplicate_primary_key"],
         ["c6", "duplicate_unique_key: Email"],
@@ -342,10 +454,12 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
     # What the source proposed and what was refused, and nothing else: the load
     # stopped at the gate, so it had no delete set to propose. Every phase it did
     # reach was a relation held in Spark and given back.
-    assert seen["intolerant_artefacts"] == ["_Reject", "_Staging"]
-    assert seen["intolerant_held"] == []
+    assert seen["aborted_artefacts"] == ["_Reject", "_Staging"]
+    assert seen["aborted_held"] == []
 
-    # Tolerated: one row per refusal refused, and the survivors loaded.
+    # Rejecting, though the run tolerates nothing: one row per refusal refused,
+    # and the survivors loaded.
+    assert seen["tolerated"]["raised"] is None
     tolerated = seen["tolerated"]["result"]
     assert tolerated["rows_rejected"] == 5
     assert tolerated["rows_inserted"] == 4
@@ -385,3 +499,34 @@ def test_the_delta_keyed_load_refuses_incoming_rows_and_loads_the_survivors(
     assert waived["is_refusal"] is False
     assert waived["rows_deleted"] == 1
     assert seen["waived_contents"] == ["c1"]
+
+
+@weaver_test(integration=True)
+def test_an_excluded_column_is_written_with_a_change_and_never_alone(seen):
+    """``Comparison exclusions`` on Delta, from the same submission's payload.
+
+    A reload whose only difference is the excluded column leaves the row as it
+    was, old provenance and update time included, and counts no update. A
+    reload with a compared change writes the excluded column with it.
+    """
+
+    first = seen["excluding_first"]
+    moved = seen["excluding_moved"]
+    changed = seen["excluding_changed"]
+
+    assert first["contents"] == PROVENANCE
+
+    result = moved["result"]
+    assert (
+        result["rows_inserted"],
+        result["rows_updated"],
+        result["rows_deleted"],
+    ) == (0, 0, 0)
+    assert moved["contents"] == PROVENANCE
+    assert moved["updated"] == first["updated"]
+
+    result = changed["result"]
+    assert (result["rows_inserted"], result["rows_updated"]) == (0, 1)
+    assert changed["contents"] == [["c1", "Renamed", "c.csv"], ["c2", "Two", "a.csv"]]
+    assert changed["updated"]["c1"] != first["updated"]["c1"]
+    assert changed["updated"]["c2"] == first["updated"]["c2"]

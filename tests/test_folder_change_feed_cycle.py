@@ -248,16 +248,18 @@ def test_timestamp_collisions_do_not_replace_an_immutable_event(landing, monkeyp
 
 
 @weaver_test()
-def test_an_intolerant_rejection_preserves_evidence_and_publishes_nothing(landing):
+def test_an_intolerant_rejection_still_publishes_the_matching_files(landing):
+    """A rejected file is set aside and the rest publish, in any run: fault
+    tolerance decides only what a failure does to the rest of the run."""
+
     landing.files = {"good.csv": "good", "nested/bad.txt": "bad"}
 
-    with pytest.raises(LoadError, match="rejected"):
-        landing.load(fault_tolerant=False)
+    result = landing.load(fault_tolerant=False)
 
-    assert not (landing.path() / "good.csv").exists()
+    assert result.rows_rejected == 1
+    assert (landing.path() / "good.csv").exists()
     assert (_reject(landing) / "nested/bad.txt").read_text(encoding="utf-8") == "bad"
-    assert not _documents(landing)
-    assert (landing._staging_path() / "nested/bad.txt").exists()
+    assert _document(landing)["inserts"] == ["good.csv"]
 
 
 @weaver_test()

@@ -38,6 +38,7 @@ Schema:
   Is static: bit
   Prohibit rebuild: bit
   On violation: varchar(128)
+  Fault tolerance: varchar(128)
   Signature: varchar(128)
 
 Column notes:
@@ -67,9 +68,14 @@ Column notes:
   Prohibit rebuild: >-
     Whether build may drop and recreate this object.
   On violation: >-
-    What a load does when a file is rejected: reject sets it aside and the
-    run's fault tolerance decides whether the rest publishes; abort leaves the
-    folder unchanged. Null where nothing is loaded.
+    What a load does when a file is rejected: reject sets it aside and
+    publishes the rest; abort leaves the folder unchanged. Null where nothing
+    is loaded.
+  Fault tolerance: >-
+    What a failed load does to the rest of a fault-tolerant run: continue
+    runs its dependants on its last published state, block blocks them, stop
+    starts no new work. Null where it was not declared, so the run decides,
+    or where nothing is loaded.
   Signature: >-
     Content hash of the object's source file, so a change can be detected.
 */
@@ -86,5 +92,6 @@ select cast(null as varchar(128)) as [Item type]
      , cast(null as bit) as [Is static]
      , cast(null as bit) as [Prohibit rebuild]
      , cast(null as varchar(128)) as [On violation]
+     , cast(null as varchar(128)) as [Fault tolerance]
      , cast(null as varchar(128)) as [Signature]
  where 1 = 0

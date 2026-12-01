@@ -514,6 +514,9 @@ def test_a_failed_call_to_a_current_procedure_keeps_its_own_error(parameters):
 
 
 def _generated_procedure() -> str:
+    """A keyed Warehouse load declaring ``On violation: abort``, so it holds
+    both refusal gates: rejected rows, and a stability breach."""
+
     from support.generated_load import procedure
 
     from weaver.declaration.model import WAREHOUSE, WeaverItemId
@@ -522,6 +525,7 @@ def _generated_procedure() -> str:
     source = (
         b"/*\nTable ID: Sales.Customer\n\nDescription: Customers.\n\n"
         b"Lineage: The sales system.\n\nPrimary key: Customer id\n\n"
+        b"On violation: abort\n\n"
         b"Schema:\n  Customer id: varchar(50)\n  Customer name: varchar(200)\n*/\n"
         b"select 1 as [Customer id], 2 as [Customer name];\n"
     )

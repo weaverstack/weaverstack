@@ -70,13 +70,29 @@ UPDATE_THRESHOLD = "Update percentage threshold"
 STABILITY_ROWS = "Stability row threshold"
 
 #: What a load does with its safe rows when any incoming row (or, for a Folder,
-#: any staged file) is rejected. ``reject`` keeps the rejects and lets the run's
-#: fault tolerance decide whether the safe rows publish. ``abort`` refuses the
-#: whole load, so a partial result never publishes whatever the run allows.
+#: any staged file) is rejected. ``reject`` keeps the rejects and publishes the
+#: accepted rows. ``abort`` refuses the whole load, so a partial result never
+#: publishes whatever the run allows.
 ON_VIOLATION = "On violation"
 ON_VIOLATION_REJECT = "reject"
 ON_VIOLATION_ABORT = "abort"
 ON_VIOLATION_VALUES = (ON_VIOLATION_REJECT, ON_VIOLATION_ABORT)
+
+#: What a failed load of this object does to the rest of a fault-tolerant run.
+#: ``continue``: its dependants run on its last published state. ``block``: its
+#: dependants are blocked and independent branches continue. ``stop``: no new
+#: work starts anywhere in the run. Undeclared, the object takes the run's own
+#: choice: ``continue`` when the run is fault tolerant, ``stop`` otherwise. A run
+#: without fault tolerance stops on any failure, whatever is declared.
+FAULT_TOLERANCE = "Fault tolerance"
+FAULT_TOLERANCE_CONTINUE = "continue"
+FAULT_TOLERANCE_BLOCK = "block"
+FAULT_TOLERANCE_STOP = "stop"
+FAULT_TOLERANCE_VALUES = (
+    FAULT_TOLERANCE_CONTINUE,
+    FAULT_TOLERANCE_BLOCK,
+    FAULT_TOLERANCE_STOP,
+)
 
 #: Whether Weaver installs a load for this table. True unless declared otherwise.
 #:
@@ -128,7 +144,8 @@ _DATA_OBJECT_KEYS = (
 _VALIDATION_KEYS = DOCUMENT_KEYS | DEPENDENCY_KEYS
 
 _KIND_KEYS = {
-    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental", ON_VIOLATION},
+    FOLDER: _DATA_OBJECT_KEYS
+    | {"File key", "Incremental", ON_VIOLATION, FAULT_TOLERANCE},
     TABLE: _DATA_OBJECT_KEYS
     | {
         "Schema",
@@ -148,6 +165,7 @@ _KIND_KEYS = {
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
         ON_VIOLATION,
+        FAULT_TOLERANCE,
     },
     # A view's keys are logical: it stores no rows, so they describe the shape of
     # the result rather than constraining storage. They are declared so the model
@@ -462,6 +480,9 @@ class WeaverDocument:
     is_incremental: bool = False
     #: ``reject`` or ``abort``; see :data:`ON_VIOLATION`.
     on_violation: str = ON_VIOLATION_REJECT
+    #: ``continue``, ``block`` or ``stop``, or ``None`` to take the run's
+    #: choice; see :data:`FAULT_TOLERANCE`.
+    fault_tolerance: str | None = None
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
@@ -714,6 +735,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
     on_violation = _parse_on_violation(loaded)
+    fault_tolerance = _parse_fault_tolerance(loaded)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -809,6 +831,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         file_keys=file_keys,
         is_incremental=is_incremental,
         on_violation=on_violation,
+        fault_tolerance=fault_tolerance,
         has_load_procedure=has_load_procedure,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
@@ -1206,6 +1229,17 @@ def _parse_on_violation(raw: dict[str, Any]) -> str:
     value = raw[ON_VIOLATION]
     if not isinstance(value, str) or value not in ON_VIOLATION_VALUES:
         raise MetadataError(f"{ON_VIOLATION} must be reject or abort, got {value!r}")
+    return value
+
+
+def _parse_fault_tolerance(raw: dict[str, Any]) -> str | None:
+    if FAULT_TOLERANCE not in raw:
+        return None
+    value = raw[FAULT_TOLERANCE]
+    if not isinstance(value, str) or value not in FAULT_TOLERANCE_VALUES:
+        raise MetadataError(
+            f"{FAULT_TOLERANCE} must be continue, block or stop, got {value!r}"
+        )
     return value
 
 

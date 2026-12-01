@@ -281,10 +281,13 @@ def project_item_catalogue(
                     "file_key": column_set(source.document.file_keys),
                     **_behaviour(source),
                     "on_violation": source.document.on_violation,
+                    "fault_tolerance": source.document.fault_tolerance,
                     "signature": signature,
                 }
             )
         else:
+            # Nothing loads a view, or a table without a load.
+            loaded = source.kind == TABLE and source.document.has_load_procedure
             rows[TABLE_DICTIONARY.name].append(
                 {
                     **common,
@@ -296,11 +299,9 @@ def project_item_catalogue(
                     "comparison_columns": _comparison_columns(source.document),
                     "comparison_exclusions": _comparison_exclusions(source.document),
                     **_behaviour(source),
-                    # Nothing loads a view, or a table without a load.
-                    "on_violation": (
-                        source.document.on_violation
-                        if source.kind == TABLE and source.document.has_load_procedure
-                        else None
+                    "on_violation": (source.document.on_violation if loaded else None),
+                    "fault_tolerance": (
+                        source.document.fault_tolerance if loaded else None
                     ),
                     "signature": signature,
                 }

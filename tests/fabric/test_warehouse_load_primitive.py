@@ -36,7 +36,9 @@ afterwards would describe whichever sequence ran last.
 The ordinary path goes further and runs as a chain, seed, update, shrink,
 because each of those steps is the next one's starting state. Rejection keeps
 its own sequences, because refusing and tolerating are a different subject and
-neither follows from the other.
+neither follows from the other. A load refuses its rejected rows only when its
+table declares ``On violation: abort``; otherwise it publishes the accepted rows
+in any run. So every claim about a refusal is made against ``LoadAbort``.
 """
 
 from __future__ import annotations
@@ -82,10 +84,19 @@ OBJECT = "LoadCustomer"
 STATIC_OBJECT = "LoadStatic"
 #: The same table under thresholds a two-row change can breach.
 STRICT_OBJECT = "LoadStrict"
+#: The same table declaring ``On violation: abort``: the one that refuses.
+ABORT_OBJECT = "LoadAbort"
 
 
-def _source(object_name: str, *, static: bool = False, strict: bool = False) -> str:
+def _source(
+    object_name: str,
+    *,
+    static: bool = False,
+    strict: bool = False,
+    aborting: bool = False,
+) -> str:
     static_line = "\nStatic: true\n" if static else ""
+    abort_line = "\nOn violation: abort\n" if aborting else ""
     # Low enough that removing one row of two breaches, so a refusal needs no
     # large fixture to provoke.
     strict_lines = (
@@ -101,7 +112,7 @@ Description: Customers.
 Lineage: The sales system.
 
 Primary key: Customer id
-{static_line}{strict_lines}
+{static_line}{strict_lines}{abort_line}
 Identity: Customer key
 
 Schema:
@@ -116,6 +127,8 @@ CLEAN = [("c1", "One"), ("c2", "Two")]
 CHANGED = [("c1", "One"), ("c2", "Changed")]
 SHRUNK = [("c1", "One")]
 REJECTABLE = CLEAN + [(None, "NoKey"), ("   ", "Blank"), ("c4", "A"), ("c4", "B")]
+#: One primary key held twice, and nothing else wrong.
+DUPLICATED = CLEAN + [("c3", "Three"), ("c3", "Again")]
 
 
 # --- the estate ---------------------------------------------------------------
@@ -148,10 +161,13 @@ def _install(
     workspace_name,
     static: bool,
     strict: bool = False,
+    aborting: bool = False,
 ) -> Estate:
     document = read_source_document(
         f"{SCHEMA}.{object_name}.sql",
-        _source(object_name, static=static, strict=strict).encode("utf-8"),
+        _source(object_name, static=static, strict=strict, aborting=aborting).encode(
+            "utf-8"
+        ),
         WAREHOUSE,
     )
     prepare_hand_installed(
@@ -224,7 +240,11 @@ def estate(clean_disposable_warehouse, fabric_workspace, fabric_initialise_catal
 def static_estate(
     clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
 ):
-    """The same table declared static, under a name of its own."""
+    """The same table declared static, under a name of its own.
+
+    It also declares ``On violation: abort``, so a reload over a rejecting
+    source is refused after the target was emptied.
+    """
 
     yield from _module_estate(
         _install,
@@ -234,6 +254,25 @@ def static_estate(
         fabric_initialise_catalogue,
         STATIC_OBJECT,
         static=True,
+        aborting=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def abort_estate(
+    clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
+):
+    """The same table declaring ``On violation: abort``, under a name of its own."""
+
+    yield from _module_estate(
+        _install,
+        _drop,
+        clean_disposable_warehouse,
+        fabric_workspace,
+        fabric_initialise_catalogue,
+        ABORT_OBJECT,
+        static=False,
+        aborting=True,
     )
 
 
@@ -565,29 +604,31 @@ def _refused(estate):
     _load(estate, fault_tolerant=False)
 
     _source_rows(estate, REJECTABLE)
-    with pytest.raises(Exception, match="rows were rejected") as raised:
+    with pytest.raises(Exception, match="On violation is abort") as raised:
         _load(estate, fault_tolerant=False)
     return Ran(result=None, contents=_contents(estate), extra={"raised": raised.value})
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_an_intolerant_run_with_rejects_raises_and_leaves_the_target_untouched(estate):
+def test_an_intolerant_abort_with_rejects_raises_and_leaves_the_target_untouched(
+    abort_estate,
+):
     """`exec [_].[Load S.N]` fails the way `.load()` does.
 
     The procedure throws rather than returning a row saying `succeeded = 0`, so
     a caller does not have to special-case which primitive it is driving.
     """
 
-    refused = _refused(estate)
-    assert "rows were rejected" in str(refused.extra["raised"])
+    refused = _refused(abort_estate)
+    assert "On violation is abort" in str(refused.extra["raised"])
     assert refused.contents == CLEAN
 
 
-def _tolerated(estate):
-    """One tolerant load over a rejecting source, and the evidence it kept."""
+def _tolerated(estate, *, fault_tolerant: bool = True):
+    """One load over a rejecting source, and the evidence it kept."""
 
     _reset(estate, REJECTABLE)
-    result = _load(estate, fault_tolerant=True)
+    result = _load(estate, fault_tolerant=fault_tolerant)
 
     # Read here because the reject table is this run's evidence, and the next
     # sequence's `_reset` takes it away.
@@ -607,15 +648,87 @@ def _tolerated(estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_tolerant_run_preserves_valid_rows_and_rejection_evidence(estate):
-    """Tolerating rejects changes what is written, never what is reported."""
+@pytest.mark.parametrize("fault_tolerant", [True, False])
+def test_a_rejecting_load_preserves_valid_rows_and_rejection_evidence(
+    estate, fault_tolerant
+):
+    """``On violation: reject`` publishes the accepted rows in any run.
 
-    tolerated = _tolerated(estate)
+    Fault tolerance decides what a failure does to the rest of a run, and a
+    load that set rows aside has not failed.
+    """
+
+    tolerated = _tolerated(estate, fault_tolerant=fault_tolerant)
     assert tolerated.result.succeeded is False
     assert tolerated.result.rows_rejected == 3
     assert tolerated.result.rows_inserted == 3
     assert tolerated.contents == [("c1", "One"), ("c2", "Two"), ("c4", "A")]
     assert tolerated.extra["reasons"] == {REASON_BLANK_PK, REASON_DUPLICATE_PK}
+
+
+def _aborted_beside_a_rejecting_load(abort_estate, estate):
+    """One duplicated key reaches an aborting table and a rejecting one.
+
+    Both through the entry point, which is what records, and both told the run
+    is fault tolerant. The aborting load goes first and is refused; the
+    rejecting one, independent of it, then runs over the same source.
+    """
+
+    from weaver.sql.errors import SqlError
+
+    _reset(abort_estate, CLEAN)
+    _standalone(abort_estate, fault_tolerant=True)
+    before = _read(abort_estate, "contents", "bookmark")
+    _reset(estate, DUPLICATED)
+
+    _source_rows(abort_estate, DUPLICATED)
+    with pytest.raises((SqlError, Exception)) as raised:
+        _standalone(abort_estate, fault_tolerant=True)
+    _standalone(estate, fault_tolerant=True)
+    return SimpleNamespace(
+        raised=str(raised.value),
+        before=before,
+        aborted=_read(
+            abort_estate,
+            "contents",
+            "status",
+            "statistics",
+            "bookmark",
+            "reject_reasons",
+        ),
+        rejecting=_read(estate, "contents", "status", "reject_reasons"),
+    )
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_an_abort_in_a_tolerant_run_is_failed_and_an_independent_load_completes(
+    abort_estate, estate
+):
+    """``On violation: abort`` wins over the run's fault tolerance.
+
+    The aborting table is recorded Failed with its target as it was and its
+    reject kept. The default, ``reject``, loads the safe rows of the same source.
+    """
+
+    run = _aborted_beside_a_rejecting_load(abort_estate, estate)
+    aborted, rejecting = run.aborted, run.rejecting
+
+    assert "On violation is abort" in run.raised
+    assert aborted["status"]["result"] == "Failed"
+    assert aborted["contents"] == run.before["contents"] == CLEAN
+    assert aborted["bookmark"] == run.before["bookmark"]
+    assert aborted["reject_reasons"] == {"c3": REASON_DUPLICATE_PK}
+    statistic = aborted["statistics"][-1]
+    assert (statistic["read"], statistic["rejected"]) == (len(DUPLICATED), 1)
+    assert (statistic["inserted"], statistic["updated"], statistic["deleted"]) == (
+        0,
+        0,
+        0,
+    )
+
+    assert rejecting["status"]["result"] == "Rejected"
+    assert [key for key, _name in rejecting["contents"]] == ["c1", "c2", "c3"]
+    assert rejecting["reject_reasons"] == {"c3": REASON_DUPLICATE_PK}
 
 
 # --- static -------------------------------------------------------------------
@@ -778,7 +891,7 @@ def test_a_load_that_rejected_rows_is_rejected_and_keeps_its_bookmark(estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_refusal_is_recorded_and_then_raised_to_the_caller(estate):
+def test_a_refusal_is_recorded_and_then_raised_to_the_caller(abort_estate):
     """Both halves, because either alone is the wrong behaviour.
 
     A refusal that left no row would make the estate silent about exactly the
@@ -788,6 +901,7 @@ def test_a_refusal_is_recorded_and_then_raised_to_the_caller(estate):
 
     from weaver.sql.errors import SqlError
 
+    estate = abort_estate
     _reset(estate, REJECTABLE)
 
     with pytest.raises((SqlError, Exception)) as raised:
@@ -803,7 +917,7 @@ def test_a_refusal_is_recorded_and_then_raised_to_the_caller(estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_refusal_through_the_entry_point_records_what_it_counted(estate):
+def test_a_refusal_through_the_entry_point_records_what_it_counted(abort_estate):
     """The manual call records the same evidence an orchestrated run reports.
 
     ``_.Load`` asks the implementation procedure to return its refusal rather
@@ -814,6 +928,7 @@ def test_a_refusal_through_the_entry_point_records_what_it_counted(estate):
 
     from weaver.sql.errors import SqlError
 
+    estate = abort_estate
     _reset(estate, CLEAN)
     _standalone(estate)
     before = _read(estate, "contents", "bookmark")
@@ -914,6 +1029,9 @@ CONSTRAINED_OBJECT = "LoadConstrained"
 #: Declared unique and incremental: the one refusal that is not recoverable.
 MERGE_OBJECT = "LoadMerge"
 
+#: The constrained object, leaving ``External ref`` out of comparison.
+EXCLUDING_OBJECT = "LoadExcluding"
+
 WIDE_COLUMNS = ("Customer id", "Customer name", "Email", "Region id", "External ref")
 
 WIDE_RAW_DDL = (
@@ -922,7 +1040,9 @@ WIDE_RAW_DDL = (
 )
 
 
-def _wide_source(object_name: str, *, incremental: bool) -> str:
+def _wide_source(
+    object_name: str, *, incremental: bool, exclusions: str | None = None
+) -> str:
     """One object declaring a key, a required column and two unique keys.
 
     The second unique key is composite, and ``Email`` is left nullable, so the
@@ -937,6 +1057,8 @@ def _wide_source(object_name: str, *, incremental: bool) -> str:
     if incremental:
         body += f";\n\nselect [Customer id] from [{SCHEMA}].[{object_name}Retire]"
     policy = "\nIncremental: true\n" if incremental else ""
+    if exclusions:
+        policy += f"\nComparison exclusions: {exclusions}\n"
     return f"""/*
 Table ID: {SCHEMA}.{object_name}
 
@@ -983,10 +1105,13 @@ def _install_wide(
     physical_item,
     workspace_name,
     incremental: bool,
+    exclusions: str | None = None,
 ) -> WideEstate:
     document = read_source_document(
         f"{SCHEMA}.{object_name}.sql",
-        _wide_source(object_name, incremental=incremental).encode("utf-8"),
+        _wide_source(
+            object_name, incremental=incremental, exclusions=exclusions
+        ).encode("utf-8"),
         WAREHOUSE,
     )
     prepare_hand_installed(
@@ -1259,6 +1384,94 @@ def test_declared_constraints_refuse_rows_and_the_survivors_load(constrained_est
     }
 
 
+# --- a column written and not compared ----------------------------------------
+
+
+@pytest.fixture(scope="module")
+def excluding_estate(
+    clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
+):
+    yield from _module_estate(
+        _install_wide,
+        _drop_wide,
+        clean_disposable_warehouse,
+        fabric_workspace,
+        fabric_initialise_catalogue,
+        EXCLUDING_OBJECT,
+        incremental=False,
+        exclusions="External ref",
+    )
+
+
+#: Two rows, then the same rows with only the excluded column moved, then one
+#: row with a compared change and the excluded column moved again.
+PROVENANCE = [
+    ("c1", "One", "a@x.test", 10, "A"),
+    ("c2", "Two", "b@x.test", 10, "B"),
+]
+MOVED_ONLY = [
+    ("c1", "One", "a@x.test", 10, "A2"),
+    ("c2", "Two", "b@x.test", 10, "B2"),
+]
+COMPARED_CHANGE = [
+    ("c1", "Renamed", "a@x.test", 10, "A3"),
+    ("c2", "Two", "b@x.test", 10, "B3"),
+]
+
+
+def _excluding_run(estate):
+    """Three loads, each captured as it finished."""
+
+    def loaded():
+        result = _load(estate, fault_tolerant=False)
+        seen = _read(estate, "wide_contents", "stamps", "signatures")
+        return Ran(
+            result=result,
+            contents=seen["wide_contents"],
+            extra={"stamps": seen["stamps"], "signatures": seen["signatures"]},
+        )
+
+    _reset_wide(estate, PROVENANCE)
+    first = loaded()
+    _wide_rows(estate, MOVED_ONLY)
+    moved = loaded()
+    _wide_rows(estate, COMPARED_CHANGE)
+    changed = loaded()
+    return SimpleNamespace(first=first, moved=moved, changed=changed)
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_an_excluded_column_is_written_with_a_change_and_never_alone(excluding_estate):
+    """``Comparison exclusions``, executed.
+
+    A reload whose only difference is the excluded column changes nothing: the
+    row keeps its stored value and its update time, and no update is counted. A
+    reload with a compared change writes the excluded column too.
+    """
+
+    run = _excluding_run(excluding_estate)
+    first, moved, changed = run.first, run.moved, run.changed
+
+    assert first.contents == PROVENANCE
+
+    assert (
+        moved.result.rows_inserted,
+        moved.result.rows_updated,
+        moved.result.rows_deleted,
+    ) == (0, 0, 0)
+    assert moved.contents == PROVENANCE
+    assert moved.extra["stamps"] == first.extra["stamps"]
+    assert moved.extra["signatures"] == first.extra["signatures"]
+
+    assert (changed.result.rows_inserted, changed.result.rows_updated) == (0, 1)
+    rows = _by_key(changed.contents)
+    assert rows["c1"] == ("c1", "Renamed", "a@x.test", 10, "A3")
+    # Its only difference is excluded, so it is not written at all.
+    assert rows["c2"] == PROVENANCE[1]
+    assert changed.extra["stamps"]["c1"][1] != first.extra["stamps"]["c1"][1]
+    assert changed.extra["stamps"]["c2"] == first.extra["stamps"]["c2"]
+
+
 # --- the refusal that is not recoverable --------------------------------------
 #
 # An incremental load changes part of a target it cannot see the rest of, so the
@@ -1469,6 +1682,8 @@ Primary key: Customer id
 
 Incremental: true
 
+On violation: abort
+
 Schema:
   Customer id: varchar(50)
   Customer name: varchar(200)
@@ -1583,8 +1798,8 @@ def _reload_run(estate):
     _reload(estate)
     reloaded = _latest(_read(estate, "contents", "statistics", "status", "bookmark"))
 
-    # A reload that cannot settle. The row with no key is refused, and the run
-    # is intolerant, so the procedure raises after the target was emptied.
+    # A reload that cannot settle. The row with no key is refused, and the table
+    # declares abort, so the procedure raises after the target was emptied.
     _source_rows(estate, GROWN + [(None, "NoKey")])
     with pytest.raises(Exception) as raised:
         _reload(estate)
@@ -1680,7 +1895,7 @@ def _static_reload_run(estate):
     seeded = _read(estate, "contents", "bookmark")
 
     # A reload that cannot settle: the target is emptied, the blank key is
-    # refused, and the intolerant run raises.
+    # refused, and the table declares abort, so the intolerant run raises.
     _source_rows(estate, CLEAN + [(None, "NoKey")])
     with pytest.raises(Exception) as raised:
         _reload(estate)
@@ -1732,7 +1947,7 @@ def test_a_failed_static_reload_leaves_the_next_load_to_run(static_estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_thrown_refusal_returns_no_output_values_at_all(estate):
+def test_a_thrown_refusal_returns_no_output_values_at_all(abort_estate):
     """The engine fact the returned-refusal contract exists for.
 
     The procedure assigns its outputs before it throws, and the outer batch
@@ -1740,6 +1955,7 @@ def test_a_thrown_refusal_returns_no_output_values_at_all(estate):
     counts from a thrown call is therefore not possible here.
     """
 
+    estate = abort_estate
     _reset(estate, REJECTABLE)
 
     # The final result set, because the procedure's own statements come first.
@@ -1766,13 +1982,14 @@ def test_a_thrown_refusal_returns_no_output_values_at_all(estate):
 
 
 @weaver_test(remote=True, resources={"tds"})
-def test_a_returned_refusal_carries_the_counts_it_settled(estate):
+def test_a_returned_refusal_carries_the_counts_it_settled(abort_estate):
     """What an orchestrated run reads instead: the same refusal, as a result.
 
     It says it refused, so the run records a failure rather than a success with
     rejects, and it still says how many rows it read and set aside.
     """
 
+    estate = abort_estate
     _reset(estate, CLEAN)
     _load(estate, fault_tolerant=False, return_refusal=True)
     loaded = _contents(estate)

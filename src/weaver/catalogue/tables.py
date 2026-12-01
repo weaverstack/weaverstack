@@ -402,9 +402,20 @@ def _on_violation(*, rejected: str, owner: str) -> CatalogueColumn:
         "on_violation",
         description=(
             f"What a load does when a {rejected} is rejected: reject sets it "
-            "aside and the run's fault tolerance decides whether the rest "
-            f"publishes; abort leaves the {owner} unchanged. Null where nothing "
-            "is loaded."
+            f"aside and publishes the rest; abort leaves the {owner} unchanged. "
+            "Null where nothing is loaded."
+        ),
+    )
+
+
+def _fault_tolerance() -> CatalogueColumn:
+    return CatalogueColumn(
+        "fault_tolerance",
+        description=(
+            "What a failed load does to the rest of a fault-tolerant run: "
+            "continue runs its dependants on its last published state, block "
+            "blocks them, stop starts no new work. Null where it was not "
+            "declared, so the run decides, or where nothing is loaded."
         ),
     )
 
@@ -543,6 +554,7 @@ TABLE_DICTIONARY = CatalogueTable(
         ),
         *_behaviour(),
         _on_violation(rejected="row", owner="table"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )
@@ -566,6 +578,7 @@ FOLDER_DICTIONARY = CatalogueTable(
         ),
         *_behaviour(),
         _on_violation(rejected="file", owner="folder"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )

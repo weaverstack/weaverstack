@@ -8,7 +8,7 @@ The rule is one branch after reject discovery, before anything is written:
 
 .. code-block:: text
 
-    rejects found ── reject (the default) ── fault tolerance decides, as before
+    rejects found ── reject (the default) ── publish the accepted rows
                   └─ abort ─────────────────── refuse; nothing is written
 
 A refusal is the outcome a stability breach already has: ``is_refusal`` on the
@@ -284,12 +284,16 @@ def test_an_aborting_warehouse_load_refuses_whatever_fault_tolerance_says():
 
 
 @weaver_test()
-def test_a_rejecting_warehouse_load_keeps_todays_gate():
-    for value in (None, "reject"):
-        gate = _gate(_warehouse_procedure(value))
+def test_a_rejecting_warehouse_load_has_no_gate_whatever_fault_tolerance_says():
+    """It publishes its accepted rows in any run; fault tolerance decides only
+    what a failure does to the rest of the run."""
 
-        assert gate.startswith("if @weaver_rows_rejected > 0 and @fault_tolerant = 0\n")
-        assert ABORTED_MESSAGE not in gate
+    for value in (None, "reject"):
+        payload = _flush(_warehouse_procedure(value))
+
+        assert "throw 51020" not in payload
+        assert ABORTED_MESSAGE not in payload
+        assert "rows were rejected and excluded from the load" in payload
 
 
 @weaver_test()

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Callable, Sequence
 
 from .graph import RunGraph, graph_for
+from .resolution import ENDPOINT_REFRESH, ONELAKE_PUBLICATION
 from .result import (
     BLOCKED,
     FAILED,
@@ -24,6 +25,9 @@ from .result import (
     run_status,
 )
 from .state import RunState
+
+#: Waits between loads that hold no data of their own.
+_BARRIERS = (ENDPOINT_REFRESH, ONELAKE_PUBLICATION)
 
 
 def node_label(node) -> str:
@@ -289,6 +293,9 @@ class Runner:
         self._publication = None
         #: Node id to the error naming an installation Fabric no longer matches.
         self._identity: dict = {}
+        #: Node id to the failed loads it read, directly or through another
+        #: load that read them, in this run.
+        self._stale: dict[str, frozenset[str]] = {}
 
     @property
     def graph(self) -> RunGraph:
@@ -458,7 +465,7 @@ class Runner:
                         ),
                         INVALID,
                     )
-                    if not self.request.fault_tolerant:
+                    if self._stops(node):
                         stopped = True
                     continue
                 if resolved.unsupported:
@@ -475,18 +482,21 @@ class Runner:
                     continue
 
                 settle(
-                    self._dispatched(
-                        node,
-                        dispatch=dispatch,
-                        session=session,
-                        resolved=resolved,
-                        before=before_node,
+                    self._read_inputs(
+                        self._dispatched(
+                            node,
+                            dispatch=dispatch,
+                            session=session,
+                            resolved=resolved,
+                            before=before_node,
+                        ),
+                        statuses,
                     ),
                     None,
                 )
                 status = results[node.node_id].status
                 statuses[node.node_id] = status
-                if status == FAILED and not self.request.fault_tolerant:
+                if status == FAILED and self._stops(node):
                     stopped = True
 
         try:
@@ -525,7 +535,7 @@ class Runner:
         settled. Of the nodes ready at once, the one with the longest chain still
         beneath it starts first, so a barrier such as an endpoint refresh is
         reached early and the work behind it overlaps the rest; ties keep graph
-        order. A failure without fault tolerance starts nothing more: what is
+        order. A failure that stops the run starts nothing more: what is
         running finishes and settles, and what had not started is left pending.
         """
 
@@ -544,10 +554,14 @@ class Runner:
 
         def record(result: RunNodeResult, status: str | None = None) -> None:
             nonlocal stopped
+            if result.executed:
+                result = self._read_inputs(result, statuses)
             settle(result, status)
             decided.add(result.node_id)
             statuses[result.node_id] = result.status
-            if result.status in (FAILED, INVALID) and not self.request.fault_tolerant:
+            if result.status in (FAILED, INVALID) and self._stops(
+                self.graph.by_id[result.node_id]
+            ):
                 stopped = True
 
         def runnable() -> list:
@@ -763,35 +777,137 @@ class Runner:
     #: Upstream outcomes that permit downstream work.
     _SATISFIED = (SUCCEEDED, SUCCEEDED_WITH_REJECTS, SKIPPED, VALIDATED)
 
+    def fault_tolerance_of(self, node) -> str:
+        """What a failure of ``node`` does to the rest of this run.
+
+        A run without fault tolerance stops on any failure, whatever is
+        declared. In a fault-tolerant run the object's ``Fault tolerance``
+        decides, and an object that declares none continues.
+        """
+
+        from ..declaration.metadata import (
+            FAULT_TOLERANCE_CONTINUE,
+            FAULT_TOLERANCE_STOP,
+        )
+
+        if not self.request.fault_tolerant:
+            return FAULT_TOLERANCE_STOP
+        return getattr(node, "fault_tolerance", None) or FAULT_TOLERANCE_CONTINUE
+
+    def _stops(self, node) -> bool:
+        from ..declaration.metadata import FAULT_TOLERANCE_STOP
+
+        return self.fault_tolerance_of(node) == FAULT_TOLERANCE_STOP
+
+    def _continues(self, node) -> bool:
+        from ..declaration.metadata import FAULT_TOLERANCE_CONTINUE
+
+        return self.fault_tolerance_of(node) == FAULT_TOLERANCE_CONTINUE
+
+    def _producers(self, node_id: str) -> tuple[str, ...]:
+        """The loads this node reads: its direct upstream loads, and those it
+        reads across a barrier. A pair whose path closes a cycle is left out,
+        as the dispatch graph leaves it out."""
+
+        found = self.graph.by_id
+        direct = (
+            upstream
+            for upstream in self.graph.upstream(node_id)
+            if found[upstream].primitive_kind not in _BARRIERS
+        )
+        ancestors = None
+        across = []
+        for producer, consumer in self.graph.barrier_reads:
+            if consumer != node_id:
+                continue
+            if ancestors is None:
+                ancestors = frozenset(self.graph.topology.ancestors(node_id))
+            if producer in ancestors:
+                across.append(producer)
+        return tuple(dict.fromkeys((*direct, *across)))
+
     def _blocking(self, node, statuses) -> tuple[str, ...]:
         """The upstream nodes that keep this one from running.
 
-        Fault tolerance continues through a failed load, never through a
-        failed endpoint refresh or publication wait: the reader would read data
-        that is not there yet.
+        A failed load is read past only when its fault tolerance is
+        ``continue``, never a failed endpoint refresh or publication wait: the
+        reader would read data that is not there yet. A barrier waits on every
+        load behind it and holds none of their data, so it runs past any
+        failed load of a fault-tolerant run, and the reader behind it applies
+        the fault tolerance of each load it reads.
         """
 
-        from .resolution import ENDPOINT_REFRESH, ONELAKE_PUBLICATION
-
-        tolerated = (*self._SATISFIED, FAILED)
         found = self.graph.by_id
+        barrier = node.primitive_kind in _BARRIERS
 
         def satisfied(upstream) -> bool:
             status = statuses.get(upstream)
-            barrier = found[upstream].primitive_kind in (
-                ENDPOINT_REFRESH,
-                ONELAKE_PUBLICATION,
-            )
-            if self.request.fault_tolerant and not barrier:
-                return status in tolerated
-            return status in self._SATISFIED
+            if status in self._SATISFIED:
+                return True
+            if status != FAILED or found[upstream].primitive_kind in _BARRIERS:
+                return False
+            if barrier:
+                return self.request.fault_tolerant
+            return self._continues(found[upstream])
 
-        return tuple(
-            sorted(
-                upstream
-                for upstream in self.graph.upstream(node.node_id)
-                if not satisfied(upstream)
+        blocking = {
+            upstream
+            for upstream in self.graph.upstream(node.node_id)
+            if not satisfied(upstream)
+        }
+        if not barrier:
+            blocking.update(
+                producer
+                for producer in self._producers(node.node_id)
+                if statuses.get(producer) == FAILED
+                and not self._continues(found[producer])
             )
+        return tuple(sorted(blocking))
+
+    def _read_inputs(self, result: RunNodeResult, statuses) -> RunNodeResult:
+        """Say when an executed node read a load that failed in this run.
+
+        It ran on that load's last published state, directly or through
+        another load that did. A barrier holds no data, so it reads nothing
+        stale and passes nothing on. Health names the same condition
+        ``load_ancestor_unestablished``, and the run records it in those words.
+        """
+
+        from dataclasses import replace
+
+        if result.primitive_kind in _BARRIERS:
+            return result
+
+        from ..catalogue.tables import FAILED as FAILED_RESULT
+        from ..health import LOAD_ANCESTOR_UNESTABLISHED, describe_unestablished
+        from .result import warning
+
+        found = self.graph.by_id
+        failed: set[str] = set()
+        for producer in self._producers(result.node_id):
+            if statuses.get(producer) == FAILED:
+                failed.add(producer)
+            else:
+                failed.update(self._stale.get(producer, ()))
+        if not failed:
+            return result
+        if result.status in (SUCCEEDED, SUCCEEDED_WITH_REJECTS):
+            self._stale[result.node_id] = frozenset(failed)
+        names = sorted(str(found[one].logical_id or one) for one in failed)
+        return replace(
+            result,
+            messages=(
+                *result.messages,
+                warning(
+                    LOAD_ANCESTOR_UNESTABLISHED,
+                    f"{result.logical_id or result.node_id} ran on what was last "
+                    "published: "
+                    + "; ".join(
+                        describe_unestablished(name, FAILED_RESULT) for name in names
+                    ),
+                    source="run.runner",
+                ),
+            ),
         )
 
     def _settled(

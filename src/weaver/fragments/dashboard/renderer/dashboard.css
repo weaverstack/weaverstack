@@ -201,6 +201,7 @@ body { background: #f7f7f6; }
   border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow); font-size: 12px;
 }
 .wd-tip-message { margin-top: 4px; color: var(--muted); max-height: 5.5em; overflow: hidden; }
+.wd-tip-lineage { margin-top: 3px; overflow-wrap: anywhere; }
 .wd-hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); padding: 6px 12px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: 12px; pointer-events: none; }
 
 /* --- tables ----------------------------------------------------------------- */

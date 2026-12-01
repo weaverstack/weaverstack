@@ -319,3 +319,62 @@ test("ER dragging moves a box but neither opens details nor zooms, and cancellat
   assert.deepEqual(s.selection, []);
   assert.deepEqual(picks, []);
 });
+
+function performance(pageState) {
+  const doc = document(), H = 3600000, at = Date.UTC(2026, 9, 16, 2);
+  const root = { __WD_STATE: { utc: true, performance: pageState }, addEventListener() {},
+    getComputedStyle: () => ({ overflowY: "visible", getPropertyValue: () => "" }) };
+  const D = load(root, doc);
+  function table(name, cols, rows) { return D.TABLE + [name, ...cols].join(D.FIELD) + rows.map((r) => D.ROW + r.map((v) => v ?? "").join(D.FIELD)).join(""); }
+  const record = (w, object, started) => [w, "load", "Warehouse", "Curated_WH", "Sales", object, "Succeeded", started, started + 1000, ""];
+  const payload = table("page", ["name"], [["performance"]]) + table("meta", ["at", "format"], [[at, 1]]) +
+    table("items", ["item", "workspace", "target", "version"], [["Warehouse/Curated", "Analytics", "Curated_WH", "0.9.0"]]) +
+    table("runs", ["workflow", "started", "completed", "records", "objects", "failed"], [["old", at - 5 * H, at - 4 * H, 1, 1, 0], ["new", at - 2 * H, at - H, 2, 2, 0]]) +
+    table("runobjects", ["workflow", "task", "targettype", "target", "schema", "object", "result", "started", "completed", "message"],
+      [record("new", "Region", at - 2 * H), record("new", "Customer", at - 1.5 * H), record("old", "Ledger", at - 5 * H)]);
+  const p = D.parsePayload(payload), m = D.buildModel(p.tables, p.problems), body = new Element("div");
+  D.ui.performancePage(body, m);
+  const select = () => body.querySelectorAll("select").find((e) => e.getAttribute("aria-label") === "Workflow");
+  const objects = () => body.querySelectorAll("section").find((e) => /^Objects in the run/.test(e.textContent))?.textContent || "";
+  return { root, body, select, objects, state: root.__WD_STATE.performance };
+}
+
+test("Performance offers a Workflow selector that follows the latest run and filters its objects to the run chosen", () => {
+  const env = performance({});
+  const options = env.select().children;
+  assert.deepEqual(options.map((o) => o.getAttribute("value")), ["new", "old"]);
+  assert.match(options[0].textContent, /^Latest · /);
+  assert.equal(options[0].getAttribute("selected"), "selected");
+  assert.match(env.objects(), /Region/);
+  assert.doesNotMatch(env.objects(), /Ledger/);
+
+  const pick = env.select();
+  pick.value = "old"; pick.selectedIndex = 1; pick.fire("change");
+  assert.equal(env.state.run, "old");
+  assert.equal(env.state.follow, false);
+  assert.match(env.objects(), /Ledger/);
+  assert.doesNotMatch(env.objects(), /Region|Customer/);
+  assert.equal(env.select().children[1].getAttribute("selected"), "selected");
+
+  const latest = env.select();
+  latest.value = "new"; latest.selectedIndex = 0; latest.fire("change");
+  assert.equal(env.state.follow, true);
+  assert.match(env.objects(), /Region/);
+});
+
+test("a run chosen on Performance is kept when the page is drawn again", () => {
+  const env = performance({ run: "old", follow: false });
+  assert.equal(env.select().children[1].getAttribute("selected"), "selected");
+  assert.match(env.objects(), /Ledger/);
+});
+
+test("hovering an object in the graph shows what it reads and what reads it", () => {
+  const { D, m } = fixture();
+  const host = new Element("div"), tip = new Element("div");
+  const view = { m, host, tip, canvas: new Element("canvas"), hover: null, draw() {}, hit: () => ({ node: "a" }),
+    showTip: D.ui.GraphView.prototype.showTip, hideTip: D.ui.GraphView.prototype.hideTip };
+  D.ui.GraphView.prototype.hoverAt.call(view, 10, 10);
+  const lines = tip.querySelectorAll(".wd-tip-lineage").map((e) => e.textContent);
+  assert.deepEqual(lines, ["Read by HigherEducation.Input, Other.Output"]);
+  assert.equal(tip.hidden, false);
+});

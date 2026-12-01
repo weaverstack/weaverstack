@@ -601,7 +601,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Select installed objects whose whole name matches this regular "
             "expression: Tables/Schema.Object or Files/Schema.Object in a "
             "Lakehouse, Schema.Object in a Warehouse. A bare Schema.Object is "
-            "accepted where it names one object. Repeat to select more."
+            "accepted where it names one object. Repeat to select more. The "
+            "selected objects run in dependency order."
         ),
     )
     _add_source_arg(load)

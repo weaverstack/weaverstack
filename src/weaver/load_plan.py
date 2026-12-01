@@ -194,11 +194,11 @@ def load_dag(
     """The physical load graph for one set of items.
 
     Dependencies order the selection. ``names`` narrows it to the loadables its
-    regular expressions match, an operator override that adds neither nodes nor
-    ordering edges unless expansion is requested. A Lakehouse name carries its
-    area, ``Tables/Schema.Object``
-    or ``Files/Schema.Object``, and a bare ``Schema.Object`` is accepted where
-    it reaches one object.
+    regular expressions match, and the matched loadables keep the order the
+    graph gives them, with the barriers their paths cross, as any selection
+    does. A Lakehouse name carries its area, ``Tables/Schema.Object`` or
+    ``Files/Schema.Object``, and a bare ``Schema.Object`` is accepted where it
+    reaches one object.
 
     ``selection`` names logical loadable seeds, decided by the caller. The traversal
     continues through the ones it leaves out, so two selected loadables keep the
@@ -248,19 +248,13 @@ class _Planner:
             seeds = self._expand(
                 seeds, requested, ancestors=ancestors, descendants=descendants
             )
+        if names or ancestors or descendants:
             self.selection = frozenset(node.identity for node in seeds)
-        if names and not (ancestors or descendants):
-            # An exact-name request is not a partial DAG request.
-            # The caller chose the nodes and asked Weaver not to infer more work
-            # or readiness constraints from their dependencies.
-            for node in seeds:
-                self._load_node(node)
-        else:
-            allowed_items = frozenset(requested)
-            visited: set[str] = set()
-            for node in seeds:
-                self._select(node, visited, allowed_items=allowed_items)
-            self._order_untraced_models_last()
+        allowed_items = frozenset(requested)
+        visited: set[str] = set()
+        for node in seeds:
+            self._select(node, visited, allowed_items=allowed_items)
+        self._order_untraced_models_last()
         self._report_cycles()
         return LoadDag(
             nodes=tuple(sorted(self.nodes.values(), key=lambda node: node.sort_key)),

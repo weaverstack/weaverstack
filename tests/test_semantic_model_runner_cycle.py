@@ -298,12 +298,13 @@ def test_an_untraced_model_waits_only_for_what_the_selection_runs():
     assert set(ids) == {ROOT, stock}
     assert stale.upstream(ids[ROOT]) == {ids[stock]}
 
-    # An exact-name load adds no ordering.
+    # A name selection orders the same way.
     named = load_dag(
         installed, items=(warehouse, ITEM), names=("Sales.Stock", str(ITEM.item_name))
     )
-    assert len(named.nodes) == 2
-    assert not named.edges
+    ids = {node.logical_id: node.node_id for node in named.nodes}
+    assert set(ids) == {ROOT, stock}
+    assert named.upstream(ids[ROOT]) == {ids[stock]}
 
 
 @weaver_test()

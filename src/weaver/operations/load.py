@@ -77,8 +77,10 @@ def load(
     names inside those items, ignoring case. A Lakehouse name carries its area,
     ``Tables/Schema.Object`` or ``Files/Schema.Object``; a Warehouse relation has
     none, and a bare ``Schema.Object`` is accepted where it reaches one object.
-    Each must match something. It is an operator override: only the matches run,
-    without dependency expansion or dependency ordering by default.
+    Each must match something. Only the matches run, and they run in dependency
+    order: a match waits for any other match it reads, directly or through
+    objects that do not run, with the endpoint refresh or OneLake publication
+    that read needs.
 
     ``ancestors`` and ``descendants`` recursively expand the original selected
     loadables, separately, within the requested items. Their union runs in

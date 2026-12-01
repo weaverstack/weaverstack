@@ -236,18 +236,45 @@ def test_multiple_regex_seeds_expand_their_union_once(tmp_path, monkeypatch):
 
 
 @weaver_test()
-def test_plain_names_remain_an_unordered_operator_override(tmp_path, monkeypatch):
+def test_plain_names_keep_the_order_between_the_named_loads(tmp_path, monkeypatch):
     catalogue = installed(
         tmp_path / "repository",
         {"Source": (), "Middle": ("Source",), "Final": ("Middle",)},
     )
 
     report, calls = invoke(
-        monkeypatch, catalogue, names=["Sales.Middle", "Sales.Final"]
+        monkeypatch, catalogue, names=["Sales.Final", "Sales.Middle"]
     )
 
-    assert calls == ["Final", "Middle"]
-    assert report.edges == ()
+    assert calls == ["Middle", "Final"]
+    assert report.edges == (
+        (
+            "load:Warehouse/Reporting_WH/Sales.Middle",
+            "load:Warehouse/Reporting_WH/Sales.Final",
+        ),
+    )
+
+
+@weaver_test()
+def test_plain_names_keep_their_order_through_a_load_left_out(tmp_path, monkeypatch):
+    """The intermediate does not run, and the Final still waits for the Source."""
+
+    catalogue = installed(
+        tmp_path / "repository",
+        {"Source": (), "Middle": ("Source",), "Final": ("Middle",), "Other": ()},
+    )
+
+    report, calls = invoke(
+        monkeypatch, catalogue, names=["Sales.Final", "Sales.Source"]
+    )
+
+    assert calls == ["Source", "Final"]
+    assert report.edges == (
+        (
+            "load:Warehouse/Reporting_WH/Sales.Source",
+            "load:Warehouse/Reporting_WH/Sales.Final",
+        ),
+    )
 
 
 @weaver_test()
@@ -677,6 +704,90 @@ def test_typed_area_collision_keeps_distinct_seeds_and_dispatch(
             names="Sales.Customer",
             **{direction: True},
         )
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "names",
+    [
+        [r"Tables/Sales\.Customer", r"Files/Sales\.Customer"],
+        [r"Files/Sales\.Customer|Tables/Sales\.Customer"],
+    ],
+)
+def test_a_named_folder_loads_before_the_named_table_that_reads_it(
+    tmp_path, monkeypatch, names
+):
+    """Started together, the table would find nothing new and still succeed."""
+
+    item = "Lakehouse/Landing"
+    table = lakehouse_table("Sales.Customer").replace(
+        "from weaver import Table",
+        "from Files.Sales__Customer import Sales__Customer as FilesCustomer\nfrom weaver import Table",
+    )
+    repository = single_document_repository(
+        tmp_path / "repository",
+        item=item,
+        schemas=("Sales",),
+        documents={
+            "Files/Sales__Customer.py": folder_document("Sales.Customer"),
+            "Tables/Sales__Customer.py": table,
+            "Tables/Sales__Other.py": lakehouse_table("Sales.Other"),
+        },
+    )
+    catalogue = installed_catalogue(repository, item_bindings((item, "Landing_LH")))
+
+    report, calls = invoke(monkeypatch, catalogue, items=item, names=names)
+
+    assert report.order == (
+        "load:Lakehouse/Landing_LH/Files/Sales.Customer",
+        "load:Lakehouse/Landing_LH/Tables/Sales.Customer",
+    )
+    assert report.edges == (report.order,)
+    assert calls == ["Customer", "Customer"]
+
+
+@weaver_test()
+@pytest.mark.parametrize("reverse", [False, True])
+def test_plain_names_across_items_keep_order_and_barrier(
+    tmp_path, monkeypatch, reverse
+):
+    catalogue, source, consumer = crossing_catalogue(
+        tmp_path / "repository", reverse=reverse
+    )
+
+    report, calls = invoke(
+        monkeypatch,
+        catalogue,
+        items=(source, consumer),
+        names=["Sales.Final", "Sales.Source"],
+    )
+
+    barrier = ONELAKE_PUBLICATION if reverse else ENDPOINT_REFRESH
+    assert calls == ["Source", barrier, "Final"]
+    assert len(report.edges) == 2
+    assert report.succeeded
+
+
+@weaver_test()
+def test_plain_names_keep_their_order_through_an_item_not_requested(
+    tmp_path, monkeypatch
+):
+    catalogue, source, consumer = crossing_catalogue(tmp_path / "repository", hop=True)
+
+    report, calls = invoke(
+        monkeypatch,
+        catalogue,
+        items=(source, consumer),
+        names=["Sales.Final", "Sales.Source"],
+    )
+
+    assert calls == ["Source", ENDPOINT_REFRESH, "Final"]
+    assert len(report.edges) == 2
+    assert {
+        str(WeaverDocumentId.parse(node.logical_id).item)
+        for node in report.nodes
+        if node.logical_id
+    } == {source, consumer}
 
 
 @weaver_test()

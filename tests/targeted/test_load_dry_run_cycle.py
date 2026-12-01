@@ -165,15 +165,15 @@ def test_load_dry_run_resolves_the_complete_physical_dag(session):
 
 
 @weaver_test()
-def test_named_dry_run_is_the_exact_nodes_without_dependency_edges(session):
+def test_named_dry_run_is_the_named_nodes_in_dependency_order(session):
     report = dry_run(
         session,
         RAW,
-        names=("Sales.Order", "Sales.Daily"),
+        names=("Sales.Daily", "Sales.Order"),
     )
 
-    assert set(report.order) == {ORDER, DAILY}
-    assert report.edges == ()
+    assert report.order == (ORDER, DAILY)
+    assert report.edges == ((ORDER, DAILY),)
 
 
 @weaver_test()

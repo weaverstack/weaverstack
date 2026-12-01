@@ -17,7 +17,9 @@ $reject_discovery
 
 select @weaver_rows_rejected = count(*) from $reject_table;
 $duplicate_key_count
-end;$reject_refusal
+end;
+-- Nothing is written yet, so the target is left as it was.
+$reject_refusal
 
 /*-- Staging becomes the accepted incoming state --*/
 

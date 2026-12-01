@@ -151,6 +151,9 @@ INSERT_OP = "I"
 UPDATE_OP = "U"
 DELETE_OP = "D"
 
+INTOLERANT_MESSAGE = (
+    "rows were rejected and fault_tolerant = 0, so the target was not modified"
+)
 TOLERATED_MESSAGE = "rows were rejected and excluded from the load"
 
 #: A stability breach never mutates the target; fault tolerance changes only
@@ -307,9 +310,17 @@ def _reconcile(
                     f"{contract.qualified}: {ABORTED_MESSAGE}", result=refused
                 )
             return refused
-        # On violation: reject publishes the accepted rows whatever fault
-        # tolerance the run allows; that decides only what a failure does to
-        # the rest of the run.
+        if not fault_tolerant:
+            # Nothing has been written, so refusing is a decision not to start
+            # rather than an unwind.
+            raise LoadError(
+                f"{contract.qualified}: {INTOLERANT_MESSAGE}",
+                result=LoadResult.refusal(
+                    INTOLERANT_MESSAGE,
+                    rows_read=rows_read,
+                    rows_rejected=rows_rejected,
+                ),
+            )
         staging_view, rows_accepted = _purge_staging(
             spark, held, names["target"], staging_view, contract, columns, signature
         )
@@ -1265,6 +1276,7 @@ def _clean(name: str) -> str:
 
 
 __all__ = [
+    "INTOLERANT_MESSAGE",
     "OPERATION_COLUMN",
     "MERGE_CONFLICT_MESSAGE",
     "TOLERATED_MESSAGE",

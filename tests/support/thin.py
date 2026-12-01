@@ -29,7 +29,7 @@ each is settled by a different rule:
 .. code-block:: text
 
     Success      a result reporting success
-    Rejects      rows written and rows refused, in any run
+    Rejects      rows written and rows refused, tolerated, or not
     Failure      a reported failure, nothing raised
     Raises       an exception the primitive never normalised
     Malformed    something that is not a result at all
@@ -89,24 +89,35 @@ class {name}:
         return LoadResult(succeeded=True, rows_read=2, rows_inserted=2)
 ''',
     "Rejects": '''\
+from weaver.errors import LoadError
 from weaver.runtime.load_result import LoadResult
 
 
 class {name}:
-    """Refuses one row and writes the rest, as the real runtime answers.
+    """Refuses one row, and answers the way the real runtime answers.
 
-    Spelled as ``table_load`` spells it under ``On violation: reject``: the
-    accepted rows publish whatever fault tolerance the run allows, and the
-    result is marked failed and counts its rejects.
+    Both halves matter, and both are spelled as ``table_load`` spells them.
+    A tolerated rejection returns a result marked failed that counted its
+    rejects; an intolerant one raises, carrying the same counts. The two
+    results are indistinguishable, the raising is the only difference, which
+    is precisely why a fixture that invented a tidier spelling would prove
+    the Runner settles something no primitive ever sends it.
     """
 
     def __init__(self, spark, lakehouse=None):
         self.spark = spark
 
     def _load(self, fault_tolerant=False):
+        refused = LoadResult.failure(
+            "1 row was rejected and this load tolerates none",
+            rows_read=3,
+            rows_rejected=1,
+        )
+        if not fault_tolerant:
+            raise LoadError("Thin.Rejects: rows were rejected", result=refused)
         return LoadResult(
             succeeded=True, rows_read=3, rows_inserted=2, rows_rejected=1
-        ).rejected("1 row was rejected and excluded from the load")
+        ).rejected("1 row was rejected and tolerated")
 ''',
     "Failure": '''\
 from weaver.runtime.load_result import LoadResult

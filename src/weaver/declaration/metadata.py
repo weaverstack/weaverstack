@@ -70,9 +70,9 @@ UPDATE_THRESHOLD = "Update percentage threshold"
 STABILITY_ROWS = "Stability row threshold"
 
 #: What a load does with its safe rows when any incoming row (or, for a Folder,
-#: any staged file) is rejected. ``reject`` keeps the rejects and publishes the
-#: accepted rows. ``abort`` refuses the whole load, so a partial result never
-#: publishes whatever the run allows.
+#: any staged file) is rejected. ``reject`` keeps the rejects and lets the run's
+#: fault tolerance decide whether the safe rows publish. ``abort`` refuses the
+#: whole load, so a partial result never publishes whatever the run allows.
 ON_VIOLATION = "On violation"
 ON_VIOLATION_REJECT = "reject"
 ON_VIOLATION_ABORT = "abort"

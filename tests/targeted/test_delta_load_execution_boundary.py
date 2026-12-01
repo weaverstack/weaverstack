@@ -390,11 +390,6 @@ def _contract(**overrides) -> LoadContract:
     return LoadContract(**values)
 
 
-#: A table that refuses its rejected rows rather than publishing the rest, so a
-#: reject reaches the refusal path whatever fault tolerance the run allows.
-ABORTING = _contract(aborts_on_violation=True)
-
-
 def _load(counts, *, contract=None, staged=None, **kwargs):
     """One load against the recording double, returning the session and outcome."""
 
@@ -542,9 +537,7 @@ def test_staging_is_shuffled_when_its_plan_reports_an_ordering(ordered, shuffled
 def test_evidence_is_shuffled_as_it_is_written():
     """Fabric's Spark 4.1 cannot write a table straight from cached staging."""
 
-    spark = _refused(
-        dict(NO_OP, reject=2), contract=ABORTING, match="On violation is abort"
-    )
+    spark = _refused(dict(NO_OP, reject=2), match="fault_tolerant = 0")
 
     written = [one for one in spark.statements if one.startswith("CREATE TABLE")]
     assert len(written) == 2
@@ -743,17 +736,15 @@ def test_an_unkeyed_incremental_lakehouse_load_enforces_not_null():
 
 
 @weaver_test()
-def test_an_unkeyed_incremental_lakehouse_load_rejects_before_insert():
-    """The rejects are set aside and kept before the survivors are appended."""
-
-    spark, result = _load(
-        {"staging": 2, "reject": 1, "clean": 1},
+def test_an_unkeyed_incremental_lakehouse_load_refuses_rejects_before_insert():
+    spark = _refused(
+        {"staging": 2, "reject": 1},
         contract=_incremental(primary_key=(), unique_keys=(("Email",),)),
+        match="fault_tolerant = 0",
     )
 
-    assert result.rows_rejected == 1
-    assert spark.created[:2] == ["Customer_Staging", "Customer_Reject"]
-    assert spark.mutations
+    assert spark.mutations == []
+    assert spark.created == ["Customer_Staging", "Customer_Reject"]
 
 
 @weaver_test()
@@ -969,7 +960,7 @@ def test_a_clean_load_gives_every_relation_back():
 def test_a_refused_load_gives_every_relation_back_too():
     """Cleanup is in a finally, so the gate that stopped the load does not matter."""
 
-    spark = _refused(dict(NO_OP, reject=2), contract=ABORTING)
+    spark = _refused(dict(NO_OP, reject=2))
 
     assert spark.leaked == []
     assert set(spark.unpersisted) == {frame.view for frame in spark.persisted}
@@ -979,12 +970,10 @@ def test_a_refused_load_gives_every_relation_back_too():
 
 
 @weaver_test()
-def test_a_refusal_leaves_staging_and_the_rejects():
+def test_an_intolerant_refusal_leaves_staging_and_the_rejects():
     """What the source proposed, and what Weaver refused. Nothing was written."""
 
-    spark = _refused(
-        dict(NO_OP, reject=2), contract=ABORTING, match="On violation is abort"
-    )
+    spark = _refused(dict(NO_OP, reject=2), match="fault_tolerant = 0")
 
     assert spark.created == ["Customer_Staging", "Customer_Reject"]
     assert spark.mutations == []
@@ -1048,7 +1037,7 @@ def test_a_refused_load_restores_fabrics_cte_cache():
     with pytest.raises(LoadError):
         load_table(
             spark,
-            contract=ABORTING,
+            contract=_contract(),
             lakehouse=_Lakehouse(),
             staging_frame=_Staged(),
         )
@@ -1134,10 +1123,8 @@ def test_a_mixed_case_evidence_write_still_finds_the_relation_it_reads():
 
     spark = _refused(
         dict(NO_OP, reject=2),
-        contract=_contract(
-            object_id=ObjectId("DWG", "CustomerOrder"), aborts_on_violation=True
-        ),
-        match="On violation is abort",
+        contract=_contract(object_id=ObjectId("DWG", "CustomerOrder")),
+        match="fault_tolerant = 0",
     )
 
     assert spark.created == ["CustomerOrder_Staging", "CustomerOrder_Reject"]
@@ -1587,14 +1574,14 @@ def test_a_waived_gate_still_asks_nothing_of_the_target():
 def test_the_waiver_does_not_waive_a_rejected_row():
     """It waives one declared limit. Row validity is not that limit."""
 
-    _spark, result = _load(
+    spark = _refused(
         {"staging": 2, "reject": 1, "clean": 1},
         contract=_contract(not_null_columns=("Email",)),
         ignore_stability_threshold=True,
+        match="rows were rejected",
     )
 
-    assert result.rows_rejected == 1
-    assert not result.is_refusal
+    assert spark.mutations == []
 
 
 @weaver_test()

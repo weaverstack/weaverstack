@@ -778,7 +778,9 @@ readers on its last published state and records them with
 nothing more. A barrier runs past a failed load, so a reader behind a shared
 refresh is judged by the loads it reads (`RunGraph.barrier_reads`), not by the
 refresh. The run option can make a run stricter than a declaration, never
-looser. `On violation: reject` publishes the accepted rows in any run. Two concurrent load
+looser. Without fault tolerance a load with any rejected row refuses and writes
+nothing; in a fault-tolerant run `On violation: reject` publishes the accepted
+rows and `abort` still refuses. Two concurrent load
 commands are separate writers of the same catalogue tables, which a Warehouse
 can refuse as an update conflict.
 

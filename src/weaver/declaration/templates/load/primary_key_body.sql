@@ -136,7 +136,11 @@ begin
             -- the refusal: an uncaught THROW returns no output values at all.
     $breach_result_assignment
             if @fault_tolerant = 0 and @return_refusal = 0
+            begin
+                -- THROW reads % as a format marker; doubled, each is raised as itself.
+                set @weaver_error = replace(@weaver_error, '%', '%%');
                 throw 51021, @weaver_error, 1;
+            end;
             return;
         end;
     end;

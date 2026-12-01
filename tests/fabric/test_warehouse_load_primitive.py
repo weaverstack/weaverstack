@@ -1063,6 +1063,8 @@ Unique keys:
   - Email
   - Region id, External ref
 {policy}
+Reject percentage threshold: 100
+
 Schema:
   Customer id: varchar(50)
   Customer name: varchar(200)

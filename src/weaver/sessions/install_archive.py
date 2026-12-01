@@ -344,8 +344,9 @@ def execute_mutation_in_fabric(
 def _follow(session, store, location, observer):
     """Read Fabric's progress beside the Livy wait; return what stops reading.
 
-    A read that fails is retried at the next interval, and the final report
-    supplies anything the progress never showed.
+    Stopping reads once more, so every record written before the stop reaches
+    ``observer``. A read that fails is retried at the next interval, and the
+    final report supplies anything the progress never showed.
     """
 
     import threading
@@ -354,27 +355,32 @@ def _follow(session, store, location, observer):
 
     done = threading.Event()
     context = session.telemetry.capture_context()
+    seen = 0
 
     def read():
-        seen = 0
+        nonlocal seen
+        try:
+            records = json.loads(store.read(location))
+        except Exception:  # noqa: BLE001 - progress never changes an outcome
+            return
+        for record in records[seen:]:
+            try:
+                observer(record)
+            except Exception:  # noqa: BLE001 - presentation only
+                pass
+        seen = len(records)
+
+    def keep_reading():
         with session.telemetry.use_context(context):
             while not done.wait(PROGRESS_INTERVAL):
-                try:
-                    records = json.loads(store.read(location))
-                except Exception:  # noqa: BLE001 - progress never changes an outcome
-                    continue
-                for record in records[seen:]:
-                    try:
-                        observer(record)
-                    except Exception:  # noqa: BLE001 - presentation only
-                        pass
-                seen = len(records)
+                read()
 
-    reader = threading.Thread(target=read, name="weaver-progress", daemon=True)
+    reader = threading.Thread(target=keep_reading, name="weaver-progress", daemon=True)
     reader.start()
 
     def stop():
         done.set()
         reader.join(PROGRESS_INTERVAL * 5)
+        read()
 
     return stop

@@ -2,13 +2,43 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+from typing import Mapping
 
 from ..declaration.model import FILE_SHAPE, FILES, LAKEHOUSE, TABLES
 from ..mutation.models import MutationPlan
 from ..mutation.serialization import freeze_value, thaw_value
 from ..representation import ReportAlias
+from .models import (
+    DROP_FOLDER,
+    DROP_SHORTCUT,
+    DROP_TABLE,
+    PRUNE_FOLDER,
+    PRUNE_TABLE,
+)
+
+#: Summary categories, in presentation order.
+DROP_DATA = "drop_data"
+DROP_DEFINITION = "drop_definition"
+CREATE = "create"
+UPDATE = "update"
+MATERIALISE = "materialise"
+PROTECTED = "protected"
+SUMMARY_CATEGORIES = (
+    DROP_DATA,
+    DROP_DEFINITION,
+    CREATE,
+    UPDATE,
+    MATERIALISE,
+    PROTECTED,
+)
+#: Removals that delete stored content. A shortcut removal keeps its source, and
+#: a view, procedure, file or schema removal takes only a definition.
+_CONTENT_REMOVALS = frozenset({DROP_TABLE, PRUNE_TABLE, DROP_FOLDER, PRUNE_FOLDER})
+_CONTENT_KINDS = frozenset({"table", "folder", "folder_schema"})
+#: Power BI deployments carry no physical change rows; each replaces its item.
+_DEPLOYMENTS = {"semantic_model": "semantic_model", "report_definition": "report"}
 
 
 @dataclass(frozen=True)
@@ -137,6 +167,144 @@ class BuildPreview(ReportAlias):
             )
         )
         return "\n".join(lines)
+
+
+def physical_summary(preview: Mapping) -> dict:
+    """Group a preview mapping's physical effects by item, category and kind.
+
+    ``preview`` is :meth:`BuildPreview.to_mapping`. Every change to one physical
+    object is merged first, so a table dropped and recreated is one data-losing
+    drop rather than a drop and a create. Categories:
+
+    - ``drop_data``: a table or folder whose content is deleted; ``detail`` is
+      ``rebuilt`` when the build recreates it empty, otherwise ``removed``.
+    - ``drop_definition``: a view, procedure, file, schema or runtime reference
+      removed without replacement; ``detail`` is ``shortcut`` for a shortcut
+      removal, whose source content is retained.
+    - ``create``: an object the target does not have.
+    - ``update``: a definition replaced or rewritten while content is kept,
+      including a deployed semantic model (``detail`` ``model_data``, because
+      Fabric may purge its data) or Report.
+    - ``materialise``: a mirror shortcut copied into the destination; the
+      source is retained.
+    - ``protected``: a Prohibit rebuild object. ``protected_dropped`` names any
+      such object that a removal would reach.
+    """
+
+    plan = preview["plan"]
+    targets = {target["id"]: target for target in plan["targets"]}
+    facts: dict[tuple, dict] = {}
+
+    def fact(key):
+        return facts.setdefault(
+            key, {"removals": set(), "adds": set(), "materialise": False}
+        )
+
+    removed_identities = set()
+    for action in preview["actions"]:
+        deployment = _DEPLOYMENTS.get(action["kind"])
+        if deployment and not action["physical_changes"]:
+            target = targets[action["target_id"]]
+            fact((action["target_id"], deployment, target["item_name"]))["adds"].add(
+                "replace"
+            )
+        for change in action["physical_changes"]:
+            name = change["name"]
+            if change["object_kind"] == "runtime_reference":
+                name = f"_.{name}"
+            entry = fact((change["target_id"], change["object_kind"], name))
+            if change["classification"] == "materialise":
+                entry["materialise"] = True
+            elif change["effect"] == "remove":
+                entry["removals"].add(action["kind"])
+                if change["object_id"]:
+                    removed_identities.add(change["object_id"])
+            else:
+                entry["adds"].add(change["classification"])
+
+    groups: dict[str, dict[tuple, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for (target_id, kind, name), entry in facts.items():
+        category, detail = _summary_category(kind, entry)
+        groups[target_id][(category, kind, detail)].append(name)
+
+    selection = plan.get("build_envelope", {}).get("selection", {})
+    prohibited = set(selection.get("prohibited", ()))
+    observed = plan.get("build_envelope", {}).get("observed_physical_types", {})
+    for obj in preview["objects"]:
+        if obj["identity"] not in prohibited:
+            continue
+        kind = observed.get(obj["identity"]) or (
+            "folder" if obj["physical_area"] == FILES else "table"
+        )
+        groups[obj["target_id"]][(PROTECTED, kind, None)].append(obj["physical_name"])
+
+    order = {category: n for n, category in enumerate(SUMMARY_CATEGORIES)}
+    items = []
+    for target_id, target in targets.items():
+        if target_id not in groups:
+            continue
+        logical = (
+            f"{target['logical_item_type']}/{target['logical_item_name']}"
+            if target.get("logical_item_type")
+            else None
+        )
+        items.append(
+            {
+                "item": logical,
+                "target": target["item_name"],
+                "target_id": target_id,
+                "groups": [
+                    {
+                        "category": category,
+                        "object_kind": kind,
+                        "detail": detail,
+                        "names": sorted(names, key=str.casefold),
+                    }
+                    for (category, kind, detail), names in sorted(
+                        groups[target_id].items(),
+                        key=lambda pair: (
+                            order[pair[0][0]],
+                            pair[0][1],
+                            pair[0][2] or "",
+                        ),
+                    )
+                ],
+            }
+        )
+    counts = Counter()
+    for item in items:
+        for group in item["groups"]:
+            counts[group["category"]] += len(group["names"])
+    return {
+        "items": items,
+        "protected_dropped": sorted(prohibited & removed_identities),
+        "counts": {category: counts[category] for category in SUMMARY_CATEGORIES},
+        "objects": dict(Counter(obj["classification"] for obj in preview["objects"])),
+        "certification": {
+            when: len(identities)
+            for when, identities in preview["certification"].items()
+        },
+        "validation_definitions": {
+            when: len(definitions)
+            for when, definitions in preview["validation_definitions"].items()
+        },
+        "omitted": len(preview["omitted_nodes"]),
+        "uncertain_actions": sum(1 for a in preview["actions"] if a["uncertainty"]),
+        "no_op": preview["no_op"],
+    }
+
+
+def _summary_category(kind, entry) -> tuple[str, str | None]:
+    removals, adds = entry["removals"], entry["adds"]
+    if entry["materialise"]:
+        return MATERIALISE, None
+    if removals & _CONTENT_REMOVALS and kind in _CONTENT_KINDS:
+        return DROP_DATA, "rebuilt" if adds else "removed"
+    if removals and not adds:
+        return DROP_DEFINITION, "shortcut" if removals == {DROP_SHORTCUT} else None
+    if "create" in adds and not removals:
+        return CREATE, None
+    return UPDATE, "model_data" if kind == "semantic_model" else None
 
 
 def _physical_key(change, target_kinds):

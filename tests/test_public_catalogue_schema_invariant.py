@@ -144,6 +144,7 @@ PUBLIC_SCHEMA: dict[str, tuple[str, ...]] = {
         "Not null columns",
         "Identity column",
         "Comparison columns",
+        "Comparison exclusions",
         "Is incremental",
         "Is static",
         "Prohibit rebuild",

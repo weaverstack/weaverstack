@@ -1017,6 +1017,9 @@ CONSTRAINED_OBJECT = "LoadConstrained"
 #: Declared unique and incremental: the one refusal that is not recoverable.
 MERGE_OBJECT = "LoadMerge"
 
+#: The constrained object, leaving ``External ref`` out of comparison.
+EXCLUDING_OBJECT = "LoadExcluding"
+
 WIDE_COLUMNS = ("Customer id", "Customer name", "Email", "Region id", "External ref")
 
 WIDE_RAW_DDL = (
@@ -1025,7 +1028,9 @@ WIDE_RAW_DDL = (
 )
 
 
-def _wide_source(object_name: str, *, incremental: bool) -> str:
+def _wide_source(
+    object_name: str, *, incremental: bool, exclusions: str | None = None
+) -> str:
     """One object declaring a key, a required column and two unique keys.
 
     The second unique key is composite, and ``Email`` is left nullable, so the
@@ -1040,6 +1045,8 @@ def _wide_source(object_name: str, *, incremental: bool) -> str:
     if incremental:
         body += f";\n\nselect [Customer id] from [{SCHEMA}].[{object_name}Retire]"
     policy = "\nIncremental: true\n" if incremental else ""
+    if exclusions:
+        policy += f"\nComparison exclusions: {exclusions}\n"
     return f"""/*
 Table ID: {SCHEMA}.{object_name}
 
@@ -1088,10 +1095,13 @@ def _install_wide(
     physical_item,
     workspace_name,
     incremental: bool,
+    exclusions: str | None = None,
 ) -> WideEstate:
     document = read_source_document(
         f"{SCHEMA}.{object_name}.sql",
-        _wide_source(object_name, incremental=incremental).encode("utf-8"),
+        _wide_source(
+            object_name, incremental=incremental, exclusions=exclusions
+        ).encode("utf-8"),
         WAREHOUSE,
     )
     prepare_hand_installed(
@@ -1362,6 +1372,94 @@ def test_declared_constraints_refuse_rows_and_the_survivors_load(constrained_est
     assert {key: after[key] for key in after if key != "c1"} == {
         key: signatures[key] for key in signatures if key != "c1"
     }
+
+
+# --- a column written and not compared ----------------------------------------
+
+
+@pytest.fixture(scope="module")
+def excluding_estate(
+    clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
+):
+    yield from _module_estate(
+        _install_wide,
+        _drop_wide,
+        clean_disposable_warehouse,
+        fabric_workspace,
+        fabric_initialise_catalogue,
+        EXCLUDING_OBJECT,
+        incremental=False,
+        exclusions="External ref",
+    )
+
+
+#: Two rows, then the same rows with only the excluded column moved, then one
+#: row with a compared change and the excluded column moved again.
+PROVENANCE = [
+    ("c1", "One", "a@x.test", 10, "A"),
+    ("c2", "Two", "b@x.test", 10, "B"),
+]
+MOVED_ONLY = [
+    ("c1", "One", "a@x.test", 10, "A2"),
+    ("c2", "Two", "b@x.test", 10, "B2"),
+]
+COMPARED_CHANGE = [
+    ("c1", "Renamed", "a@x.test", 10, "A3"),
+    ("c2", "Two", "b@x.test", 10, "B3"),
+]
+
+
+def _excluding_run(estate):
+    """Three loads, each captured as it finished."""
+
+    def loaded():
+        result = _load(estate, fault_tolerant=False)
+        seen = _read(estate, "wide_contents", "stamps", "signatures")
+        return Ran(
+            result=result,
+            contents=seen["wide_contents"],
+            extra={"stamps": seen["stamps"], "signatures": seen["signatures"]},
+        )
+
+    _reset_wide(estate, PROVENANCE)
+    first = loaded()
+    _wide_rows(estate, MOVED_ONLY)
+    moved = loaded()
+    _wide_rows(estate, COMPARED_CHANGE)
+    changed = loaded()
+    return SimpleNamespace(first=first, moved=moved, changed=changed)
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_an_excluded_column_is_written_with_a_change_and_never_alone(excluding_estate):
+    """``Comparison exclusions``, executed.
+
+    A reload whose only difference is the excluded column changes nothing: the
+    row keeps its stored value and its update time, and no update is counted. A
+    reload with a compared change writes the excluded column too.
+    """
+
+    run = _excluding_run(excluding_estate)
+    first, moved, changed = run.first, run.moved, run.changed
+
+    assert first.contents == PROVENANCE
+
+    assert (
+        moved.result.rows_inserted,
+        moved.result.rows_updated,
+        moved.result.rows_deleted,
+    ) == (0, 0, 0)
+    assert moved.contents == PROVENANCE
+    assert moved.extra["stamps"] == first.extra["stamps"]
+    assert moved.extra["signatures"] == first.extra["signatures"]
+
+    assert (changed.result.rows_inserted, changed.result.rows_updated) == (0, 1)
+    rows = _by_key(changed.contents)
+    assert rows["c1"] == ("c1", "Renamed", "a@x.test", 10, "A3")
+    # Its only difference is excluded, so it is not written at all.
+    assert rows["c2"] == PROVENANCE[1]
+    assert changed.extra["stamps"]["c1"][1] != first.extra["stamps"]["c1"][1]
+    assert changed.extra["stamps"]["c2"] == first.extra["stamps"]["c2"]
 
 
 # --- the refusal that is not recoverable --------------------------------------

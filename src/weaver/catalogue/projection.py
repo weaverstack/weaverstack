@@ -296,6 +296,7 @@ def project_item_catalogue(
                     "not_null_columns": column_set(source.document.declared_not_null),
                     "identity_column": source.document.identity,
                     "comparison_columns": _comparison_columns(source.document),
+                    "comparison_exclusions": _comparison_exclusions(source.document),
                     **_behaviour(source),
                     "delete_percentage_threshold": (
                         source.document.delete_threshold if loaded else None
@@ -606,6 +607,14 @@ def _comparison_columns(document) -> str | None:
     if not document.primary_key:
         return None
     return column_set(document.declared_comparison_columns)
+
+
+def _comparison_exclusions(document) -> str | None:
+    """The columns an author left out of comparison, or nothing."""
+
+    if not document.primary_key:
+        return None
+    return column_set(document.declared_comparison_exclusions)
 
 
 def _behaviour(source) -> dict:

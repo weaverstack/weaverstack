@@ -1099,7 +1099,10 @@ def build_parser() -> argparse.ArgumentParser:
     notebook_run.add_argument("name", help="Fabric Notebook display name.")
     notebook_run.add_argument(
         "--lakehouse",
-        help="Default Lakehouse for the notebook session.",
+        help=(
+            "Default Lakehouse for the run. Defaults to the notebook's own, then "
+            "to the one Lakehouse target in workspace configuration."
+        ),
     )
     notebook_run.add_argument("--no-wait", action="store_true")
     notebook_run.add_argument("--timeout", type=float, default=7200.0)
@@ -1153,29 +1156,14 @@ def handle_notebook_push(args: argparse.Namespace) -> int:
 def handle_notebook_run(args: argparse.Namespace) -> int:
     import json
 
-    from weaver.errors import CommandError
     from weaver.fabric.notebooks import run_notebook
 
     workspace = _fabric_cli_workspace(args)
-    configured_lakehouses = workspace.configured_lakehouses
-    lakehouse = args.lakehouse
-    if lakehouse is None and len(configured_lakehouses) == 1:
-        lakehouse = configured_lakehouses[0]
-    if not lakehouse:
-        raise CommandError(
-            "A Lakehouse is required to run this notebook. "
-            "Use --lakehouse or configure exactly one Lakehouse for this workspace."
-        )
-    if not workspace.environment:
-        raise CommandError(
-            "A Fabric Environment is required to run this notebook. "
-            "Use --environment or configure one for this workspace."
-        )
     result = run_notebook(
         args.name,
-        workspace=workspace.workspace,
-        lakehouse=lakehouse,
-        environment=workspace.environment,
+        workspace=workspace,
+        lakehouse=args.lakehouse,
+        environment=getattr(args, "environment", None),
         wait=not args.no_wait,
         timeout=args.timeout,
         poll_interval=args.poll_interval,

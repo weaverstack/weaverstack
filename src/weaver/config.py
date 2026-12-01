@@ -99,11 +99,17 @@ def resolve_workspace(
     catalogue: str | None = None,
     workspace_config: str | Path | None = None,
 ) -> Workspace:
-    """Resolve explicit values before the project configuration."""
+    """Resolve explicit values before the project configuration.
 
-    if workspace is None and workspace_config is None:
-        workspace_config = discovered_workspace_config()
-    configured = load_workspace(workspace_config) if workspace_config else None
+    Without a named file, the project's ``workspace-config.yml`` is read. A
+    named workspace keeps that file's settings only when the file names the
+    same workspace: its targets and Environment belong to that workspace.
+    """
+
+    if workspace_config:
+        configured = load_workspace(workspace_config)
+    else:
+        configured = _discovered_workspace(workspace)
     resolved_identity = (
         workspace
         if workspace is not None
@@ -134,6 +140,16 @@ def resolve_workspace(
         else None,
     }
     return Workspace(**common)
+
+
+def _discovered_workspace(named: str | None) -> Workspace | None:
+    discovered = discovered_workspace_config()
+    if discovered is None:
+        return None
+    configured = load_workspace(discovered)
+    if named is not None and configured.workspace != named:
+        return None
+    return configured
 
 
 #: Fields a caller may replace on a resolved Workspace. ``workspace`` is not one:

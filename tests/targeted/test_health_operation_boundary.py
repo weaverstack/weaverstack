@@ -28,6 +28,7 @@ from weaver.catalogue.tables import (
     LOG,
     MIRROR,
     REGISTRY,
+    TEST_STATUS,
 )
 from weaver.declaration.model import WeaverItemId
 from weaver.errors import CommandError
@@ -420,6 +421,86 @@ def test_health_reads_no_dictionary_of_columns_or_keys():
 def test_health_reads_no_history_table_whole():
     assert LOG not in HEALTH_TABLES
     assert LOAD_STATISTIC not in HEALTH_TABLES
+
+
+class _Batched(_Connection):
+    """A connection that reads statements together, as a TDS batch does."""
+
+    def __init__(self, **given) -> None:
+        super().__init__(**given)
+        self.batches: list[list[str]] = []
+
+    def row_sets(self, statements):
+        self.batches.append(list(statements))
+        return tuple(self.rows(statement) for statement in statements)
+
+
+def _logged_failure() -> dict:
+    return {
+        "log_sk": "1",
+        "workflow_id": "workflow-1",
+        "task_type": "load",
+        "target_type": "Lakehouse",
+        "target_name": "Raw_LH",
+        "schema_name": "Tables/Sales",
+        "object_name": "Order",
+        "result": "Error",
+        "message": "KeyError: 'Region'",
+        "details": None,
+    }
+
+
+@weaver_test()
+def test_the_evidence_behind_current_state_is_read_with_the_catalogue():
+    """One request carries the tables, the statistics and the ``_.Log`` rows."""
+
+    from weaver.catalogue.state import read_installed_catalogue
+
+    connection = _Batched(
+        shape=(*HEALTH_TABLES, LOAD_STATISTIC, LOG),
+        rows=[("FROM [_].[Log]", [_logged_failure()])],
+    )
+
+    catalogue = read_installed_catalogue(
+        connection, tables=HEALTH_TABLES, load_history=True
+    )
+
+    assert len(connection.batches) == 1
+    assert connection.statements == connection.batches[0]
+    assert catalogue.load_history.evidence[0]["message"] == "KeyError: 'Region'"
+    # Read through the catalogue's vocabulary, as every other table is.
+    assert catalogue.load_history.evidence[0]["result"] == "error"
+
+
+@weaver_test()
+def test_the_evidence_read_is_bounded_to_unsettled_current_state():
+    """``_.Log`` grows; Health asks only for rows its current statuses name and
+    that did not settle cleanly or recorded reading a failed load's state."""
+
+    from weaver.health import LOAD_ANCESTOR_UNESTABLISHED
+
+    connection = _Batched(shape=(LOAD_STATUS, TEST_STATUS, LOAD_STATISTIC, LOG))
+
+    read_load_history(connection)
+
+    statement = connection.asked_for("FROM [_].[Log]")
+    assert "TOP" not in statement
+    assert "EXISTS (SELECT 1 FROM [_].[LoadStatus]" in statement
+    assert "EXISTS (SELECT 1 FROM [_].[TestStatus]" in statement
+    for name in ("Workflow ID", "Schema name", "Object name"):
+        assert f"[_].[Log].[{name}]" in statement
+    assert "[Result] NOT IN (N'Succeeded', N'Skipped')" in statement
+    assert f"LIKE N'%{LOAD_ANCESTOR_UNESTABLISHED}%'" in statement
+
+
+@weaver_test()
+def test_a_catalogue_without_a_log_reads_no_evidence():
+    connection = _Batched(shape=(LOAD_STATUS, LOAD_STATISTIC))
+
+    history = read_load_history(connection)
+
+    assert history.evidence == ()
+    assert not [each for each in connection.statements if "[_].[Log]" in each]
 
 
 @weaver_test()

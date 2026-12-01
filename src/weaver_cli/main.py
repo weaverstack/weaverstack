@@ -2331,6 +2331,10 @@ def _health_section(area: str, section, report) -> list[str]:
         where = _health_subject(finding)
         lines.append(f"  {_semantic_status(finding.severity, width=7)}{where}")
         lines.append(f"          {finding.message}")
+        detail = finding.detail
+        summary = None if detail is None else detail.summary(finding.message)
+        if summary:
+            lines.append(f"          {summary}")
     return lines
 
 

@@ -945,14 +945,16 @@ def read_installed_catalogue(
     """Read installed state unscoped and group rows by logical item.
 
     ``tables`` selects materialised tables and excludes growing history by
-    default. ``load_history`` reads a matching status/statistics window separately.
-    Missing optional runtime tables read as empty.
+    default. ``load_history`` adds the history behind current state, bounded
+    to it and read in the same request. Missing optional runtime tables read
+    as empty.
     """
 
-    from .history import read_load_history
+    from .history import history_reads, load_history_from
 
     rows: dict[WeaverItemId, dict[str, list[Mapping[str, object]]]] = {}
-    read = read_tables(catalogue, tables)
+    bounded = history_reads(catalogue) if load_history else None
+    read = read_tables(catalogue, tables, bounded=bounded)
     for table in tables:
         for row in read[table.name]:
             item = _item_of(row)
@@ -972,7 +974,7 @@ def read_installed_catalogue(
             }
         ),
         materialised=frozenset(table.name for table in tables),
-        load_history=read_load_history(catalogue) if load_history else None,
+        load_history=None if bounded is None else load_history_from(read),
         writer=writer,
         session=session,
     )

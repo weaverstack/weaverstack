@@ -43,8 +43,8 @@ Schema:
   Is incremental: bit
   Is static: bit
   Prohibit rebuild: bit
-  On violation: varchar(128)
-  Fault tolerance: varchar(128)
+  On rejects: varchar(128)
+  On failure: varchar(128)
   Signature: varchar(128)
 
 Column notes:
@@ -85,11 +85,11 @@ Column notes:
     Whether the object is loaded once rather than refreshed.
   Prohibit rebuild: >-
     Whether build may drop and recreate this object.
-  On violation: >-
-    What a load does when a row is rejected: reject sets it aside and the
-    run's fault tolerance decides whether the rest publishes; abort leaves the
-    table unchanged. Null where nothing is loaded.
-  Fault tolerance: >-
+  On rejects: >-
+    What a fault-tolerant load does when a row is rejected: continue sets
+    it aside and publishes the rest; abort leaves the table unchanged, as a
+    load without fault tolerance always does. Null where nothing is loaded.
+  On failure: >-
     What a failed load does to the rest of a fault-tolerant run: continue
     runs its dependants on its last published state, block blocks them, stop
     starts no new work. Null where it was not declared, so the run decides,
@@ -114,7 +114,7 @@ select cast(null as varchar(128)) as [Item type]
      , cast(null as bit) as [Is incremental]
      , cast(null as bit) as [Is static]
      , cast(null as bit) as [Prohibit rebuild]
-     , cast(null as varchar(128)) as [On violation]
-     , cast(null as varchar(128)) as [Fault tolerance]
+     , cast(null as varchar(128)) as [On rejects]
+     , cast(null as varchar(128)) as [On failure]
      , cast(null as varchar(128)) as [Signature]
  where 1 = 0

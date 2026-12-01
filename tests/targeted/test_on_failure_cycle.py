@@ -1,4 +1,4 @@
-"""``Fault tolerance: continue | block | stop``: what one object's failure does.
+"""``On failure: continue | block | stop``: what one object's failure does.
 
 A run's ``fault_tolerant`` option says whether a failure may be survived at all.
 An object's declaration says how, for that object alone:
@@ -60,9 +60,9 @@ from weaver.catalogue.projection import project_item_catalogue
 from weaver.catalogue.tables import FOLDER_DICTIONARY, TABLE_DICTIONARY
 from weaver.declaration import parse_item_repository
 from weaver.declaration.metadata import (
-    FAULT_TOLERANCE_BLOCK,
-    FAULT_TOLERANCE_CONTINUE,
-    FAULT_TOLERANCE_STOP,
+    ON_FAILURE_BLOCK,
+    ON_FAILURE_CONTINUE,
+    ON_FAILURE_STOP,
     PYTHON,
     SQL,
     parse_document,
@@ -101,7 +101,7 @@ File key: "*.csv"
 def _declared(text: str, value=None, *, language: str = SQL):
     text = text.strip()
     if value is not None:
-        text += f"\n\nFault tolerance: {value}"
+        text += f"\n\nOn failure: {value}"
     return parse_document(text, language=language)
 
 
@@ -110,22 +110,22 @@ def _declared(text: str, value=None, *, language: str = SQL):
 
 @weaver_test()
 def test_an_object_that_declares_nothing_takes_the_runs_choice():
-    assert _declared(TABLE).fault_tolerance is None
-    assert _declared(FOLDER, language=PYTHON).fault_tolerance is None
+    assert _declared(TABLE).on_failure is None
+    assert _declared(FOLDER, language=PYTHON).on_failure is None
 
 
 @weaver_test()
 @pytest.mark.parametrize("value", ["continue", "block", "stop"])
 def test_a_table_and_a_folder_declare_each_value(value):
-    assert _declared(TABLE, value).fault_tolerance == value
-    assert _declared(FOLDER, value, language=PYTHON).fault_tolerance == value
+    assert _declared(TABLE, value).on_failure == value
+    assert _declared(FOLDER, value, language=PYTHON).on_failure == value
 
 
 @weaver_test()
 @pytest.mark.parametrize("value", ["skip", "Block", "true", "[stop]", "abort"])
 def test_any_other_value_is_refused_by_name(value):
     with pytest.raises(
-        MetadataError, match="Fault tolerance must be continue, block or stop"
+        MetadataError, match="On failure must be continue, block or stop"
     ):
         _declared(TABLE, value)
 
@@ -134,9 +134,7 @@ def test_any_other_value_is_refused_by_name(value):
 def test_a_view_cannot_declare_it():
     view = TABLE.replace("Table ID", "View ID").replace("Primary key: Entry id", "")
 
-    with pytest.raises(
-        MetadataError, match="Fault tolerance belongs to Folder and Table"
-    ):
+    with pytest.raises(MetadataError, match="On failure belongs to Folder and Table"):
         _declared(view, "block")
 
 
@@ -144,7 +142,7 @@ def test_a_view_cannot_declare_it():
 def test_an_invalid_value_stops_the_project_from_being_read(tmp_path):
     root = _fixture(tmp_path, "halt")
 
-    with pytest.raises(WeaverError, match="Fault tolerance must be continue"):
+    with pytest.raises(WeaverError, match="On failure must be continue"):
         with prepare_repository(
             Location(root.as_posix()), source_store=FilesystemStore()
         ):
@@ -163,7 +161,7 @@ def _fixture(tmp_path, value) -> Path:
         document = root / "Lakehouse" / "Raw" / "Tables" / "DWG__Customer.py"
         text = document.read_text(encoding="utf-8")
         document.write_text(
-            text.replace("Lineage:", f"Fault tolerance: {value}\n\nLineage:", 1),
+            text.replace("Lineage:", f"On failure: {value}\n\nLineage:", 1),
             encoding="utf-8",
         )
     return root
@@ -191,7 +189,7 @@ def test_the_table_dictionary_records_what_was_declared(tmp_path, value):
 
     tables, _folders = _recorded(tmp_path, value)
 
-    assert tables["Customer"]["fault_tolerance"] == value
+    assert tables["Customer"]["on_failure"] == value
 
 
 @weaver_test()
@@ -199,9 +197,9 @@ def test_a_folder_records_it_and_a_view_records_nothing(tmp_path):
     tables, folders = _recorded(tmp_path, "block")
 
     assert tables["ActiveCustomer"]["object_type"] == "view"
-    assert tables["ActiveCustomer"]["fault_tolerance"] is None
+    assert tables["ActiveCustomer"]["on_failure"] is None
     assert folders
-    assert {row["fault_tolerance"] for row in folders} == {None}
+    assert {row["on_failure"] for row in folders} == {None}
 
 
 @weaver_test()
@@ -231,7 +229,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
             }
             for table in CHECKED_TABLES
             for column in table.columns
-            if column.name != "fault_tolerance"
+            if column.name != "on_failure"
         ],
     )
 
@@ -243,7 +241,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
         repository,
         bindings,
         BuildState(catalogue, state.target_inventories),
-        "fault-tolerance-upgrade",
+        "on-failure-upgrade",
     )
     upgrade = next(
         action
@@ -253,13 +251,11 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
     sql = bundle.store.read(bundle.location / upgrade.payload).decode()
 
     assert set(catalogue.schema_additions) == {
-        ("TableDictionary", "Fault tolerance"),
-        ("FolderDictionary", "Fault tolerance"),
+        ("TableDictionary", "On failure"),
+        ("FolderDictionary", "On failure"),
     }
     for table in ("TableDictionary", "FolderDictionary"):
-        assert (
-            f"ALTER TABLE [_].[{table}] ADD [Fault tolerance] varchar(128) NULL;" in sql
-        )
+        assert f"ALTER TABLE [_].[{table}] ADD [On failure] varchar(128) NULL;" in sql
     assert "DROP " not in sql
     assert "DELETE FROM" not in sql
 
@@ -268,7 +264,7 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
 
 
 def _declaring(node_id: str, value: str | None, **kwargs):
-    return replace(node(node_id, logical_id=node_id, **kwargs), fault_tolerance=value)
+    return replace(node(node_id, logical_id=node_id, **kwargs), on_failure=value)
 
 
 def _refresh(node_id: str = "refresh"):
@@ -326,7 +322,7 @@ def _stale(result, node_id: str) -> list[str]:
 def test_a_failed_block_producer_blocks_only_its_own_readers_behind_a_shared_barrier():
     dispatch = controlled({"first": Outcome(status=FAILED)})
 
-    result = _barrier_run(first=FAULT_TOLERANCE_BLOCK).run(dispatch=dispatch)
+    result = _barrier_run(first=ON_FAILURE_BLOCK).run(dispatch=dispatch)
 
     statuses = {one.node_id: one.status for one in result.nodes}
     assert statuses == {
@@ -347,7 +343,7 @@ def test_a_failed_block_producer_blocks_only_its_own_readers_behind_a_shared_bar
 def test_a_failed_continue_producer_is_read_past_and_its_readers_say_so():
     dispatch = controlled({"first": Outcome(status=FAILED)})
 
-    result = _barrier_run(first=FAULT_TOLERANCE_CONTINUE).run(dispatch=dispatch)
+    result = _barrier_run(first=ON_FAILURE_CONTINUE).run(dispatch=dispatch)
 
     assert result.by_node["reads first"].status == SUCCEEDED
     assert result.by_node["after"].status == SUCCEEDED
@@ -386,7 +382,7 @@ def test_a_failed_stop_producer_starts_nothing_new_in_a_tolerant_run(concurrent)
     dispatch = controlled({"first": Outcome(status=FAILED)})
     lanes = Lanes(spark=1, warehouse=1, other=1) if concurrent else None
 
-    result = _barrier_run(first=FAULT_TOLERANCE_STOP, concurrency=1).run(
+    result = _barrier_run(first=ON_FAILURE_STOP, concurrency=1).run(
         dispatch=dispatch, lanes=lanes
     )
 
@@ -413,9 +409,7 @@ def test_a_stop_lets_what_is_running_finish_and_settle():
             started.wait(timeout=5)
         return Outcome(status=FAILED) if node.node_id == "first" else Outcome()
 
-    result = _barrier_run(first=FAULT_TOLERANCE_STOP).run(
-        dispatch=dispatch, lanes=Lanes()
-    )
+    result = _barrier_run(first=ON_FAILURE_STOP).run(dispatch=dispatch, lanes=Lanes())
 
     assert result.by_node["first"].status == FAILED
     assert result.by_node["second"].status == SUCCEEDED
@@ -448,7 +442,7 @@ def test_a_cycle_still_runs_each_member_once_around_a_blocking_failure():
     made = runner(
         nodes=[
             _declaring("a", None),
-            _declaring("b", FAULT_TOLERANCE_BLOCK),
+            _declaring("b", ON_FAILURE_BLOCK),
             _declaring("c", None),
         ],
         edges=[("a", "b"), ("b", "a"), ("a", "c")],
@@ -470,7 +464,7 @@ def test_a_cycle_still_runs_each_member_once_around_a_blocking_failure():
 def test_a_cycle_member_that_blocks_holds_back_the_rest_of_the_cycle():
     dispatch = controlled({"a": Outcome(status=FAILED)})
     made = runner(
-        nodes=[_declaring("a", FAULT_TOLERANCE_BLOCK), _declaring("b", None)],
+        nodes=[_declaring("a", ON_FAILURE_BLOCK), _declaring("b", None)],
         edges=[("a", "b"), ("b", "a")],
         fault_tolerant=True,
     )
@@ -484,7 +478,7 @@ def test_a_cycle_member_that_blocks_holds_back_the_rest_of_the_cycle():
 def test_a_failed_refresh_blocks_its_readers_whatever_their_producers_declare():
     dispatch = controlled({"refresh": Outcome(status=FAILED)})
 
-    result = _barrier_run(first=FAULT_TOLERANCE_CONTINUE).run(dispatch=dispatch)
+    result = _barrier_run(first=ON_FAILURE_CONTINUE).run(dispatch=dispatch)
 
     assert result.by_node["reads first"].status == BLOCKED
     assert result.by_node["reads second"].status == BLOCKED
@@ -509,7 +503,7 @@ def _estate(tmp_path, declared: str | None):
         document = root / LOAD_PRODUCER / "Tables" / "Sales__Order.py"
         text = document.read_text(encoding="utf-8")
         document.write_text(
-            text.replace("Schema:", f"Fault tolerance: {declared}\nSchema:", 1),
+            text.replace("Schema:", f"On failure: {declared}\nSchema:", 1),
             encoding="utf-8",
         )
     return parse_item_repository(Location(str(root)))
@@ -585,7 +579,7 @@ def _run(prepared, *, fault_tolerant: bool, concurrency=None):
 
 @weaver_test()
 def test_the_declaration_reaches_the_run_graph_from_the_catalogue(estate):
-    prepared = estate(FAULT_TOLERANCE_BLOCK)
+    prepared = estate(ON_FAILURE_BLOCK)
 
     from weaver.run import Runner, RunRequest
 
@@ -595,8 +589,8 @@ def test_the_declaration_reaches_the_run_graph_from_the_catalogue(estate):
     ).graph
 
     assert isinstance(graph, RunGraph)
-    assert graph.by_id[ORDER].fault_tolerance == FAULT_TOLERANCE_BLOCK
-    assert graph.by_id[DAILY].fault_tolerance is None
+    assert graph.by_id[ORDER].on_failure == ON_FAILURE_BLOCK
+    assert graph.by_id[DAILY].on_failure is None
     # Summary reads Order through the endpoint, so its edge is from the refresh.
     assert (ORDER, SUMMARY) in graph.barrier_reads
     assert ORDER not in graph.upstream(SUMMARY)
@@ -606,7 +600,7 @@ def test_the_declaration_reaches_the_run_graph_from_the_catalogue(estate):
 def test_a_block_producer_blocks_its_readers_and_an_independent_branch_completes(
     estate, dispatched
 ):
-    prepared = estate(FAULT_TOLERANCE_BLOCK)
+    prepared = estate(ON_FAILURE_BLOCK)
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     report = _run(prepared, fault_tolerant=True)
@@ -625,7 +619,7 @@ def test_a_block_producer_blocks_its_readers_and_an_independent_branch_completes
 def test_a_continue_producer_is_read_past_and_the_readers_are_recorded_stale(
     estate, dispatched
 ):
-    prepared = estate(FAULT_TOLERANCE_CONTINUE)
+    prepared = estate(ON_FAILURE_CONTINUE)
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     report = _run(prepared, fault_tolerant=True)
@@ -657,7 +651,7 @@ def test_a_continue_producer_is_read_past_and_the_readers_are_recorded_stale(
 def test_a_stop_producer_starts_nothing_new_in_a_tolerant_run(estate, dispatched):
     """Returned rather than raised: the run was tolerant, and reports."""
 
-    prepared = estate(FAULT_TOLERANCE_STOP)
+    prepared = estate(ON_FAILURE_STOP)
     dispatched.answers[ORDER] = RuntimeError("boom")
 
     report = _run(prepared, fault_tolerant=True, concurrency=1)
@@ -680,7 +674,7 @@ def test_no_declaration_in_a_tolerant_run_continues_as_today(estate, dispatched)
 
 
 @weaver_test()
-@pytest.mark.parametrize("declared", [None, FAULT_TOLERANCE_CONTINUE])
+@pytest.mark.parametrize("declared", [None, ON_FAILURE_CONTINUE])
 def test_an_intolerant_run_stops_and_raises_whatever_is_declared(
     estate, dispatched, declared
 ):

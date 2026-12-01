@@ -82,7 +82,7 @@ OBJECT = "LoadCustomer"
 STATIC_OBJECT = "LoadStatic"
 #: The same table under thresholds a two-row change can breach.
 STRICT_OBJECT = "LoadStrict"
-#: The same table declaring ``On violation: abort``: it refuses even in a
+#: The same table declaring ``On rejects: abort``: it refuses even in a
 #: fault-tolerant run.
 ABORT_OBJECT = "LoadAbort"
 
@@ -95,7 +95,7 @@ def _source(
     aborting: bool = False,
 ) -> str:
     static_line = "\nStatic: true\n" if static else ""
-    abort_line = "\nOn violation: abort\n" if aborting else ""
+    abort_line = "\nOn rejects: abort\n" if aborting else ""
     # Low enough that removing one row of two breaches, so a refusal needs no
     # large fixture to provoke.
     strict_lines = (
@@ -256,7 +256,7 @@ def static_estate(
 def abort_estate(
     clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
 ):
-    """The same table declaring ``On violation: abort``, under a name of its own."""
+    """The same table declaring ``On rejects: abort``, under a name of its own."""
 
     yield from _module_estate(
         _install,
@@ -689,16 +689,16 @@ def _aborted_beside_a_rejecting_load(abort_estate, estate):
 def test_an_abort_in_a_tolerant_run_is_failed_and_an_independent_load_completes(
     abort_estate, estate
 ):
-    """``On violation: abort`` wins over the run's fault tolerance.
+    """``On rejects: abort`` wins over the run's fault tolerance.
 
     The aborting table is recorded Failed with its target as it was and its
-    reject kept. The default, ``reject``, loads the safe rows of the same source.
+    reject kept. The default, ``continue``, loads the safe rows of the same source.
     """
 
     run = _aborted_beside_a_rejecting_load(abort_estate, estate)
     aborted, rejecting = run.aborted, run.rejecting
 
-    assert "On violation is abort" in run.raised
+    assert "On rejects is abort" in run.raised
     assert aborted["status"]["result"] == "Failed"
     assert aborted["contents"] == run.before["contents"] == CLEAN
     assert aborted["bookmark"] == run.before["bookmark"]

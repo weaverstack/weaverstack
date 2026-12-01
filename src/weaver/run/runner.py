@@ -777,32 +777,32 @@ class Runner:
     #: Upstream outcomes that permit downstream work.
     _SATISFIED = (SUCCEEDED, SUCCEEDED_WITH_REJECTS, SKIPPED, VALIDATED)
 
-    def fault_tolerance_of(self, node) -> str:
+    def on_failure_of(self, node) -> str:
         """What a failure of ``node`` does to the rest of this run.
 
         A run without fault tolerance stops on any failure, whatever is
-        declared. In a fault-tolerant run the object's ``Fault tolerance``
+        declared. In a fault-tolerant run the object's ``On failure``
         decides, and an object that declares none continues.
         """
 
         from ..declaration.metadata import (
-            FAULT_TOLERANCE_CONTINUE,
-            FAULT_TOLERANCE_STOP,
+            ON_FAILURE_CONTINUE,
+            ON_FAILURE_STOP,
         )
 
         if not self.request.fault_tolerant:
-            return FAULT_TOLERANCE_STOP
-        return getattr(node, "fault_tolerance", None) or FAULT_TOLERANCE_CONTINUE
+            return ON_FAILURE_STOP
+        return getattr(node, "on_failure", None) or ON_FAILURE_CONTINUE
 
     def _stops(self, node) -> bool:
-        from ..declaration.metadata import FAULT_TOLERANCE_STOP
+        from ..declaration.metadata import ON_FAILURE_STOP
 
-        return self.fault_tolerance_of(node) == FAULT_TOLERANCE_STOP
+        return self.on_failure_of(node) == ON_FAILURE_STOP
 
     def _continues(self, node) -> bool:
-        from ..declaration.metadata import FAULT_TOLERANCE_CONTINUE
+        from ..declaration.metadata import ON_FAILURE_CONTINUE
 
-        return self.fault_tolerance_of(node) == FAULT_TOLERANCE_CONTINUE
+        return self.on_failure_of(node) == ON_FAILURE_CONTINUE
 
     def _producers(self, node_id: str) -> tuple[str, ...]:
         """The loads this node reads: its direct upstream loads, and those it

@@ -1719,3 +1719,335 @@ def test_reading_back_through_another_object_is_not_a_cycle():
     assert [each.object_id for each in about(report.load, LOAD_STALE_ANCESTOR)] == [
         f"{RAW}/Tables/Sales.B"
     ]
+
+
+# --- what a finding carries about why ------------------------------------------
+
+
+def _logged(
+    identity: str,
+    *,
+    status: str = "failed",
+    task: str = "load",
+    target: str = "Lakehouse/Raw_LH",
+    workflow: str = "workflow-1",
+    result=None,
+    messages=(),
+    raised: bool = False,
+) -> dict:
+    """The ``_.Log`` row a run writes for one settled node, as it writes it."""
+
+    from weaver.run.record import log_row
+    from weaver.run.result import RunNodeResult
+
+    node = RunNodeResult(
+        node_id=identity,
+        physical_target=target,
+        primitive_kind="python_load",
+        status=status,
+        logical_id=identity,
+        raised=raised,
+        executed=status != "blocked",
+        messages=tuple(messages),
+        result=result,
+    )
+    return log_row(node, workflow_id=workflow, task_type=task)
+
+
+def _evidence(*rows) -> LoadHistory:
+    return LoadHistory(evidence=tuple(rows))
+
+
+def _dispatch_failure(identity: str) -> dict:
+    """A load whose module raised, as the runtime records an unnamed exception."""
+
+    from weaver.run.result import DISPATCH_EXCEPTION, RunFailure, error
+
+    text = "KeyError: 'Region'\n  File \"load.py\", line 12, in load\n    row['Region']"
+    return _logged(
+        identity,
+        raised=True,
+        result=RunFailure(text),
+        messages=(
+            error(
+                DISPATCH_EXCEPTION,
+                f"{identity} raised KeyError: 'Region'",
+                source="run.dispatch",
+            ),
+        ),
+    )
+
+
+@weaver_test()
+def test_a_failed_load_carries_the_error_it_recorded():
+    """Type, first line and the lines after it, from the row its status names."""
+
+    order = f"{RAW}/Tables/Sales.Order"
+    report = (
+        _Estate()
+        .table(order, loaded=at(1), result="error")
+        .report(load_history=_evidence(_dispatch_failure(order)))
+    )
+
+    (finding,) = about(report.load, LOAD_FAILED)
+    error = finding.to_mapping()["detail"]["error"]
+    assert error == {
+        "type": "KeyError",
+        "code": "dispatch_exception",
+        "message": "KeyError: 'Region'",
+        "trace": "  File \"load.py\", line 12, in load\n    row['Region']",
+    }
+    # The run's error message is what the error says; nothing else repeats it.
+    assert finding.detail.messages == ()
+
+
+@weaver_test()
+def test_a_warehouse_procedure_error_is_carried_without_details():
+    """``_.Load`` writes the T-SQL error as the message and no ``Details``."""
+
+    order = f"{REPORTING}/Sales.Order"
+    logged = {
+        "log_sk": "1",
+        "workflow_id": "workflow-1",
+        "task_type": "load",
+        "target_type": "Warehouse",
+        "target_name": "Reporting_WH",
+        "schema_name": "Sales",
+        "object_name": "Order",
+        "result": "error",
+        "message": "Invalid column name 'Region'.\nStatement 3 of [_].[Load Sales.Order]",
+        "details": None,
+    }
+    report = (
+        _Estate()
+        .table(order, loaded=at(1), result="error")
+        .report(load_history=_evidence(logged))
+    )
+
+    (finding,) = about(report.load, LOAD_FAILED)
+    assert finding.detail.error.message == "Invalid column name 'Region'."
+    assert finding.detail.error.type is None
+    assert finding.detail.error.trace == "Statement 3 of [_].[Load Sales.Order]"
+
+
+@weaver_test()
+def test_a_blocked_load_names_the_upstream_that_blocked_it():
+    """From current state, with the run's own record of what did not succeed."""
+
+    from weaver.run.result import DEPENDENCY_BLOCKED, error
+
+    a, b = f"{RAW}/Tables/Sales.A", f"{RAW}/Tables/Sales.B"
+    blocked = _logged(
+        b,
+        status="blocked",
+        messages=(error(DEPENDENCY_BLOCKED, f"Cannot run {b}: {a} did not succeed"),),
+    )
+    report = (
+        _Estate()
+        .table(a, loaded=at(1), result="failed")
+        .table(b, loaded=at(1), result="blocked")
+        .reads(b, "Sales.A")
+        .report(load_history=_evidence(blocked))
+    )
+
+    (finding,) = (each for each in report.load.findings if each.object_id == b)
+    detail = finding.to_mapping()["detail"]
+    assert detail["error"] is None
+    assert detail["caused_by"] == [{"object_id": a, "status": "failed"}]
+    assert detail["messages"] == [
+        {
+            "severity": "error",
+            "code": DEPENDENCY_BLOCKED,
+            "message": f"Cannot run {b}: {a} did not succeed",
+        }
+    ]
+
+
+@weaver_test()
+def test_a_load_behind_a_failed_one_names_it_as_the_cause():
+    a, b = f"{RAW}/Tables/Sales.A", f"{RAW}/Tables/Sales.B"
+    report = (
+        _Estate()
+        .table(a, loaded=at(1), result="failed")
+        .table(b, loaded=at(5), moved=at(5))
+        .reads(b, "Sales.A")
+        .report()
+    )
+
+    (finding,) = about(report.load, LOAD_ANCESTOR_UNESTABLISHED)
+    assert finding.detail.caused_by[0].to_mapping() == {
+        "object_id": a,
+        "status": "failed",
+    }
+    # The message names it already, so the text adds nothing.
+    assert finding.detail.summary(finding.message) is None
+
+
+@weaver_test()
+def test_a_load_that_read_a_failed_ones_last_state_carries_the_recorded_warning():
+    """The run recorded ``load_ancestor_unestablished``; the upstream has since
+    loaded, so Health finds this object behind and shows what the run said."""
+
+    from weaver.run.result import warning
+
+    a, b = f"{RAW}/Tables/Sales.A", f"{RAW}/Tables/Sales.B"
+    said = f"{b} ran on what was last published: the last load of {a} failed"
+    stale = _logged(
+        b,
+        status="succeeded",
+        messages=(warning(LOAD_ANCESTOR_UNESTABLISHED, said),),
+    )
+    report = (
+        _Estate()
+        .table(a, loaded=at(1), moved=at(1))
+        .table(b, loaded=at(5), moved=at(5))
+        .reads(b, "Sales.A")
+        .report(load_history=_evidence(stale))
+    )
+
+    (finding,) = about(report.load, LOAD_STALE_ANCESTOR)
+    assert finding.to_mapping()["detail"]["messages"] == [
+        {"severity": "warning", "code": LOAD_ANCESTOR_UNESTABLISHED, "message": said}
+    ]
+
+
+@weaver_test()
+def test_a_failed_validation_carries_its_rule_and_counts():
+    """The declared rule from TestDictionary, the counts the run recorded."""
+
+    from weaver.runtime.validation_result import TestResult
+
+    integrity = f"{RAW}/Sales.Integrity"
+    logged = _logged(
+        integrity,
+        task="test",
+        result=TestResult(missing_count=1, unexpected_count=3),
+    )
+    report = (
+        _Estate()
+        .validation(integrity, result="failed", ran=at(1), failure_count=4)
+        .report(load_history=_evidence(logged))
+    )
+
+    (finding,) = about(report.tests, TEST_FAILED)
+    detail = finding.to_mapping()["detail"]
+    assert detail["rule"] == {
+        "kind": "test",
+        "description": "A declared validation.",
+        "primary_key": [],
+    }
+    assert detail["counts"] == {
+        "failure_count": 4,
+        "missing_count": 1,
+        "unexpected_count": 3,
+    }
+    assert detail["error"] is None
+    assert finding.detail.summary() == "4 failing, 1 missing, 3 unexpected"
+
+
+@weaver_test()
+def test_a_validation_that_could_not_run_carries_its_error():
+    from weaver.runtime.validation_result import AssumptionResult
+
+    known = f"{RAW}/Sales.StatusIsKnown"
+    logged = _logged(
+        known,
+        task="test",
+        raised=True,
+        result=AssumptionResult(error_message="AnalysisException: no such column"),
+    )
+    report = (
+        _Estate()
+        .validation(known, kind="Assumption", result="error", ran=at(1))
+        .report(load_history=_evidence(logged))
+    )
+
+    (finding,) = about(report.tests, TEST_FAILED)
+    assert finding.detail.rule.kind == "assumption"
+    assert finding.detail.error.type == "AnalysisException"
+    assert finding.detail.counts == {}
+
+
+@weaver_test()
+def test_a_finding_with_nothing_recorded_has_no_detail():
+    """Pending never ran; a failure whose ``_.Log`` row was not read says nothing."""
+
+    report = (
+        _Estate()
+        .table(f"{RAW}/Tables/Sales.Order", result="pending")
+        .table(f"{RAW}/Tables/Sales.Line", loaded=at(1), result="failed")
+        .report()
+    )
+
+    assert {each.code: each.detail for each in report.load.findings} == {
+        LOAD_PENDING: None,
+        LOAD_FAILED: None,
+    }
+    assert all(
+        "detail" in each.to_mapping() and each.to_mapping()["detail"] is None
+        for each in report.findings
+    )
+
+
+@weaver_test()
+def test_evidence_is_the_row_the_current_status_was_written_with():
+    """Another workflow's row, or another target's row for the same name, is not it."""
+
+    order = f"{RAW}/Tables/Sales.Order"
+    earlier = _dispatch_failure(order) | {"workflow_id": "workflow-0"}
+    elsewhere = _dispatch_failure(order) | {
+        "target_name": "Other_LH",
+        "message": "elsewhere",
+        "details": None,
+    }
+    report = (
+        _Estate()
+        .table(order, loaded=at(1), result="error")
+        .report(load_history=_evidence(earlier, _dispatch_failure(order), elsewhere))
+    )
+
+    (finding,) = about(report.load, LOAD_FAILED)
+    assert finding.detail.error.message == "KeyError: 'Region'"
+
+
+@weaver_test()
+def test_a_mirrored_objects_evidence_comes_from_the_catalogue_it_mirrors():
+    customer = f"{REPORTING}/Sales.Customer"
+    estate = _Estate().table(customer, loaded=at(1)).mirrors(customer, physical="view")
+    source = _source((customer, "error", at(1)))
+    logged = _dispatch_failure(customer) | {
+        "target_type": "Warehouse",
+        "target_name": "Prod_WH",
+    }
+
+    report = estate.report(
+        source=Catalogue(rows=source.rows, load_history=_evidence(logged))
+    )
+
+    (finding,) = about(report.load, LOAD_FAILED)
+    assert finding.detail.error.type == "KeyError"
+
+
+@weaver_test()
+def test_recorded_text_is_scrubbed_before_it_is_reported():
+    from weaver.run.result import RunFailure
+
+    order = f"{RAW}/Tables/Sales.Order"
+    workspace = "0f5e3c1a-2b4d-4e6f-8a9b-1c2d3e4f5a6b"
+    text = (
+        f"FileNotFoundError: abfss://{workspace}@onelake.dfs.fabric.microsoft.com/"
+        "Raw.Lakehouse/Files/in.csv?sig=abc123&se=2026"
+    )
+    logged = _logged(order, raised=True, result=RunFailure(text))
+    report = (
+        _Estate()
+        .table(order, loaded=at(1), result="error")
+        .report(load_history=_evidence(logged))
+    )
+
+    (finding,) = about(report.load, LOAD_FAILED)
+    assert finding.detail.error.message == "FileNotFoundError: <path>"
+    import json
+
+    published = json.dumps(report.to_mapping())
+    assert workspace not in published and "sig=abc123" not in published

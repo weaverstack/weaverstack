@@ -312,9 +312,6 @@ def test_dry_run_shows_pruned_procedures_as_destructive_drops(tmp_path):
         change["name"] for action in pruned for change in action["physical_changes"]
     } == OLD_PROCEDURES | set(HAND_WRITTEN)
     assert all(a["classification"] == "drop" and a["destructive"] for a in pruned)
-    described = preview.describe()
-    for name in OLD_PROCEDURES | set(HAND_WRITTEN):
-        assert f"drop: {pruned[0]['target_id']}/stored_procedure/{name}" in described
 
 
 @weaver_test()

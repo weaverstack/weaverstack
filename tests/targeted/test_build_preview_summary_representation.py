@@ -1,10 +1,11 @@
 """The dry-run summary states what a Build changes physically and what it loses.
 
-Classification is a core function over the preview mapping; the CLI only
-formats it. The full per-action listing stays behind ``--verbose``.
+Classification is a core function over the preview mapping, and the text is the
+shared dry-run frame; the CLI only prints ``BuildPreview.summary()``.
 """
 
 import importlib
+import re
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -22,12 +23,12 @@ from test_procedure_prune_install import (
     _plan,
 )
 
-from weaver.build_bundle.preview import physical_summary
+from weaver.build_bundle.preview import physical_summary, plan_frame
 from weaver.catalogue.state import Catalogue
 from weaver.declaration import parse_item_repository
-from weaver.errors import CommandError
+from weaver.dry_run import NAME_LIMIT, render_plan
 from weaver.locations import Location
-from weaver_cli.main import SUMMARY_NAME_LIMIT, build_parser
+from weaver_cli.main import build_parser
 
 LAKEHOUSE = "Lakehouse-Sales--lakehouse-Sales_LH"
 WAREHOUSE = "Warehouse-Reporting--warehouse-Reporting_WH"
@@ -56,20 +57,22 @@ def edited(tmp_path):
 def test_rebuilt_tables_and_folders_lose_data_and_replaced_views_update(tmp_path):
     summary = physical_summary(edited(tmp_path).to_mapping())
     sales = groups(summary, "Sales_LH")
-    assert sales[("drop_data", "table", "rebuilt")] == ["DWG.Customer", "DWG.Summary"]
+    assert sales[("dropped_data", "table", "rebuilt")] == [
+        "DWG.Customer",
+        "DWG.Summary",
+    ]
     # Weaver regenerates its runtime load code; only the authored folder loses data.
-    assert sales[("drop_data", "folder", "rebuilt")] == ["Raw.CustomerCsv"]
-    assert sales[("update", "folder", None)] == ["_.Load"]
-    assert sales[("update", "view", None)] == ["DWG.ActiveCustomer"]
-    assert "_.Bookmark" in sales[("update", "runtime_reference", None)]
+    assert sales[("dropped_data", "folder", "rebuilt")] == ["Raw.CustomerCsv"]
+    assert sales[("updated", "folder", None)] == ["_.Load"]
+    assert sales[("updated", "view", None)] == ["DWG.ActiveCustomer"]
+    assert "_.Bookmark" in sales[("updated", "runtime_reference", None)]
     reporting = groups(summary, "Reporting_WH")
-    assert reporting[("drop_data", "table", "rebuilt")] == ["Sales.Customer"]
-    assert "Sales.Live" in reporting[("update", "view", None)]
-    assert reporting[("update", "stored_procedure", None)]
+    assert reporting[("dropped_data", "table", "rebuilt")] == ["Sales.Customer"]
+    assert "Sales.Live" in reporting[("updated", "view", None)]
+    assert reporting[("updated", "stored_procedure", None)]
     # A dropped and recreated object is one entry, never also a create.
-    assert summary["counts"]["create"] == 0
-    assert summary["counts"]["drop_data"] == 4
-    assert summary["certification"]["withdraw_before_work"] == 26
+    assert summary["counts"]["created"] == 0
+    assert summary["counts"]["dropped_data"] == 4
 
 
 @weaver_test()
@@ -95,9 +98,9 @@ def test_new_estate_summary_only_creates(tmp_path):
     result = preview(repository, tmp_path / "plan", Catalogue({}), inventories=empty)
     summary = physical_summary(result.to_mapping())
     counts = summary["counts"]
-    assert counts["create"] and not counts["drop_data"]
-    assert not counts["drop_definition"]
-    assert "DWG.Customer" in groups(summary, "Sales_LH")[("create", "table", None)]
+    assert counts["created"] and not counts["dropped_data"]
+    assert not counts["dropped_definition"]
+    assert "DWG.Customer" in groups(summary, "Sales_LH")[("created", "table", None)]
 
 
 @weaver_test()
@@ -117,7 +120,7 @@ def test_removed_table_is_data_lost_without_rebuild(tmp_path):
     repository = parse_item_repository(Location(str(tmp_path / "repo")))
     result = preview(repository, tmp_path / "plan", catalogue, inventories=found)
     sales = groups(physical_summary(result.to_mapping()), "Sales_LH")
-    assert "DWG.Summary" in sales[("drop_data", "table", "removed")]
+    assert "DWG.Summary" in sales[("dropped_data", "table", "removed")]
 
 
 @weaver_test()
@@ -130,7 +133,7 @@ def test_pruned_procedures_are_definition_only_drops(tmp_path):
     )
     summary = physical_summary(planned.to_mapping())
     dropped = groups(summary, "Reporting_WH")[
-        ("drop_definition", "stored_procedure", None)
+        ("dropped_definition", "stored_procedure", None)
     ]
     assert set(dropped) == OLD_PROCEDURES | set(HAND_WRITTEN)
     assert not [
@@ -138,7 +141,7 @@ def test_pruned_procedures_are_definition_only_drops(tmp_path):
         for item in summary["items"]
         for g in item["groups"]
         if g["object_kind"] == "stored_procedure"
-        and g["category"] != "drop_definition"
+        and g["category"] != "dropped_definition"
         and set(g["names"]) & set(dropped)
     ]
 
@@ -218,16 +221,11 @@ def test_shortcut_removal_and_materialisation_retain_their_source():
     )
     sales = groups(summary, "Sales_LH")
     assert sales == {
-        ("drop_definition", "table", "shortcut"): ["Raw.Borrowed"],
-        ("materialise", "table", None): ["Raw.Kept"],
-        ("protected", "table", None): ["Raw.Kept"],
+        ("dropped_definition", "table", "shortcut"): ["Raw.Borrowed"],
+        ("materialised", "table", None): ["Raw.Kept"],
+        ("kept", "table", None): ["Raw.Kept"],
     }
     assert summary["protected_dropped"] == []
-    assert summary["certification"] == {
-        "withdraw_before_work": 1,
-        "publish_after_success": 0,
-    }
-    assert summary["validation_definitions"] == {"publish": 1, "remove": 0}
 
 
 @weaver_test()
@@ -245,9 +243,9 @@ def test_runtime_folder_removal_is_definition_only_and_authored_folder_loses_dat
         )
     )
     assert groups(summary, "Sales_LH") == {
-        ("drop_data", "folder", "removed"): ["Raw.Old"],
-        ("drop_definition", "folder", None): ["_.Load"],
-        ("drop_definition", "folder_schema", None): ["_"],
+        ("dropped_data", "folder", "removed"): ["Raw.Old"],
+        ("dropped_definition", "folder", None): ["_.Load"],
+        ("dropped_definition", "folder_schema", None): ["_"],
     }
 
 
@@ -261,6 +259,13 @@ def test_a_protected_object_reached_by_a_removal_is_named():
         )
     )
     assert summary["protected_dropped"] == ["Lakehouse/Sales/Tables/Raw.Kept"]
+    # It stays with the drop that reaches it, never also kept.
+    (group,) = summary["items"][0]["groups"]
+    assert (group["category"], group["names"], group["protected"]) == (
+        "dropped_data",
+        ["Raw.Kept"],
+        ["Raw.Kept"],
+    )
 
 
 @weaver_test()
@@ -268,46 +273,187 @@ def test_semantic_model_deployment_is_an_update_that_may_purge_model_data():
     deployed = action("semantic_model", target="semantic")
     summary = physical_summary(mapping([deployed]))
     assert groups(summary, "Sales_Model") == {
-        ("update", "semantic_model", "model_data"): ["Sales_Model"]
+        ("updated", "semantic_model", "model_data"): ["Sales_Model"]
     }
 
 
-def fake_preview(preview_mapping):
-    return SimpleNamespace(
-        to_mapping=lambda: preview_mapping,
-        plan=SimpleNamespace(
-            execution=SimpleNamespace(workspace_name="Demo"), bundle_id="abc"
-        ),
+def text(preview_mapping):
+    return render_plan(plan_frame(preview_mapping, "Demo"))
+
+
+#: A shouted keyword, as in "DROP" or "CREATE".
+SHOUTED = re.compile(r"\b[A-Z]{3,}\b")
+
+
+def shouted(output):
+    """Shouted words outside the object names listed under each count."""
+
+    return [
+        word
+        for line in output.splitlines()
+        if not line.startswith("      ")
+        for word in SHOUTED.findall(line)
+    ]
+
+
+@weaver_test()
+def test_edited_estate_reads_as_the_shared_frame(tmp_path):
+    output = edited(tmp_path).summary()
+    lines = output.splitlines()
+    assert lines[0] == "Build plan (dry run) — Workspace Demo"
+    assert "Lakehouse/Sales → Sales_LH" in lines
+    assert "  Drop, data lost" in lines
+    assert "    2 tables, recreated empty for the next load to refill" in lines
+    assert "    1 folder, recreated empty for the next load to refill" in lines
+    assert "      Raw.CustomerCsv" in lines
+    # Weaver's `_` objects are machinery: never named, counted or summarised.
+    assert "_.Load" not in output and "_.Bookmark" not in output
+    assert "runtime" not in output and "Weaver" not in output
+    assert re.search(r"^  Drop, data lost +4$", output, re.MULTILINE)
+    assert lines[-3:] == [
+        "Run weaver build without --dry-run to apply this plan, "
+        "then weaver load to refill what it empties.",
+        "Nothing was changed.",
+        "--json gives every action.",
+    ]
+    for noise in (
+        "Objects ",
+        "certification",
+        "Certification",
+        "Bundle",
+        "runtime compatibility",
+        "determined at execution",
+        "--verbose",
+        "Tables/",
+        "Files/",
+        "load:",
+        "refresh:",
+        "succeeded",
+        "validated",
+        "passed",
+    ):
+        assert noise not in output, noise
+    assert not shouted(output)
+    assert str(edited(tmp_path / "again")) == output.replace(
+        str(tmp_path), str(tmp_path / "again")
     )
 
 
 @weaver_test()
-def test_cli_summary_caps_names_and_hides_catalogue_decisions(capsys):
-    cli = importlib.import_module("weaver_cli.main")
-    count = SUMMARY_NAME_LIMIT + 3
-    views = [("add", "view", f"DWG.V{n:02d}", "create") for n in range(count)]
-    cli._print_build_summary(fake_preview(mapping([action("build_view", *views)])))
-    output = capsys.readouterr().out
-    assert "Lakehouse/Sales → Sales_LH" in output
-    assert f"  CREATE\n    {count} views\n      DWG.V00\n" in output
-    assert f"DWG.V{SUMMARY_NAME_LIMIT - 1:02d}" in output
-    assert f"DWG.V{SUMMARY_NAME_LIMIT:02d}" not in output
-    assert "      and 3 more" in output
-    assert "Certification" not in output and "Validation definition" not in output
-    assert (
-        "1 certifications withdrawn, 0 published, 0 removed; "
-        "1 validation definitions published, 0 removed"
-    ) in output
-    assert "none dropped" in output and "--json" in output
+def test_a_whole_plan_no_op_says_so_without_totals(tmp_path):
+    repository = full_estate(tmp_path / "repo")
+    output = preview(
+        repository, tmp_path / "plan", installed_catalogue(repository)
+    ).summary()
+    assert "\nNo changes.\n" in output and "Totals" not in output
+    assert "objects left out (unchanged or not selected)." in output
+    assert "without --dry-run" not in output
+    assert output.endswith("Nothing was changed.\n--json gives every action.")
 
 
-@pytest.mark.parametrize("verbose", [False, True])
 @weaver_test()
-def test_cli_verbose_restores_the_full_listing(tmp_path, monkeypatch, capsys, verbose):
+def test_summary_caps_names_and_counts_first():
+    count = NAME_LIMIT + 3
+    views = [("add", "view", f"DWG.V{n:02d}", "create") for n in range(count)]
+    output = text(mapping([action("build_view", *views)]))
+    assert "Lakehouse/Sales → Sales_LH" in output
+    assert f"  Create\n    {count} views\n      DWG.V00\n" in output
+    assert f"DWG.V{NAME_LIMIT - 1:02d}" in output
+    assert f"DWG.V{NAME_LIMIT:02d}" not in output
+    assert "      and 3 more" in output
+
+
+@weaver_test()
+def test_summary_says_what_shortcuts_materialisation_and_protection_keep():
+    output = text(
+        mapping(
+            [
+                action("drop_shortcut", ("remove", "table", "Raw.Borrowed", "drop")),
+                action(
+                    "materialise_mirror", ("add", "table", "Raw.Copied", "materialise")
+                ),
+            ],
+            prohibited=["Lakehouse/Sales/Tables/Raw.Kept"],
+            objects=[protected_object("Raw.Kept")],
+        )
+    )
+    assert "  Drop, definition only\n    1 table shortcut, source data kept" in output
+    assert "  Materialise (source kept)\n    1 table, copied from" in output
+    assert "  Keep\n    1 table, Prohibit rebuild\n      Raw.Kept\n" in output
+    assert "Raw.Kept (Prohibit rebuild)" not in output
+
+
+@weaver_test()
+def test_a_protected_object_a_removal_reaches_is_marked_in_its_drop_group():
+    output = text(
+        mapping(
+            [action("drop_table", ("remove", "table", "Raw.Kept", "drop"))],
+            prohibited=["Lakehouse/Sales/Tables/Raw.Kept"],
+            objects=[protected_object("Raw.Kept")],
+        )
+    )
+    assert (
+        "  Drop, data lost\n"
+        "    1 table, removed along with the data\n"
+        "      Raw.Kept (Prohibit rebuild)\n"
+    ) in output
+    assert "Keep" not in output and "would be dropped" not in output
+    # Nothing a removal empties is refilled.
+    assert "weaver load" not in output
+
+
+@weaver_test()
+def test_runtime_objects_stay_out_of_items_and_totals():
+    output = text(
+        mapping(
+            [
+                action(
+                    "prune_folder",
+                    ("remove", "folder", "_.Load", "drop"),
+                    ("remove", "folder_schema", "_", "drop"),
+                ),
+                action("build_file", ("add", "file", "_/Load/Files/X.py", "create")),
+            ]
+        )
+    )
+    assert "\nNo changes to the project's objects.\n" in output
+    assert "Sales_LH" not in output and "_.Load" not in output
+    assert "Totals" not in output and "runtime" not in output
+
+
+@weaver_test()
+def test_semantic_model_redeployment_says_model_data_may_clear():
+    output = text(mapping([action("semantic_model", target="semantic")]))
+    assert "SemanticModel/Sales → Sales_Model\n  Update\n    1 semantic model, " in (
+        output
+    )
+    assert "Power BI may clear model data until the next refresh" in output
+    # Only the totals the plan has; nothing is lost, so no zero line says so.
+    assert "\nTotals\n  Update      1\n" in output and "Drop" not in output
+
+
+@weaver_test()
+def test_left_out_counts_omitted_and_untouched_unchanged_objects():
+    untouched = {
+        "identity": "Lakehouse/Sales/Tables/DWG.Old",
+        "classification": "unchanged",
+        "selected_for_build": False,
+        "selected_for_drop": False,
+    }
+    deployed = dict(untouched, identity="x", selected_for_build=True)
+    preview_mapping = mapping([], objects=[untouched, deployed])
+    preview_mapping["omitted_nodes"] = [{"node_id": "y", "reason": "target_unbound"}]
+    assert physical_summary(preview_mapping)["left_out"] == 2
+    assert "2 objects left out (unchanged or not selected)." in text(preview_mapping)
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@weaver_test()
+def test_cli_prints_the_core_summary(tmp_path, monkeypatch, capsys, json_output):
     cli = importlib.import_module("weaver_cli.main")
     planned = edited(tmp_path)
     result = SimpleNamespace(
-        to_mapping=lambda: {},
+        to_mapping=lambda: {"preview": planned.to_mapping()},
         dry_run=True,
         preview=planned,
         succeeded=True,
@@ -324,21 +470,21 @@ def test_cli_verbose_restores_the_full_listing(tmp_path, monkeypatch, capsys, ve
     monkeypatch.setattr(cli, "_command_context", lambda workspace: {})
     monkeypatch.setattr(cli.weaver, "build", lambda *a, **k: result)
     args = build_parser().parse_args(
-        ["build", str(tmp_path), "--dry-run"] + (["--verbose"] if verbose else [])
+        ["build", str(tmp_path), "--dry-run"] + (["--json"] if json_output else [])
     )
     assert cli.handle_build(args) == 0
     output = capsys.readouterr().out
-    assert ("Certification withdraw_before_work:" in output) is verbose
-    assert ("DROP, data lost" in output) is not verbose
-    assert "Build plan (dry run)" in output
+    if json_output:
+        assert "Build plan (dry run)" not in output and '"actions"' in output
+    else:
+        assert output == planned.summary() + "\n"
 
 
 @weaver_test()
-def test_cli_verbose_requires_dry_run(monkeypatch):
-    cli = importlib.import_module("weaver_cli.main")
-    monkeypatch.setattr(
-        cli, "_running_session", lambda *a, **k: pytest.fail("opened session")
-    )
-    args = build_parser().parse_args(["build", ".", "--verbose"])
-    with pytest.raises(CommandError, match="--verbose requires --dry-run"):
-        cli.handle_build(args)
+def test_build_has_no_verbose_flag(capsys):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["build", ".", "--dry-run", "--verbose"])
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["build", "--help"])
+    assert "--verbose" not in capsys.readouterr().out

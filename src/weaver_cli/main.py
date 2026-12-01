@@ -551,14 +551,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Inspect the Build plan without changing target state.",
     )
     build.add_argument(
-        "--verbose",
-        action="store_true",
-        help=(
-            "With --dry-run, list every planned action, certification and "
-            "validation definition instead of the physical summary."
-        ),
-    )
-    build.add_argument(
         "--bundle-only",
         action="store_true",
         help="Create a deployment bundle without installing it.",
@@ -2600,8 +2592,6 @@ def handle_build(args: argparse.Namespace) -> int:
         raise CommandError("--dry-run and --bundle-only cannot be combined")
     if args.bundle_path and not args.bundle_only:
         raise CommandError("--bundle-path requires --bundle-only")
-    if args.verbose and not args.dry_run:
-        raise CommandError("--verbose requires --dry-run")
     return _until_fixed(args, lambda: _build_once(args))
 
 
@@ -2631,7 +2621,7 @@ def _build_once(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        _print_build(result, verbose=args.verbose)
+        _print_build(result)
         for block in failure_blocks(result.errors):
             print()
             print(_indented(block), file=sys.stderr)
@@ -2658,12 +2648,9 @@ def _print_action_counts(report, *, indent: str = "  ") -> None:
         )
 
 
-def _print_build(result, *, verbose: bool = False) -> None:
+def _print_build(result) -> None:
     if result.dry_run:
-        if verbose:
-            print(result.preview.describe())
-        else:
-            _print_build_summary(result.preview)
+        print(result.preview.summary())
         return
     if result.installation and not result.installation_report.action_counts()["total"]:
         print("Installation")
@@ -2681,133 +2668,6 @@ def _print_build(result, *, verbose: bool = False) -> None:
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")
-
-
-#: Names listed per summary line; ``--json`` carries every name.
-SUMMARY_NAME_LIMIT = 10
-
-_KIND_NOUNS = {
-    "table": ("table", "tables"),
-    "view": ("view", "views"),
-    "folder": ("folder", "folders"),
-    "folder_schema": ("Files schema", "Files schemas"),
-    "file": ("file", "files"),
-    "stored_procedure": ("procedure", "procedures"),
-    "schema": ("schema", "schemas"),
-    "runtime_reference": ("runtime shortcut", "runtime shortcuts"),
-    "semantic_model": ("semantic model", "semantic models"),
-    "report": ("report", "reports"),
-}
-
-_SUMMARY_HEADINGS = {
-    "drop_data": "DROP, data lost",
-    "drop_definition": "DROP, definition only",
-    "create": "CREATE",
-    "update": "UPDATE",
-    "materialise": "MATERIALISE, source retained",
-    "protected": "PROTECTED, Prohibit rebuild",
-}
-
-_SUMMARY_DETAILS = {
-    ("drop_data", "rebuilt"): "emptied and recreated, refilled by the next load",
-    ("drop_data", "removed"): "removed with their content",
-    ("drop_definition", "shortcut"): "shortcuts removed; source data retained",
-    ("drop_definition", None): "removed",
-    ("update", "model_data"): "redeployed; Fabric may purge model data",
-    ("materialise", None): "copied from the mirror source",
-}
-
-
-def _summary_noun(kind: str, count: int) -> str:
-    singular, plural = _KIND_NOUNS.get(kind, (kind, f"{kind}s"))
-    return singular if count == 1 else plural
-
-
-def _print_build_summary(preview) -> None:
-    from weaver.build_bundle.preview import physical_summary
-
-    summary = physical_summary(preview.to_mapping())
-    print("Build plan (dry run)")
-    print(f"  Workspace  {preview.plan.execution.workspace_name}")
-    print(f"  Bundle     {_style(preview.plan.bundle_id, _DIM)}")
-    if summary["no_op"]:
-        print("  No changes")
-    for item in summary["items"]:
-        print()
-        heading = item["target"]
-        if item["item"]:
-            heading = f"{item['item']} → {item['target']}"
-        print(heading)
-        category = None
-        for group in item["groups"]:
-            if group["category"] != category:
-                category = group["category"]
-                text = _SUMMARY_HEADINGS[category]
-                if category == "drop_data":
-                    text = _style(text, _RED)
-                print(f"  {text}")
-            names = group["names"]
-            line = f"{len(names)} {_summary_noun(group['object_kind'], len(names))}"
-            detail = _SUMMARY_DETAILS.get((category, group["detail"]))
-            if detail:
-                line += f" {detail}"
-            print(f"    {line}")
-            for name in names[:SUMMARY_NAME_LIMIT]:
-                print(f"      {name}")
-            if len(names) > SUMMARY_NAME_LIMIT:
-                print(f"      and {len(names) - SUMMARY_NAME_LIMIT} more")
-    counts = summary["counts"]
-    dropped = summary["protected_dropped"]
-    print()
-    print("Totals")
-    rows = (
-        ("Data lost", counts["drop_data"]),
-        ("Definitions dropped", counts["drop_definition"]),
-        ("Created", counts["create"]),
-        ("Updated", counts["update"]),
-        ("Materialised", counts["materialise"]),
-    )
-    for label, count in rows:
-        print(f"  {label:<20}{count:>6}")
-    protection = (
-        _style(f"{len(dropped)} would be dropped: {', '.join(dropped)}", _RED)
-        if dropped
-        else "none dropped"
-    )
-    print(f"  {'Protected':<20}{counts['protected']:>6}  {protection}")
-    objects = summary["objects"]
-    print(
-        "  Objects  "
-        + ", ".join(
-            f"{objects.get(name, 0)} {name}"
-            for name in ("new", "changed", "impacted", "removed", "unchanged")
-        )
-        + (f", {objects['prohibited']} protected" if objects.get("prohibited") else "")
-    )
-    certification = summary["certification"]
-    definitions = summary["validation_definitions"]
-    print(
-        f"  Catalogue  {certification.get('withdraw_before_work', 0)} certifications "
-        f"withdrawn, {certification.get('publish_after_success', 0)} published, "
-        f"{certification.get('remove_on_publication', 0)} removed; "
-        f"{definitions.get('publish', 0)} validation definitions published, "
-        f"{definitions.get('remove', 0)} removed"
-    )
-    if summary["omitted"]:
-        print(
-            f"  Omitted  {summary['omitted']} repository objects left out of the "
-            "plan; --verbose gives each reason"
-        )
-    if summary["uncertain_actions"]:
-        print(
-            f"  {summary['uncertain_actions']} actions have effects determined "
-            "at execution"
-        )
-    print("  Execution runtime compatibility not checked")
-    print(
-        "--json writes the full plan; --verbose lists every action and catalogue "
-        "decision."
-    )
 
 
 def _print_install(report) -> None:

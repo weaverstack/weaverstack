@@ -7,6 +7,17 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from ..declaration.model import FILE_SHAPE, FILES, LAKEHOUSE, TABLES
+from ..dry_run import (
+    CREATED,
+    DROPPED_DATA,
+    DROPPED_DEFINITION,
+    KEPT,
+    MATERIALISED,
+    PROHIBIT_REBUILD,
+    UPDATED,
+    is_runtime,
+    render_plan,
+)
 from ..etl import ETL_SCHEMA
 from ..mutation.models import MutationPlan
 from ..mutation.serialization import freeze_value, thaw_value
@@ -19,20 +30,14 @@ from .models import (
     PRUNE_TABLE,
 )
 
-#: Summary categories, in presentation order.
-DROP_DATA = "drop_data"
-DROP_DEFINITION = "drop_definition"
-CREATE = "create"
-UPDATE = "update"
-MATERIALISE = "materialise"
-PROTECTED = "protected"
+#: Summary categories, in presentation order: the shared dry-run vocabulary.
 SUMMARY_CATEGORIES = (
-    DROP_DATA,
-    DROP_DEFINITION,
-    CREATE,
-    UPDATE,
-    MATERIALISE,
-    PROTECTED,
+    DROPPED_DATA,
+    DROPPED_DEFINITION,
+    CREATED,
+    UPDATED,
+    MATERIALISED,
+    KEPT,
 )
 #: Removals that delete stored content. A shortcut removal keeps its source, and
 #: a view, procedure, file or schema removal takes only a definition.
@@ -108,67 +113,15 @@ class BuildPreview(ReportAlias):
             "execution_runtime_checked": False,
         }
 
-    def describe(self) -> str:
-        mapping = self.to_mapping()
-        lines = [
-            "Build plan (dry run)",
-            f"  Workspace  {self.plan.execution.workspace_name}",
-            "  Targets",
-        ]
-        for target in self.plan.targets:
-            logical = (
-                f"{target.logical_item_type}/{target.logical_item_name}"
-                if target.logical_item_type
-                else target.id
-            )
-            lines.append(f"    {logical} → {target.display}")
-        if mapping["no_op"]:
-            lines.append("  No changes")
-        for obj in mapping["objects"]:
-            lines.append(
-                f"  {obj['classification']:<10} {obj['identity']}: {obj['reason']}"
-            )
-        for action in mapping["actions"]:
-            marker = " [destructive]" if action["destructive"] else ""
-            subject = action["resource_node_id"] or action["target_id"]
-            lines.append(
-                f"  {action['classification']:<10} {subject}"
-                f" ({action['kind']}){marker}: {action['description']}"
-            )
-            for change in action["physical_changes"]:
-                lines.append(
-                    f"    {change['classification']}: {change['target_id']}/"
-                    f"{change['object_kind']}/{change['name']}"
-                )
-            for consequence in action["consequences"]:
-                lines.append(f"    {consequence}")
-            if action["uncertainty"]:
-                lines.append(f"    Unknown: {action['uncertainty']}")
-            shape = action["table_shape"]
-            if shape and shape["declared_columns"] is not None:
-                lines.append(f"    Declared columns: {shape['declared_columns']}")
-        for name in ("runtime_state", "runtime_state_established"):
-            for state in mapping[name]:
-                lines.append(f"  {name}: {state['table']} {state['rows']}")
-        for when, identities in mapping["certification"].items():
-            for identity in identities:
-                lines.append(f"  Certification {when}: {identity}")
-        for when, definitions in mapping["validation_definitions"].items():
-            for definition in definitions:
-                lines.append(
-                    f"  Validation definition {when}: {definition['object_id']}"
-                )
-        for node in mapping["omitted_nodes"]:
-            lines.append(
-                f"  Omitted {node['node_id']}: {node.get('detail') or node['reason']}"
-            )
-        lines.extend(
-            (
-                "  Execution runtime compatibility not checked",
-                f"  Bundle  {self.plan.bundle_id}",
-            )
+    def summary(self) -> str:
+        """The dry-run text: what the Build changes, item by item."""
+
+        return render_plan(
+            plan_frame(self.to_mapping(), self.plan.execution.workspace_name)
         )
-        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.summary()
 
 
 def physical_summary(preview: Mapping) -> dict:
@@ -176,22 +129,28 @@ def physical_summary(preview: Mapping) -> dict:
 
     ``preview`` is :meth:`BuildPreview.to_mapping`. Every change to one physical
     object is merged first, so a table dropped and recreated is one data-losing
-    drop rather than a drop and a create. Categories:
+    drop rather than a drop and a create. Categories are the shared dry-run
+    vocabulary in :mod:`weaver.dry_run`:
 
-    - ``drop_data``: an authored table or folder whose content is deleted, never
+    - ``dropped_data``: an authored table or folder whose content is deleted, never
       Weaver's generated runtime folders under ``_``; ``detail`` is
       ``rebuilt`` when the build recreates it empty, otherwise ``removed``.
-    - ``drop_definition``: a view, procedure, file, schema or runtime reference
+    - ``dropped_definition``: a view, procedure, file, schema or runtime reference
       removed without replacement; ``detail`` is ``shortcut`` for a shortcut
       removal, whose source content is retained.
-    - ``create``: an object the target does not have.
-    - ``update``: a definition replaced or rewritten while content is kept,
+    - ``created``: an object the target does not have.
+    - ``updated``: a definition replaced or rewritten while content is kept,
       including a deployed semantic model (``detail`` ``model_data``, because
       Fabric may purge its data) or Report.
-    - ``materialise``: a mirror shortcut copied into the destination; the
+    - ``materialised``: a mirror shortcut copied into the destination; the
       source is retained.
-    - ``protected``: a Prohibit rebuild object. ``protected_dropped`` names any
-      such object that a removal would reach.
+    - ``kept``: a Prohibit rebuild object the Build would otherwise rebuild.
+
+    A Prohibit rebuild object that a removal reaches stays in its drop group,
+    and the group's ``protected`` lists its name. ``protected_dropped`` names
+    every such object by identity.
+
+    ``left_out`` counts the objects the plan does not touch.
     """
 
     plan = preview["plan"]
@@ -200,7 +159,8 @@ def physical_summary(preview: Mapping) -> dict:
 
     def fact(key):
         return facts.setdefault(
-            key, {"removals": set(), "adds": set(), "materialise": False}
+            key,
+            {"removals": set(), "adds": set(), "materialise": False, "ids": set()},
         )
 
     removed_identities = set()
@@ -222,24 +182,29 @@ def physical_summary(preview: Mapping) -> dict:
                 entry["removals"].add(action["kind"])
                 if change["object_id"]:
                     removed_identities.add(change["object_id"])
+                    entry["ids"].add(change["object_id"])
             else:
                 entry["adds"].add(change["classification"])
 
-    groups: dict[str, dict[tuple, list[str]]] = defaultdict(lambda: defaultdict(list))
-    for (target_id, kind, name), entry in facts.items():
-        category, detail = _summary_category(kind, name, entry)
-        groups[target_id][(category, kind, detail)].append(name)
-
     selection = plan.get("build_envelope", {}).get("selection", {})
     prohibited = set(selection.get("prohibited", ()))
+    groups: dict[str, dict[tuple, list[str]]] = defaultdict(lambda: defaultdict(list))
+    protected: dict[str, dict[tuple, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for (target_id, kind, name), entry in facts.items():
+        category, detail = _summary_category(kind, name, entry)
+        key = (category, kind, detail)
+        groups[target_id][key].append(name)
+        if entry["ids"] & prohibited:
+            protected[target_id][key].add(name)
+
     observed = plan.get("build_envelope", {}).get("observed_physical_types", {})
     for obj in preview["objects"]:
-        if obj["identity"] not in prohibited:
+        if obj["identity"] not in prohibited or obj["identity"] in removed_identities:
             continue
         kind = observed.get(obj["identity"]) or (
             "folder" if obj["physical_area"] == FILES else "table"
         )
-        groups[obj["target_id"]][(PROTECTED, kind, None)].append(obj["physical_name"])
+        groups[obj["target_id"]][(KEPT, kind, None)].append(obj["physical_name"])
 
     order = {category: n for n, category in enumerate(SUMMARY_CATEGORIES)}
     items = []
@@ -262,6 +227,10 @@ def physical_summary(preview: Mapping) -> dict:
                         "object_kind": kind,
                         "detail": detail,
                         "names": sorted(names, key=str.casefold),
+                        "protected": sorted(
+                            protected[target_id][(category, kind, detail)],
+                            key=str.casefold,
+                        ),
                     }
                     for (category, kind, detail), names in sorted(
                         groups[target_id].items(),
@@ -282,18 +251,100 @@ def physical_summary(preview: Mapping) -> dict:
         "items": items,
         "protected_dropped": sorted(prohibited & removed_identities),
         "counts": {category: counts[category] for category in SUMMARY_CATEGORIES},
-        "objects": dict(Counter(obj["classification"] for obj in preview["objects"])),
-        "certification": {
-            when: len(identities)
-            for when, identities in preview["certification"].items()
-        },
-        "validation_definitions": {
-            when: len(definitions)
-            for when, definitions in preview["validation_definitions"].items()
-        },
-        "omitted": len(preview["omitted_nodes"]),
-        "uncertain_actions": sum(1 for a in preview["actions"] if a["uncertainty"]),
+        # Unchanged objects nothing selected, and objects of unbound items.
+        "left_out": len(preview["omitted_nodes"])
+        + sum(
+            1
+            for obj in preview["objects"]
+            if obj["classification"] == "unchanged"
+            and not obj.get("selected_for_build")
+            and not obj.get("selected_for_drop")
+        ),
         "no_op": preview["no_op"],
+    }
+
+
+#: What each group says beside its count, including what it keeps.
+_DETAILS = {
+    (DROPPED_DATA, "rebuilt"): "recreated empty for the next load to refill",
+    (DROPPED_DATA, "removed"): "removed along with the data",
+    (DROPPED_DEFINITION, "shortcut"): "source data kept",
+    (UPDATED, "model_data"): "redeployed; Power BI may clear model data until "
+    "the next refresh",
+    (MATERIALISED, None): "copied from the mirror source",
+    (KEPT, None): PROHIBIT_REBUILD,
+}
+
+
+def plan_frame(preview: Mapping, workspace: str | None) -> dict:
+    """The shared dry-run structure for a Build preview mapping.
+
+    Weaver's own ``_`` objects are left out of the items and the totals.
+    """
+
+    summary = physical_summary(preview)
+    items = []
+    totals = dict.fromkeys(SUMMARY_CATEGORIES, 0)
+    refilled = 0
+    for item in summary["items"]:
+        groups = []
+        for group in item["groups"]:
+            category, kind, detail = (
+                group["category"],
+                group["object_kind"],
+                group["detail"],
+            )
+            if kind == "runtime_reference":
+                continue
+            authored = [name for name in group["names"] if not is_runtime(name)]
+            if not authored:
+                continue
+            totals[category] += len(authored)
+            if detail == "rebuilt":
+                refilled += len(authored)
+            text = _DETAILS.get((category, detail))
+            if category == UPDATED and kind in _CONTENT_KINDS:
+                text = "content kept"
+            # A Prohibit rebuild object a removal reaches leads its group, so the
+            # name cap never hides it.
+            protected = set(group["protected"])
+            names = [f"{name} ({PROHIBIT_REBUILD})" for name in group["protected"]]
+            names += [name for name in authored if name not in protected]
+            groups.append(
+                {
+                    "consequence": category,
+                    "kind": f"{kind}_shortcut" if detail == "shortcut" else kind,
+                    "detail": text,
+                    "names": names,
+                }
+            )
+        if groups:
+            items.append(
+                {"item": item["item"], "target": item["target"], "groups": groups}
+            )
+    notes = []
+    if summary["left_out"]:
+        notes.append(
+            f"{summary['left_out']} "
+            f"{'object' if summary['left_out'] == 1 else 'objects'} "
+            "left out (unchanged or not selected)."
+        )
+    next_action = None
+    if not summary["no_op"]:
+        next_action = "Run weaver build without --dry-run to apply this plan"
+        if refilled:
+            next_action += ", then weaver load to refill what it empties"
+        next_action += "."
+    return {
+        "command": "Build",
+        "workspace": workspace,
+        "items": items,
+        "empty": "No changes."
+        if summary["no_op"]
+        else "No changes to the project's objects.",
+        "totals": totals,
+        "notes": notes,
+        "next": next_action,
     }
 
 
@@ -309,18 +360,18 @@ def _runtime_folder(kind, name) -> bool:
 def _summary_category(kind, name, entry) -> tuple[str, str | None]:
     removals, adds = entry["removals"], entry["adds"]
     if entry["materialise"]:
-        return MATERIALISE, None
+        return MATERIALISED, None
     if (
         removals & _CONTENT_REMOVALS
         and kind in _CONTENT_KINDS
         and not _runtime_folder(kind, name)
     ):
-        return DROP_DATA, "rebuilt" if adds else "removed"
+        return DROPPED_DATA, "rebuilt" if adds else "removed"
     if removals and not adds:
-        return DROP_DEFINITION, "shortcut" if removals == {DROP_SHORTCUT} else None
+        return DROPPED_DEFINITION, "shortcut" if removals == {DROP_SHORTCUT} else None
     if "create" in adds and not removals:
-        return CREATE, None
-    return UPDATE, "model_data" if kind == "semantic_model" else None
+        return CREATED, None
+    return UPDATED, "model_data" if kind == "semantic_model" else None
 
 
 def _physical_key(change, target_kinds):

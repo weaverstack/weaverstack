@@ -1503,6 +1503,17 @@ def _validate_columns(
             f"Primary key must not name Identity column {identity!r}. Key on the "
             "business column that identifies a row across loads."
         )
+    # The engine assigns the identity on insert, so it never takes part in
+    # change detection and naming it there would mean nothing.
+    for key, columns in (
+        ("Comparison columns", comparison),
+        ("Comparison exclusions", exclusions),
+    ):
+        if identity is not None and identity in columns:
+            raise MetadataError(
+                f"{key} must not name Identity column {identity!r}. Change "
+                f"detection never compares it; remove it from {key}."
+            )
 
     if not declared_columns:
         # A SQL object takes its shape from its query; checked at build instead.

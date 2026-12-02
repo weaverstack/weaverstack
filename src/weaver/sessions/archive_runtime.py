@@ -357,7 +357,8 @@ def _progress_writer(location):
     """Publish each action's start and end for the desktop that submitted the plan.
 
     The file is rewritten beside execution in the invocation's own carrier
-    directory, so a write never delays an action or changes an outcome.
+    directory, so a write never delays an action or changes an outcome. The
+    last write follows the run, so stopping publishes every observed record.
     """
 
     if location is None:
@@ -381,24 +382,30 @@ def _progress_writer(location):
             with lock:
                 records.append(record)
 
-    def write():
-        written = 0
-        while not done.wait(PROGRESS_INTERVAL):
-            with lock:
-                snapshot = list(records)
-            if len(snapshot) == written:
-                continue
-            try:
-                fs.put(location, json.dumps(snapshot), True)
-                written = len(snapshot)
-            except Exception:  # noqa: BLE001 - progress never changes an outcome
-                pass
+    written = 0
 
-    writer = threading.Thread(target=write, name="weaver-progress", daemon=True)
+    def write():
+        nonlocal written
+        with lock:
+            snapshot = list(records)
+        if len(snapshot) == written:
+            return
+        try:
+            fs.put(location, json.dumps(snapshot), True)
+            written = len(snapshot)
+        except Exception:  # noqa: BLE001 - progress never changes an outcome
+            pass
+
+    def keep_writing():
+        while not done.wait(PROGRESS_INTERVAL):
+            write()
+
+    writer = threading.Thread(target=keep_writing, name="weaver-progress", daemon=True)
     writer.start()
 
     def stop():
         done.set()
         writer.join(PROGRESS_INTERVAL * 5)
+        write()
 
     return observe, stop

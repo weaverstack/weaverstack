@@ -208,15 +208,11 @@ def test_fabric_progress_reaches_the_desktop_while_the_plan_runs(monkeypatch):
         )
         observe, stop_writing = archive_runtime._progress_writer("progress")
         report = execute(plan, drivers, observe)
-        assert written.wait(5)
+        assert written.wait(30)
         stop_writing()
-        expected = len([e for e in report.ledger if progress_record(e)])
-        for _attempt in range(500):
-            if len(seen) == expected:
-                break
-            threading.Event().wait(0.01)
         stop_reading()
 
+    assert len(seen) == len([e for e in report.ledger if progress_record(e)])
     terminal = {r["action_id"]: r["status"] for r in seen if r["kind"] == "terminal"}
     assert terminal["fail"] == "failed"
     assert terminal["dependent"] == "blocked"

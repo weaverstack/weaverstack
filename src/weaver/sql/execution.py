@@ -264,35 +264,46 @@ class PooledSqlExecutor:
 
         A failure, or a caller that stops early, rolls back and discards the
         connection, so an unread result or open transaction is never reused.
+        The cursor closes before the rollback: a connection still holding an
+        unread result refuses the rollback as busy.
         """
 
         with self.pool.lease() as lease:
             connection = lease.connection
             cursor = None
+
+            def close_cursor() -> None:
+                nonlocal cursor
+                if cursor is None:
+                    return
+                closing, cursor = cursor, None
+                try:
+                    closing.close()
+                except Exception:
+                    lease.discard()
+
+            def abandon() -> None:
+                lease.discard()
+                close_cursor()
+                _rollback(connection)
+
             try:
                 cursor = connection.cursor()
                 yield connection, cursor
             except SqlError:
-                lease.discard()
-                _rollback(connection)
+                abandon()
                 raise
             except Exception as exc:
-                lease.discard()
-                _rollback(connection)
+                abandon()
                 error = SqlOutcomeUnknown if _response_lost(exc) else SqlExecutionError
                 raise error(
                     f"{operation} failed on {self.pool.endpoint}: {exc}"
                 ) from exc
             except BaseException:
-                lease.discard()
-                _rollback(connection)
+                abandon()
                 raise
             finally:
-                if cursor is not None:
-                    try:
-                        cursor.close()
-                    except Exception:
-                        lease.discard()
+                close_cursor()
 
     def close(self) -> None:
         if self.owns_pool:

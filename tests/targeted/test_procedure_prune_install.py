@@ -115,11 +115,20 @@ OLD_PROCEDURES = {
 }
 
 
-def _plan(repository, tmp_path: Path, *, installed, catalogue_from, strays=True):
+def _plan(
+    repository,
+    tmp_path: Path,
+    *,
+    installed,
+    catalogue_from,
+    strays=True,
+    schemas=(),
+):
     """Plan ``repository`` against the Warehouse ``installed`` left.
 
-    ``strays`` adds the hand-written procedures. The fixed entry points are
-    always there.
+    ``strays`` adds the hand-written procedures, and ``schemas`` schemas the
+    Warehouse holds that nothing declares. The fixed entry points are always
+    there.
     """
 
     bindings = item_bindings((WAREHOUSE, PHYSICAL))
@@ -136,6 +145,7 @@ def _plan(repository, tmp_path: Path, *, installed, catalogue_from, strays=True)
     )
     warehouse = replace(
         warehouse,
+        schemas=tuple(sorted({*warehouse.schemas, *schemas})),
         procedures=tuple(
             sorted(
                 set(warehouse.procedures)
@@ -378,3 +388,99 @@ def test_a_procedure_in_an_engine_schema_is_outside_the_prune_scope():
     )
 
     assert seen.procedures == ("_.RefreshCache",)
+
+
+#: Hand-written names a Warehouse accepts that reduce to one readable slug, or
+#: hold characters no payload filename may.
+AWKWARD = (
+    "_.My Proc",
+    "_.My-Proc",
+    "_.A:B",
+    "_.A-B",
+    'Sales.Odd\\..\\*?<>|"Name',
+    "Sales.Odd----Name",
+    "Sales.Bracket]Name",
+)
+
+
+def _awkward_stage(tmp_path: Path):
+    from factories import bound_target, target_inventory
+
+    from weaver.build_bundle.prune import warehouse_prune_stage
+
+    return warehouse_prune_stage(
+        _before(tmp_path),
+        set(),
+        item=item_id(WAREHOUSE),
+        target=bound_target(
+            kind="warehouse",
+            item_id=PHYSICAL,
+            logical_item_name="Reporting",
+            logical_item_type="Warehouse",
+        ),
+        inventory=target_inventory(
+            kind="warehouse",
+            target_name=PHYSICAL,
+            schemas=("Sales", "_"),
+            procedures=AWKWARD,
+        ),
+    )
+
+
+@weaver_test()
+def test_procedures_whose_names_share_a_slug_keep_distinct_actions_and_payloads(
+    tmp_path,
+):
+    import re
+
+    stage = _awkward_stage(tmp_path)
+    actions = [
+        a for b in stage.batches for a in b.actions if a.kind == "prune_procedure"
+    ]
+
+    assert len(actions) == len(AWKWARD)
+    assert len({a.id for a in actions}) == len(AWKWARD)
+    assert len({a.payload for a in actions}) == len(AWKWARD)
+    for action in actions:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+", action.payload), action.payload
+        assert ".." not in action.payload
+
+
+@weaver_test()
+def test_a_pruned_procedures_statement_quotes_its_exact_name(tmp_path):
+    stage = _awkward_stage(tmp_path)
+    statements = {
+        stage.payloads[a.payload].decode("utf-8").strip()
+        for b in stage.batches
+        for a in b.actions
+        if a.kind == "prune_procedure"
+    }
+
+    assert statements == {
+        "drop procedure if exists [_].[My Proc];",
+        "drop procedure if exists [_].[My-Proc];",
+        "drop procedure if exists [_].[A:B];",
+        "drop procedure if exists [_].[A-B];",
+        'drop procedure if exists [Sales].[Odd\\..\\*?<>|"Name];',
+        "drop procedure if exists [Sales].[Odd----Name];",
+        "drop procedure if exists [Sales].[Bracket]]Name];",
+    }
+
+
+@weaver_test()
+def test_a_schema_prune_waits_for_the_runtime_procedures_removed_from_it(tmp_path):
+    """A Warehouse refuses to drop a schema that still holds a procedure."""
+
+    bundle, _preview = _plan(
+        _after(tmp_path),
+        tmp_path,
+        installed=_before(tmp_path),
+        catalogue_from=_before(tmp_path / "claims"),
+        schemas=("Legacy",),
+    )
+    actions = {action.id: action for _s, _b, action in bundle.plan.actions()}
+    removals = {i for i, a in actions.items() if a.kind == "drop_procedure"}
+    (schema,) = [a for a in actions.values() if a.kind == "prune_schema"]
+
+    assert removals
+    assert removals <= set(schema.depends_on)

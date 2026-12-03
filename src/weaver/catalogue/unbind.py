@@ -1,8 +1,9 @@
 """Delete a catalogue's claims for explicitly named physical targets.
 
-A claim is the item's Installation, its dictionary and Registry rows, and its
-current runtime state (Bookmark, LoadStatus, TestStatus). History (Log and
-LoadStatistic) stays unless the caller prunes it too.
+A claim is the item's Installation, its dictionary and Registry rows, what it
+borrows from a mirrored catalogue (Mirror), and its current runtime state
+(Bookmark, LoadStatus, TestStatus). History (Log and LoadStatistic) stays unless
+the caller prunes it too.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from .tables import (
     HISTORY_TABLES,
     INSTALLATION,
     LOG,
+    MIRROR,
     REGISTRY,
 )
 from .tsql import identifier, literal, qualified_name
@@ -114,9 +116,16 @@ def plan_claim_deletion(
     runtime_deletes = tuple(
         render_delete_scope(table, scope=scope) for table, scope in scoped.items()
     )
+    # A catalogue holds Mirror only once it has been a mirror. Left behind, an
+    # unbound item's rows would still send Health to the source it borrowed from.
+    borrowed = (
+        (render_delete_scope(MIRROR, scope=claimed),)
+        if catalogue.columns_of(MIRROR) is not None
+        else ()
+    )
     # Registry goes first so nothing stays certified; runtime state follows it,
-    # then the dictionaries and Installation.
-    statements = (*pruned[:1], *runtime_deletes, *pruned[1:])
+    # then what the item borrowed, the dictionaries and Installation.
+    statements = (*pruned[:1], *runtime_deletes, *borrowed, *pruned[1:])
     semantic_scopes = tuple(
         scope for scope in scopes if scope.item_type == SEMANTIC_MODEL
     )

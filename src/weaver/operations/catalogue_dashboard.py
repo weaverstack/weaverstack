@@ -155,7 +155,9 @@ def dashboard_frame(result: CatalogueDashboardResult) -> dict:
         "workspace": result.workspace,
         "items": items,
         "warnings": warnings,
-        "next": "Run weaver catalogue-dashboard without --dry-run to deploy it.",
+        "next": "Run weaver catalogue-dashboard"
+        + (" --ImportMode" if imported else "")
+        + " without --dry-run to deploy it.",
     }
 
 

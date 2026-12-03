@@ -196,6 +196,44 @@ def test_a_dry_run_reads_as_the_shared_plan_frame():
 
 
 @weaver_test()
+def test_creating_an_import_model_says_to_connect_first_and_repeats_the_flag():
+    text = _planned(mode="import").summary()
+
+    assert "  Create\n    1 semantic model, refreshed after deployment\n" in text
+    assert "imported into the model, never changed" in text
+    assert "create a cloud connection to each before deploying." in text
+    assert "Updating the model clears" not in text
+    assert (
+        "Run weaver catalogue-dashboard --ImportMode without --dry-run to deploy it."
+    ) in text
+
+
+@weaver_test()
+def test_more_catalogues_than_the_name_limit_end_in_a_count():
+    from dataclasses import replace
+
+    from weaver.dry_run import NAME_LIMIT
+
+    many = tuple(f"Team{n:02d}/Warehouse/Weaver" for n in range(NAME_LIMIT + 2))
+    text = replace(_planned(mode="import"), catalogues=many).summary()
+
+    assert f"    {NAME_LIMIT + 2} catalogues, imported into the model" in text
+    assert f"Team{NAME_LIMIT - 1:02d}/Warehouse/Weaver" in text
+    assert f"Team{NAME_LIMIT:02d}/Warehouse/Weaver" not in text
+    assert "      and 2 more\n" in text
+
+
+@weaver_test()
+def test_an_executed_dashboard_deployment_never_reads_as_a_plan():
+    from dataclasses import replace
+
+    executed = replace(_planned(), dry_run=False)
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
+
+
+@weaver_test()
 def test_updating_an_import_model_says_its_data_is_imported_again():
     text = _planned(mode="import", status="updated").summary()
 

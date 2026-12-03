@@ -489,12 +489,27 @@ def test_a_dry_run_that_would_publish_says_so_and_names_the_example(tmp_path):
 
     assert "2 files, including the Sales example's source: README.md" in text
     assert "Environment Weaver would be published" in text
-    assert "--publish-environment" not in text
+    # The next step repeats the flag that asked for publication.
+    assert (
+        "Run weaver initialise --publish-environment without --dry-run to apply "
+        "this plan."
+    ) in text
+    assert text.count("--publish-environment") == 1
     assert not any(
         word.isupper() and word not in ("SQL",)
         for word in text.split()
         if len(word) > 1
     )
+
+
+@weaver_test()
+def test_an_executed_initialise_never_reads_as_a_plan(tmp_path):
+    from dataclasses import replace
+
+    executed = replace(_planned(tmp_path), dry_run=False)
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
 
 
 @weaver_test()

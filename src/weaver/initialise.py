@@ -537,13 +537,16 @@ def initialise_frame(report: InitialiseReport) -> dict:
             "initialise --publish-environment (or publish later with weaver "
             "fabric environment publish)."
         )
+    command = "weaver initialise"
+    if report.publish_requested:
+        command += " --publish-environment"
     return {
         "command": "Initialise",
         "workspace": report.workspace,
         "items": items,
         "empty": "No changes.",
         "notes": notes,
-        "next": "Run weaver initialise without --dry-run to apply this plan.",
+        "next": f"Run {command} without --dry-run to apply this plan.",
     }
 
 

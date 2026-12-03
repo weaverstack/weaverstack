@@ -61,16 +61,44 @@ def rows_moved(result: object) -> str | None:
     )
 
 
+def counted(count: int, noun: str) -> str:
+    """``count`` and ``noun``, plural unless the count is one."""
+
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def validation_counts(
+    *,
+    missing: int | None = None,
+    unexpected: int | None = None,
+    violations: int | None = None,
+) -> str | None:
+    """A validation's counts as one short phrase, naming each count given.
+
+    A test run and Health both say a validation's findings in these words.
+    """
+
+    parts = []
+    if missing is not None:
+        parts.append(f"{missing} missing")
+    if unexpected is not None:
+        parts.append(f"{unexpected} unexpected")
+    if violations is not None:
+        parts.append(counted(violations, "violation"))
+    return ", ".join(parts) or None
+
+
 def findings(result: object) -> str | None:
     """A validation result's findings as one short phrase, if it evaluated."""
 
     if result is None or getattr(result, "error_message", None) is not None:
         return None
     if hasattr(result, "violation_count"):
-        count = result.violation_count
-        return f"{count} violation{'' if count == 1 else 's'}"
+        return validation_counts(violations=result.violation_count)
     if hasattr(result, "missing_count"):
-        return f"{result.missing_count} missing, {result.unexpected_count} unexpected"
+        return validation_counts(
+            missing=result.missing_count, unexpected=result.unexpected_count
+        )
     return None
 
 
@@ -351,7 +379,9 @@ __all__ = [
     "VALIDATED",
     "RunNodeResult",
     "RunResult",
+    "counted",
     "findings",
     "rows_moved",
     "run_status",
+    "validation_counts",
 ]

@@ -146,11 +146,14 @@ A Health finding's `detail` is what the catalogue already recorded about why:
 the `_.Log` row its subject's current `_.LoadStatus` or `_.TestStatus` names
 (by workflow, schema and object, the target settling a tie), a validation's
 TestDictionary rule and counts, and the ancestor that left it without data.
-`catalogue.history` reads those `_.Log` rows bounded to unsettled current state
-in the same request as the catalogue's tables. `weaver.health_detail` keeps
-the recorded text as it is and caps each text and each detail, so one long stack
-trace cannot swamp a report. The catalogue records no
-traceback or failing rows, and Health adds no write to make it.
+`_.Log` names a physical target, so `catalogue.history` reads those rows on
+demand, after the catalogue's tables: only when a current status failed,
+errored, was blocked or rejected, and then in one query keyed by each status's
+workflow, object and the target `_.Installation` binds (for a mirrored object,
+the source `_.Mirror` names). A Health of a settled estate reads no `_.Log`.
+`weaver.health_detail` keeps the recorded text as it is and caps each text and
+each detail, so one long stack trace cannot swamp a report. The catalogue
+records no traceback or failing rows, and Health adds no write to make it.
 
 A run writes nothing for a node it pruned, so Health reads a pruned or stale
 chain from ancestry: an object whose own `_.LoadStatus` is an older success

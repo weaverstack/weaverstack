@@ -2057,3 +2057,30 @@ def test_a_mirrored_objects_evidence_comes_from_the_catalogue_it_mirrors():
 
     (finding,) = about(report.load, LOAD_FAILED)
     assert finding.detail.error.type == "KeyError"
+
+
+@weaver_test()
+def test_a_mirrored_objects_evidence_is_the_row_logged_at_its_source_target():
+    """A row for the same object and workflow logged at the mirror's own target
+    is not the one the source's status was written with."""
+
+    customer = f"{REPORTING}/Sales.Customer"
+    estate = _Estate().table(customer, loaded=at(1)).mirrors(customer, physical="view")
+    source = _source((customer, "error", at(1)))
+    at_source = _dispatch_failure(customer) | {
+        "target_type": "Warehouse",
+        "target_name": "Prod_WH",
+    }
+    at_mirror = _dispatch_failure(customer) | {
+        "target_type": "Warehouse",
+        "target_name": "Reporting_WH",
+        "message": "not this one",
+        "details": None,
+    }
+
+    report = estate.report(
+        source=Catalogue(rows=source.rows, load_history=_evidence(at_source, at_mirror))
+    )
+
+    (finding,) = about(report.load, LOAD_FAILED)
+    assert finding.detail.error.message == "KeyError: 'Region'"

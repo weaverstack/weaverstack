@@ -229,8 +229,8 @@ def _effective_history(local, *, source, statuses, mirrored):
         if _row_identity(row) in mirrored
     )
     # A ``_.Log`` row names no item. Each is found by the workflow its status
-    # names, so a mirrored object's evidence is the source's row and a local
-    # object's the local one.
+    # names and the target it was logged against, so a mirrored object's
+    # evidence is the source's row and a local object's the local one.
     evidence = (
         *(local.evidence if local is not None else ()),
         *(source.evidence if source is not None else ()),
@@ -764,7 +764,7 @@ class _LoadHealth:
         schema, name = _stored(node)
         return finding_detail(
             log=self.evidence.row(
-                task_type, status, schema=schema, name=name, target=node.target
+                task_type, status, schema=schema, name=name, target=_logged_at(node)
             ),
             error=error,
             counts=counts,
@@ -1722,6 +1722,17 @@ def _finding(
         failure_count=None if status is None else status.failure_count,
         detail=detail,
     )
+
+
+def _logged_at(node: InstalledNode) -> PhysicalTargetRef:
+    """The target a node's current status was logged against.
+
+    A mirrored object's runs are the source's, logged against its source target.
+    """
+
+    if node.mirror is None:
+        return node.target
+    return PhysicalTargetRef(kind=node.target.kind, name=node.mirror.source_target)
 
 
 def _stored(node: InstalledNode) -> tuple[str, str]:

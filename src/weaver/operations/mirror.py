@@ -355,8 +355,15 @@ def plan_mirror(
     )
 
 
-def check_mirror(plan: MirrorPlan, *, session=None) -> ResolvedMirror:
-    """Validate the plan against the source catalogue without changing Fabric."""
+def check_mirror(
+    plan: MirrorPlan, *, session=None, read_rows: bool = True
+) -> ResolvedMirror:
+    """Validate the plan against the source catalogue without changing Fabric.
+
+    A source in another workspace is copied from rows read here, over TDS.
+    ``read_rows=False`` leaves them unread, for a dry run that only shows the
+    plan; such a check cannot be mirrored.
+    """
 
     from ..catalogue.connection import catalogue_connection
     from ..catalogue.state import catalogue_for
@@ -383,7 +390,7 @@ def check_mirror(plan: MirrorPlan, *, session=None) -> ResolvedMirror:
             fork = _upgraded_identities(plan, fork, connection, session=opened)
         else:
             _verify_source_identities(resolved, session=opened)
-        if not plan.remote:
+        if not plan.remote or not read_rows:
             return replace(resolved, fork=fork)
         from ..catalogue.fork import read_copied_rows
         from ..sql.pool import DEFAULT_MAX_CONNECTIONS
@@ -557,9 +564,15 @@ def mirror(
                 session=session,
             ),
             session=session,
+            read_rows=not dry_run,
         )
     if dry_run:
         return MirrorPreview(forking)
+    if forking.plan.remote and forking.copied_rows is None:
+        raise CommandError(
+            f"The mirror of {forking.plan.source} was checked without reading its "
+            "rows. Check it again with check_mirror, then mirror it."
+        )
     from ..catalogue.fork import uncopied_table_names
     from ..sessions.host import use_or_create_session
 

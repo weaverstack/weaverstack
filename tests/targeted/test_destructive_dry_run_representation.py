@@ -16,6 +16,7 @@ from weaver.dry_run import CLOSING, render_plan
 from weaver.locations import Location
 from weaver.operations.wipe import (
     EMPTIED,
+    PHYSICAL_ONLY,
     REMOVE,
     RUNTIME,
     UNBIND,
@@ -155,6 +156,8 @@ def test_a_wipe_that_removes_the_catalogue_says_every_record_goes():
             "  Drop, data lost",
             "    every item's rows in Warehouse/Weaver, with all load and test "
             "history; the next build starts as a first build",
+            "    every other schema in the Warehouse, with its tables, views, "
+            "procedures and functions and their data",
             "",
             "Run weaver wipe without --dry-run to empty these items; "
             "--yes skips the confirmation.",
@@ -177,10 +180,11 @@ def test_a_wipe_that_unbinds_keeps_the_catalogue_and_its_history():
         "    Lakehouse/Landing_LH's rows in Warehouse/Weaver, with its load "
         "progress (the next load starts from scratch), load and test status",
         "  Keep",
-        "    Lakehouse/Landing_LH's log entries and load statistics "
-        "(--prune-log removes them)",
+        "    Lakehouse/Landing_LH's log entries and load statistics",
     ]
-    assert "emptied last" not in "\n".join(lines)
+    text = "\n".join(lines)
+    # weaver wipe has no --prune-log; only weaver unbind does.
+    assert "emptied last" not in text and "--prune-log" not in text
 
 
 @weaver_test()
@@ -242,6 +246,66 @@ def test_a_wipe_summary_shouts_nothing_and_names_no_inventory():
         assert machinery not in text
 
 
+@weaver_test()
+def test_empty_schemas_and_files_areas_lose_no_data(tmp_path):
+    _tree(tmp_path / "Tables", ["Empty/", "Linked/"])
+    _tree(tmp_path / "Files", ["Landing/"])
+    reports = (
+        WipeReport(
+            "folder:Landing",
+            Location(str(tmp_path / "Files")),
+            ("Landing",),
+            dry_run=True,
+        ),
+        WipeReport(
+            "delta:Landing",
+            Location(str(tmp_path / "Tables")),
+            ("shortcut:Tables/Linked/Orders", "Empty", "Linked"),
+            dry_run=True,
+        ),
+    )
+    contents = _lakehouse_contents(reports, FilesystemStore())
+    assert contents == {"folder_schema": 1, "schema": 2, "table_shortcut": 1}
+
+    text = _dry_run(_wipe_plan("Lakehouse/Landing_LH"), Landing_LH=contents).summary()
+    assert (
+        "  Drop, definition only\n"
+        "    2 schemas, empty\n"
+        "    1 Files schema, empty\n"
+        "    1 table shortcut, source data kept\n"
+    ) in text
+    assert "Drop, data lost" not in text
+
+
+@weaver_test()
+def test_emptying_the_catalogue_physically_does_not_claim_its_rows_survive():
+    plan = _wipe_plan("Lakehouse/Landing_LH", "Warehouse/Weaver", action=PHYSICAL_ONLY)
+    text = _dry_run(plan, Landing_LH=LANDING).summary()
+    assert "Warehouse/Weaver (catalogue, emptied as a named target)" in text
+    assert "are not changed" not in text
+    only_items = _wipe_plan("Lakehouse/Landing_LH", action=PHYSICAL_ONLY)
+    assert "These items' rows in Warehouse/Weaver are not changed." in (
+        _dry_run(only_items, Landing_LH=LANDING).summary()
+    )
+
+
+@weaver_test()
+def test_an_executed_wipe_never_reads_as_a_plan():
+    plan = _wipe_plan("Lakehouse/Landing_LH")
+    executed = WipeResult(
+        workspace="Analytics",
+        items=(WipeItemResult(target="Lakehouse/Landing_LH", outcome=EMPTIED),),
+        plan=plan,
+    )
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
+    # Without a plan it still prints, rather than refusing.
+    assert str(WipeResult(workspace="Analytics")) == repr(
+        WipeResult(workspace="Analytics")
+    )
+
+
 # --- unbind -------------------------------------------------------------------
 
 
@@ -297,6 +361,18 @@ def test_an_unbind_keeps_the_item_and_its_history():
         ]
     )
     assert str(text) == text.summary()
+
+
+@weaver_test()
+def test_an_executed_unbind_never_reads_as_a_plan():
+    from weaver.operations.unbind import UnbindResult
+
+    executed = UnbindResult(
+        plan=_unbind_plan("Lakehouse/Sales_Dev"), logical_items=("Lakehouse/Sales",)
+    )
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
 
 
 @weaver_test()

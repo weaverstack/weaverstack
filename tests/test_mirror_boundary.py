@@ -378,7 +378,7 @@ def test_a_supplied_plan_is_not_resolved_again(monkeypatch):
     )
     seen = {}
 
-    def check(supplied, *, session=None):
+    def check(supplied, *, session=None, read_rows=True):
         seen["plan"] = supplied
         raise CommandError("stop before the wipe")
 
@@ -388,6 +388,40 @@ def test_a_supplied_plan_is_not_resolved_again(monkeypatch):
         weaver.mirror(plan=plan, session=_open())
 
     assert seen["plan"] is plan
+
+
+@weaver_test()
+def test_a_dry_run_of_a_remote_mirror_reads_no_rows(monkeypatch):
+    """A dry run shows the plan; downloading every copied row is for the copy."""
+
+    import weaver.operations.mirror as module
+
+    plan = _plan(monkeypatch, _workspace(mirror="Production/Warehouse/Weaver"))
+    assert plan.remote
+    seen = {}
+
+    def check(supplied, *, session=None, read_rows=True):
+        seen["read_rows"] = read_rows
+        raise CommandError("checked")
+
+    monkeypatch.setattr(module, "check_mirror", check)
+    with pytest.raises(CommandError, match="checked"):
+        weaver.mirror(plan=plan, dry_run=True, session=_open())
+    assert seen["read_rows"] is False
+    with pytest.raises(CommandError, match="checked"):
+        weaver.mirror(plan=plan, session=_open())
+    assert seen["read_rows"] is True
+
+
+@weaver_test()
+def test_a_remote_mirror_checked_without_its_rows_is_not_mirrored(monkeypatch):
+    from weaver.operations.mirror import ResolvedMirror
+
+    plan = _plan(monkeypatch, _workspace(mirror="Production/Warehouse/Weaver"))
+    unread = ResolvedMirror(plan=plan, items=())
+
+    with pytest.raises(CommandError, match="without reading its rows"):
+        weaver.mirror(plan=unread, session=_never())
 
 
 @weaver_test()

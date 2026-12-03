@@ -881,7 +881,8 @@ def _lakehouse_contents(reports: Sequence[WipeReport], store) -> dict[str, int]:
             elif not files and any(c.location.name == "_delta_log" for c in children):
                 add("table")  # A Lakehouse without schemas keeps tables here.
             elif not children:
-                add("schema")
+                # Empty, or holding only shortcuts, which are counted above.
+                add("folder_schema" if files else "schema")
             else:
                 for child in children:
                     add(
@@ -908,7 +909,7 @@ _SEMANTIC_KINDS = {
 UNBOUND_RECORD = (
     "load progress (the next load starts from scratch), load and test status"
 )
-UNBOUND_HISTORY = "log entries and load statistics (--prune-log removes them)"
+UNBOUND_HISTORY = "log entries and load statistics"
 
 
 def wipe_frame(
@@ -963,7 +964,7 @@ def wipe_frame(
     notes = []
     if plan.catalogue is None:
         notes.append("No catalogue resolved, so no record of these items changes.")
-    elif plan.catalogue_action == PHYSICAL_ONLY:
+    elif plan.catalogue_action == PHYSICAL_ONLY and not plan.empties_the_catalogue:
         notes.append(f"These items' rows in {plan.catalogue} are not changed.")
     return {
         "command": "Wipe",
@@ -1008,12 +1009,19 @@ def _target_frame(plan: WipePlan, target: WipeTarget, found) -> dict:
     name = _physical(plan, target)
     if plan.is_catalogue(target) and plan.catalogue_action == REMOVE:
         name = f"{name} (catalogue, emptied last)"
-        groups.append(
-            {
-                "consequence": DROPPED_DATA,
-                "text": f"every item's rows in {plan.catalogue}, with all load "
-                "and test history; the next build starts as a first build",
-            }
+        groups.extend(
+            (
+                {
+                    "consequence": DROPPED_DATA,
+                    "text": f"every item's rows in {plan.catalogue}, with all load "
+                    "and test history; the next build starts as a first build",
+                },
+                {
+                    "consequence": DROPPED_DATA,
+                    "text": "every other schema in the Warehouse, with its tables, "
+                    "views, procedures and functions and their data",
+                },
+            )
         )
     elif plan.is_catalogue(target):
         name = f"{name} (catalogue, emptied as a named target)"
@@ -1077,15 +1085,21 @@ def _target_frame(plan: WipePlan, target: WipeTarget, found) -> dict:
 
 def _lakehouse_groups(contents: Mapping[str, int]) -> list[dict]:
     groups = [
-        {
-            "consequence": DROPPED_DATA,
-            "kind": kind,
-            "count": contents[kind],
-            **({"detail": "already empty"} if kind == "schema" else {}),
-        }
-        for kind in ("table", "folder", "file", "schema")
+        {"consequence": DROPPED_DATA, "kind": kind, "count": contents[kind]}
+        for kind in ("table", "folder", "file")
         if contents.get(kind)
     ]
+    # An empty schema or Files area holds no data; only its name goes.
+    groups.extend(
+        {
+            "consequence": DROPPED_DEFINITION,
+            "kind": kind,
+            "count": contents[kind],
+            "detail": "empty",
+        }
+        for kind in ("schema", "folder_schema")
+        if contents.get(kind)
+    )
     groups.extend(
         {
             "consequence": DROPPED_DEFINITION,

@@ -2519,7 +2519,7 @@ def handle_mirror(args: argparse.Namespace) -> int:
     )
 
     with _running_session(args, plan.workspace) as opened:
-        resolved = weaver.check_mirror(plan, session=opened)
+        resolved = weaver.check_mirror(plan, session=opened, read_rows=not args.dry_run)
 
         if args.dry_run:
             preview = weaver.mirror(plan=resolved, dry_run=True, session=opened)

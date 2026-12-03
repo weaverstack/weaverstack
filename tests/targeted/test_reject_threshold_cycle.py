@@ -56,6 +56,7 @@ from weaver.declaration.metadata import (
 )
 from weaver.declaration.model import WAREHOUSE, WeaverItemId
 from weaver.declaration.source import read_source_document
+from weaver.declaration.tsql_load import INTOLERANT_MESSAGE
 from weaver.errors import LoadError, MetadataError, WeaverError
 from weaver.load_report import FAILED, SUCCEEDED_WITH_REJECTS
 from weaver.locations import Location
@@ -66,7 +67,6 @@ from weaver.runtime.load_contract import (
     rejects_breach,
 )
 from weaver.runtime.load_result import LoadResult
-from weaver.runtime.table_load import INTOLERANT_MESSAGE
 from weaver.store import FilesystemStore
 
 TABLE = """
@@ -262,6 +262,9 @@ def test_one_reject_in_twenty_publishes_the_rest_at_the_default():
     assert result.rows_rejected == 1
     assert spark.mutations
     assert status_of(result) == SUCCEEDED_WITH_REJECTS
+    assert result.error_message == (
+        "1 of 20 rows were rejected and left out; the rest were loaded"
+    )
 
 
 @weaver_test()
@@ -315,7 +318,10 @@ def test_a_run_without_fault_tolerance_refuses_any_reject():
     spark = _refused(
         _rejecting(1000, 1),
         contract=_contract(reject_threshold=100),
-        match="fault_tolerant = 0",
+        match=(
+            "1 of 1000 rows were rejected; without fault tolerance any reject "
+            "refuses the load, so the target was not modified"
+        ),
     )
 
     assert spark.mutations == []
@@ -383,8 +389,14 @@ def test_without_fault_tolerance_any_reject_refuses_first():
     payload = _warehouse_procedure(100)
     intolerant = payload.index("if @weaver_rows_rejected > 0 and @fault_tolerant = 0")
 
-    assert INTOLERANT_MESSAGE in payload[intolerant:]
-    assert intolerant < payload.index("if @weaver_rows_rejected * 100 > 100")
+    gate = payload[intolerant : payload.index("if @weaver_rows_rejected * 100 > 100")]
+
+    # Counted as the Delta load counts it: "N of M rows were rejected; ...".
+    assert "cast(@weaver_rows_rejected as varchar(20))" in gate
+    assert "+ ' of ' + cast(@weaver_rows_read as varchar(20))" in gate
+    assert f"+ ' {INTOLERANT_MESSAGE}';" in gate
+    assert "fault_tolerant = 0'" not in gate
+    assert "throw 51020, @weaver_error, 1;" in gate
 
 
 @weaver_test()
@@ -500,6 +512,9 @@ def test_one_stray_file_in_twenty_publishes_the_claimed_files(returns):
 
     assert not result.is_refusal
     assert result.rows_rejected == 1
+    assert result.error_message == (
+        "1 of 20 staged files were rejected and left out; the rest were loaded"
+    )
     assert _published(returns)["month0.csv"] == "new"
     assert "notes0.txt" not in _published(returns)
 
@@ -521,7 +536,13 @@ def test_a_folder_load_without_fault_tolerance_refuses_any_reject(returns):
     Sales__Return.threshold = 100
     Sales__Return.files = _staged(19, 1)
 
-    with pytest.raises(LoadError, match="fault_tolerant = 0"):
+    with pytest.raises(
+        LoadError,
+        match=(
+            "1 of 20 staged files were rejected; without fault tolerance any "
+            "reject refuses the load, so the folder was not modified"
+        ),
+    ):
         returns._load(fault_tolerant=False)
 
     assert _published(returns) == before

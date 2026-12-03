@@ -89,11 +89,14 @@ SIGNED_COPY_ROWS = 1_000_000
 REJECT_SUFFIX = "_Reject"
 DELETE_SUFFIX = "_Delete"
 
-#: Rejection status records whether the target was left unchanged.
+#: Follows "N of M" in the procedure, as ``rejects_refused`` words it, and
+#: says the target was left unchanged.
 INTOLERANT_MESSAGE = (
-    "rows were rejected and fault_tolerant = 0, so the target was not modified"
+    "rows were rejected; without fault tolerance any reject refuses the load, "
+    "so the target was not modified"
 )
-TOLERATED_MESSAGE = "rows were rejected and excluded from the load"
+#: Follows "N of M" in the procedure, as ``rejects_tolerated`` words it.
+TOLERATED_MESSAGE = "rows were rejected and left out; the rest were loaded"
 
 #: Proposed-target conflicts are not row-level rejects or fault-tolerant.
 MERGE_CONFLICT_MESSAGE = (
@@ -469,7 +472,6 @@ def _reject_refusal(contract: LoadContract) -> str:
     fault-tolerant run reaches it, so its refusal is returned.
     """
 
-    message = _escape_literal(INTOLERANT_MESSAGE)
     refusal = dict(
         succeeded="cast(0 as bit)",
         is_refusal="cast(1 as bit)",
@@ -477,14 +479,17 @@ def _reject_refusal(contract: LoadContract) -> str:
         rows_updated="cast(0 as bigint)",
         rows_deleted="cast(0 as bigint)",
     )
-    intolerant = _indent(_result_assignment(error_message=f"'{message}'", **refusal), 4)
-    breached = _indent(_result_assignment(**refusal), 4)
+    assigned = _indent(_result_assignment(**refusal), 4)
     limit = contract.reject_threshold
     return (
         "if @weaver_rows_rejected > 0 and @fault_tolerant = 0\n"
-        f"begin\n{intolerant}\n"
+        "begin\n"
+        "    set @weaver_error = cast(@weaver_rows_rejected as varchar(20))\n"
+        "        + ' of ' + cast(@weaver_rows_read as varchar(20))\n"
+        f"        + ' {_escape_literal(INTOLERANT_MESSAGE)}';\n"
+        f"{assigned}\n"
         "    if @return_refusal = 0\n"
-        f"        throw 51020, '{message}', 1;\n"
+        "        throw 51020, @weaver_error, 1;\n"
         "    return;\nend;\n"
         f"if @weaver_rows_rejected * 100 > {limit} * @weaver_rows_read\n"
         "begin\n"
@@ -495,7 +500,7 @@ def _reject_refusal(contract: LoadContract) -> str:
         "            as decimal(18, 1)) as varchar(20))\n"
         f"        + '%, over the {limit}% reject threshold; "
         "the target was not modified';\n"
-        f"{breached}\n"
+        f"{assigned}\n"
         "    return;\nend;"
     )
 

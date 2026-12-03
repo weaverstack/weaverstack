@@ -396,6 +396,8 @@ def read_build_state(
                 raise BuildError(
                     f"{model} binding has changed; rebuild the model first"
                 )
+    if catalogued and repository is not None:
+        _refuse_unbuilt_sources(repository, bindings, catalogue)
     with session.step("Read target inventories"):
         inventories = read_target_inventories(
             bindings,
@@ -438,6 +440,47 @@ def read_build_state(
         shortcut_sources=sources,
         semantic_sources=semantic_sources,
         semantic_expressions=semantic_expressions,
+    )
+
+
+def _refuse_unbuilt_sources(repository, bindings, catalogue) -> None:
+    """Refuse a selected item that reads a source no build has made.
+
+    A Warehouse waits for a Lakehouse's SQL endpoint to list each table its
+    views read, and a shortcut waits for its source to reach OneLake. A source
+    that was never built never arrives, so the wait would only time out. A
+    source whose item this build includes is built first; any other must be
+    installed already.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+
+    selected = bindings.by_item
+    unbuilt: dict = {}
+    for pair in repository.logical_shortcuts:
+        reader, source = pair.destination.item, pair.source
+        if reader not in selected or source.item in {*selected, BUILTIN_ITEM}:
+            continue
+        if source not in repository.source_documents:
+            continue
+        if source in catalogue.registered:
+            continue
+        unbuilt.setdefault(reader, {}).setdefault(source.item, set()).add(source)
+    if not unbuilt:
+        return
+    reader = sorted(unbuilt, key=str)[0]
+    producers = unbuilt[reader]
+    sources = sorted((str(each) for found in producers.values() for each in found))
+    shown = ", ".join(sources[:5]) + (
+        f" and {len(sources) - 5} more" if len(sources) > 5 else ""
+    )
+    together = " ".join(
+        f"--item {each}" for each in [reader, *sorted(producers, key=str)]
+    )
+    raise BuildError(
+        f"{reader} reads {shown}, which "
+        + ("has" if len(sources) == 1 else "have")
+        + f" not been built. Build them together: {together}"
     )
 
 

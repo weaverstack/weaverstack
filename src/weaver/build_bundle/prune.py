@@ -32,7 +32,7 @@ from ..errors import BuildError
 from ..etl import LOAD_ROOT, PROCEDURE_TYPE, item_runtime_artefacts
 from ..fragments import standard_fragment
 from ..store import Store, StoreNotFoundError
-from ..targets import TABLES_AREA, ItemRef
+from ..targets import FILES_AREA, TABLES_AREA, ItemRef
 from ..workspaces import CARRIER_AREA, CLI_AREA
 from .changes import (
     FOLDER as FOLDER_KIND,
@@ -63,6 +63,7 @@ from .effects import (
     DEFINITION_ONLY,
     SCHEMA_WITH_TABLES,
     SCHEMA_WITH_VIEWS,
+    SHORTCUT_ONLY,
     PlannedEffect,
 )
 from .models import (
@@ -127,6 +128,12 @@ def _pruned(
         effects.append(PlannedEffect(target.id, PRUNED, kind, name, detail))
 
 
+def _lost_unless(qualified: str, shortcuts: Iterable[str]) -> str:
+    """Removing a shortcut loses no data: its source keeps it."""
+
+    return SHORTCUT_ONLY if _holds(shortcuts, qualified) else DATA_LOST
+
+
 @dataclass(frozen=True)
 class _Managed:
     """The keep-set the build diffs the target against, folded for comparison."""
@@ -168,6 +175,10 @@ class TargetInventory:
     #: table name. Its own field because ``_`` is Weaver's rather than the item's,
     #: and so is outside the schemas the rest of this inventory reports.
     runtime_references: tuple[str, ...] = ()
+    #: Which of ``tables`` and ``folders`` are OneLake shortcuts. Removing one
+    #: removes only the shortcut; its source keeps the data.
+    shortcut_tables: tuple[str, ...] = ()
+    shortcut_folders: tuple[str, ...] = ()
     workspace_id: str | None = None
     item_id: str | None = None
     workspace_name: str | None = None
@@ -186,6 +197,8 @@ class TargetInventory:
             "files": list(self.files),
             "procedures": list(self.procedures),
             "runtime_references": list(self.runtime_references),
+            "shortcut_tables": list(self.shortcut_tables),
+            "shortcut_folders": list(self.shortcut_folders),
             "workspace_id": self.workspace_id,
             "workspace_name": self.workspace_name,
             "item_id": self.item_id,
@@ -210,6 +223,8 @@ class TargetInventory:
             files=tuple(mapping.get("files", ())),
             procedures=tuple(mapping.get("procedures", ())),
             runtime_references=tuple(mapping.get("runtime_references", ())),
+            shortcut_tables=tuple(mapping.get("shortcut_tables", ())),
+            shortcut_folders=tuple(mapping.get("shortcut_folders", ())),
             workspace_id=mapping.get("workspace_id"),
             workspace_name=mapping.get("workspace_name"),
             item_id=mapping.get("item_id"),
@@ -426,6 +441,21 @@ def read_lakehouse_inventory(
         views=tuple(sorted(views, key=str.casefold)),
         files=files,
         runtime_references=references,
+        shortcut_tables=_shortcuts_in(shortcuts, TABLES_AREA, tables),
+        shortcut_folders=_shortcuts_in(shortcuts, FILES_AREA, folders),
+    )
+
+
+def _shortcuts_in(shortcuts, area: str, names) -> tuple[str, ...]:
+    """Return the ``schema.name`` objects among ``names`` that are shortcuts in ``area``."""
+
+    paths = {
+        f"{shortcut.path.strip('/').split('/', 1)[1]}.{shortcut.name}".casefold()
+        for shortcut in shortcuts
+        if shortcut.path.strip("/").casefold().startswith(area.casefold() + "/")
+    }
+    return tuple(
+        sorted((name for name in names if name.casefold() in paths), key=str.casefold)
     )
 
 
@@ -748,7 +778,13 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
-            _pruned(effects, target, "table", qualified, DATA_LOST)
+            _pruned(
+                effects,
+                target,
+                "table",
+                qualified,
+                _lost_unless(qualified, inventory.shortcut_tables),
+            )
     for schema in inventory.folder_schemas:
         if schema.casefold() not in managed.folder_schemas:
             actions.append(_prune_folder_action(target, f"folder:{schema}"))
@@ -762,7 +798,13 @@ def render_lakehouse_inventory_prune(
         ):
             actions.append(_prune_folder_action(target, f"folder:{qualified}"))
             changes.append(removed(FOLDER_KIND, qualified, actions[-1].id))
-            _pruned(effects, target, "folder", qualified, DATA_LOST)
+            _pruned(
+                effects,
+                target,
+                "folder",
+                qualified,
+                _lost_unless(qualified, inventory.shortcut_folders),
+            )
     for schema in inventory.schemas:
         if schema.casefold() in orphan_schemas:
             actions.append(

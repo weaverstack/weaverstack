@@ -18,12 +18,14 @@ from test_build_fixed_point_cycle import _bindings, _inventories, installed_cata
 from test_build_preview_representation import preview
 from test_lakehouse_mirror_lifecycle_cycle import _selective
 
+from weaver.build_bundle.changes import apply_to
 from weaver.build_bundle.effects import (
     DATA_LOST,
     DEFINITION_ONLY,
     MODEL_DATA,
     REBUILT,
     SCHEMA_WITH_TABLES,
+    SHORTCUT_ONLY,
     PlannedEffect,
 )
 from weaver.build_bundle.preview import effects_frame
@@ -203,6 +205,56 @@ def test_a_lakehouse_schema_dropped_with_cascade_loses_the_tables_in_it():
     output = text([replace(e, target_id="sales") for e in effects])
     assert "    1 schema, with the tables in it, data lost\n      Old\n" in output
     assert "definition only\n      Old\n" not in output
+
+
+@weaver_test()
+def test_a_pruned_shortcut_keeps_its_source_data():
+    """Removing a shortcut removes only the shortcut, as after a Mirror."""
+
+    target = bound_target(id="sales")
+    effects = []
+    inventory = replace(
+        target_inventory(
+            target_id="sales",
+            schemas=("Abs",),
+            folder_schemas=("Abs",),
+            tables=("Abs.Owned", "Abs.Borrowed"),
+            folders=("Abs.OwnedXlsx", "Abs.BorrowedXlsx"),
+        ),
+        shortcut_tables=("Abs.Borrowed",),
+        shortcut_folders=("Abs.BorrowedXlsx",),
+    )
+    _actions, changes = render_lakehouse_inventory_prune(
+        target,
+        inventory,
+        _Managed(
+            schemas=frozenset({"abs"}),
+            folder_schemas=frozenset({"abs"}),
+            folders=frozenset(),
+            tables=frozenset(),
+            views=frozenset(),
+            declared_objects=frozenset(),
+        ),
+        {},
+        effects=effects,
+    )
+    assert grouped(effects, "sales") == {
+        (PRUNED, "table", DATA_LOST): ["Abs.Owned"],
+        (PRUNED, "table", SHORTCUT_ONLY): ["Abs.Borrowed"],
+        (PRUNED, "folder", DATA_LOST): ["Abs.OwnedXlsx"],
+        (PRUNED, "folder", SHORTCUT_ONLY): ["Abs.BorrowedXlsx"],
+    }
+    output = text([replace(e, target_id="sales") for e in effects])
+    assert (
+        "    1 table, shortcut only; source data kept\n      Abs.Borrowed\n" in output
+    )
+    assert "    1 table, data lost\n      Abs.Owned\n" in output
+    assert "    1 folder, shortcut only; source data kept\n" in output
+
+    # A pruned shortcut leaves the inventory with its object.
+    pruned = apply_to(inventory, changes)
+    assert pruned.tables == pruned.shortcut_tables == ()
+    assert pruned.folders == pruned.shortcut_folders == ()
 
 
 @weaver_test()

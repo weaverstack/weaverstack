@@ -2638,7 +2638,7 @@ def _print_action_counts(report, *, indent: str = "  ") -> None:
 
 def _print_build(result) -> None:
     if result.dry_run:
-        print(result.preview.summary())
+        print(result.summary())
         return
     if result.installation and not result.installation_report.action_counts()["total"]:
         print("Installation")

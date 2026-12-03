@@ -43,9 +43,7 @@ def preview(repository, path, catalogue, *, inventories=None):
         catalogue=catalogue,
         target_inventories=inventories or _inventories(repository, bound),
     )
-    return preview_build(
-        bundle.plan, repository=repository, bindings=bindings, state=state
-    )
+    return preview_build(bundle, repository=repository, bindings=bindings, state=state)
 
 
 @weaver_test()

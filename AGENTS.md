@@ -89,7 +89,13 @@ upload, action dispatch, installation or catalogue and status writes. Preview
 fails preflight for missing targets. No execution Environment is required.
 Bundle-only writes an executable local bundle. A dry-run preview is immutable;
 its temporary local bundle is removed before return. CLI `--json` writes the
-preview mapping to stdout.
+preview mapping to stdout. The dry-run text is what the planner decided: where it
+classifies an authored object, and where prune removes one, it emits a
+`PlannedEffect` (`weaver.build_bundle.effects`), and `weaver.build_bundle.preview`
+only groups them into the shared frame of `weaver.dry_run`. Runtime artefacts and
+the catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
+a dry run's `summary()` and `str()` are its plan, and an executed result's are its
+`repr`.
 Canonical planning records the observed physical types, deferred SQL table shape
 and the exact catalogue claim and publication decisions for presentation.
 Grouped actions retain every destination. Logical validations describe their
@@ -969,7 +975,7 @@ ArchiveStaging / select_staging    a separate carrier Lakehouse
 procedural Wipe and Mirror runs    create_onelake_shortcuts / await_addressable
 per-batch settlement chains        the native-session lane
 initialise(reports=...)            Power BI item creation in initialise
-SemanticModel/annotations
+SemanticModel/annotations          physical_summary / _summary_category
 ```
 
 The `provision` scope went when the suite moved to fixed items. Standing the

@@ -1,0 +1,66 @@
+"""What a Build does to each object a person authored, as its planner decided.
+
+The planner emits one :class:`PlannedEffect` where it classifies an object, and
+prune emits one for every object it removes. A dry run groups them into the
+shared frame in :mod:`weaver.dry_run`. Weaver's own runtime machinery, the
+catalogue and the actions that only order or certify work emit none; ``--json``
+carries every action.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..dry_run import CONSEQUENCES
+
+#: Group details, so the planner and the tests share one spelling.
+REBUILT = "recreated empty for the next load to refill"
+REMOVED = "removed along with the data"
+CONTENT_KEPT = "content kept"
+SOURCE_KEPT = "source data kept"
+REPLACED_BY_SHORTCUT = "replaced by a shortcut, data lost"
+MODEL_DATA = "redeployed; Power BI may clear model data until the next refresh"
+MIRROR_COPY = "copied from the mirror source"
+DATA_LOST = "data lost"
+DEFINITION_ONLY = "definition only"
+SCHEMA_WITH_TABLES = "with the tables in it, data lost"
+SCHEMA_WITH_VIEWS = "with the views in it"
+AREA_WITH_FOLDERS = "with every folder in it, data lost"
+
+
+def pointer_replaced(kind: str, *, warehouse: bool = False) -> str:
+    """The detail for a shortcut or borrowed view replaced by an empty object.
+
+    A Warehouse borrows through a view over the source; a Lakehouse through a
+    shortcut.
+    """
+
+    pointer = "view over the source" if warehouse else "shortcut"
+    return f"{pointer} replaced by empty {kind}; {SOURCE_KEPT}"
+
+
+@dataclass(frozen=True)
+class PlannedEffect:
+    """One consequence of a Build for one authored or pruned object.
+
+    ``target_id`` is the plan target the object lives in, ``consequence`` a
+    :mod:`weaver.dry_run` consequence and ``kind`` one of its nouns. ``name`` is
+    the physical name a person recognises, such as ``DWG.Customer``.
+    ``protected`` marks a Prohibit rebuild object, and ``needs_load`` an object
+    the Build leaves empty for the next load to fill.
+    """
+
+    target_id: str
+    consequence: str
+    kind: str
+    name: str
+    detail: str | None = None
+    protected: bool = False
+    needs_load: bool = False
+
+    def __post_init__(self) -> None:
+        if self.consequence not in CONSEQUENCES:
+            raise ValueError(f"unknown dry-run consequence {self.consequence!r}")
+
+
+__all__ = ["PlannedEffect"]

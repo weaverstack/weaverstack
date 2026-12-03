@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
 from ..catalogue.builtin import BUILTIN_ITEM
-from ..dry_run import DROPPED_DATA, DROPPED_DEFINITION, KEPT
+from ..dry_run import DROPPED_DATA, DROPPED_DEFINITION, KEPT, DryRunText
 from ..errors import CommandError
 from ..locations import Location
 from ..representation import ReportAlias
@@ -217,7 +217,7 @@ class WipeItemResult(ReportAlias):
 
 
 @dataclass(frozen=True)
-class WipeResult(ReportAlias):
+class WipeResult(DryRunText, ReportAlias):
     """Wipe outcomes by physical Fabric item.
 
     ``items`` is the result. ``reports`` is the per-area detail underneath it,
@@ -237,12 +237,10 @@ class WipeResult(ReportAlias):
 
         return tuple(item.target for item in self.items if item.outcome == EMPTIED)
 
-    def summary(self) -> str:
-        """The dry-run text: what each item would lose, and the catalogue's fate."""
+    def dry_run_frame(self) -> dict:
+        """What each item would lose, and the catalogue's fate."""
 
-        from ..dry_run import render_plan
-
-        return render_plan(wipe_frame(self.plan, self.items))
+        return wipe_frame(self.plan, self.items)
 
     def preview(self) -> str:
         """The same plan, shown before the confirmation of a real wipe."""
@@ -250,9 +248,6 @@ class WipeResult(ReportAlias):
         from ..dry_run import render_plan
 
         return render_plan(wipe_frame(self.plan, self.items, dry_run=False))
-
-    def __str__(self) -> str:
-        return self.summary()
 
     def to_mapping(self) -> dict:
         return {
@@ -834,7 +829,6 @@ def _lakehouse_contents(reports: Sequence[WipeReport], store) -> dict[str, int]:
     in ``KEPT_SCHEMAS`` is passed over, as the wipe passes over it.
     """
 
-    from ..dry_run import is_runtime
     from ..etl import ETL_SCHEMA
     from ..physical_wipe import KEPT_SCHEMAS
 
@@ -871,7 +865,7 @@ def _lakehouse_contents(reports: Sequence[WipeReport], store) -> dict[str, int]:
             name = entry.location.name
             if name.casefold() in kept or name not in top:
                 continue
-            if is_runtime(name) and name != ETL_SCHEMA:
+            if name.startswith(f"{ETL_SCHEMA}."):
                 add(RUNTIME)
                 continue
             if not entry.is_directory:

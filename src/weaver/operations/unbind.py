@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from ..dry_run import DryRunText
 from ..errors import CommandError
 from ..representation import ReportAlias
 from ..workspaces import Workspace
@@ -69,20 +70,15 @@ class UnbindPlan(ReportAlias):
 
 
 @dataclass(frozen=True)
-class UnbindResult(ReportAlias):
+class UnbindResult(DryRunText, ReportAlias):
     plan: UnbindPlan
     logical_items: tuple[str, ...] = ()
     dry_run: bool = False
 
-    def summary(self) -> str:
-        """The dry-run text: what each item keeps and what the catalogue drops."""
+    def dry_run_frame(self) -> dict:
+        """What each item keeps and what the catalogue drops."""
 
-        from ..dry_run import render_plan
-
-        return render_plan(unbind_frame(self.plan))
-
-    def __str__(self) -> str:
-        return self.summary()
+        return unbind_frame(self.plan)
 
     def to_mapping(self) -> dict:
         return {

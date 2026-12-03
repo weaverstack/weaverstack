@@ -27,6 +27,7 @@ from ..declaration.model import (
     WeaverSchemaId,
 )
 from ..declaration.source import SourceDocument
+from ..dry_run import PRUNED
 from ..errors import BuildError
 from ..etl import LOAD_ROOT, PROCEDURE_TYPE, item_runtime_artefacts
 from ..fragments import standard_fragment
@@ -56,6 +57,14 @@ from .changes import (
     removed,
 )
 from .dependencies import pruned_objects_key, runtime_removal_key
+from .effects import (
+    AREA_WITH_FOLDERS,
+    DATA_LOST,
+    DEFINITION_ONLY,
+    SCHEMA_WITH_TABLES,
+    SCHEMA_WITH_VIEWS,
+    PlannedEffect,
+)
 from .models import (
     PRUNE_FOLDER,
     PRUNE_PROCEDURE,
@@ -88,6 +97,34 @@ _FIXED_PROCEDURES = frozenset(
 _RESERVED_SQL_SCHEMAS = frozenset(
     {"dbo", "guest", "information_schema", "sys", "queryinsights", "_rsc"}
 )
+
+
+#: Runtime tables an item presents under ``_``, which Weaver maintains itself.
+_RUNTIME_REFERENCES = frozenset(
+    f"{CATALOGUE_SCHEMA}.{table.name}".casefold() for table in STANDARD_SURFACE_TABLES
+)
+
+
+def _pruned(
+    effects: list | None, target, kind: str, name: str, detail: str | None
+) -> None:
+    """Record what prune removes, unless it is Weaver's own machinery.
+
+    Weaver's ``_`` schema, its runtime Files tree and the runtime tables an item
+    presents are rebuilt by Weaver and mean nothing to a person. Anything else
+    under ``_``, such as a procedure written by hand, is listed.
+    """
+
+    if effects is None:
+        return
+    folded = name.casefold()
+    machinery = (
+        folded == CATALOGUE_SCHEMA
+        or (kind == "folder" and folded.startswith(f"{CATALOGUE_SCHEMA}."))
+        or (kind in ("table", "view") and folded in _RUNTIME_REFERENCES)
+    )
+    if not machinery:
+        effects.append(PlannedEffect(target.id, PRUNED, kind, name, detail))
 
 
 @dataclass(frozen=True)
@@ -525,7 +562,14 @@ def render_warehouse_inventory_prune(
     inventory: TargetInventory,
     managed: _Managed,
     payloads: dict[str, bytes],
+    *,
+    effects: list | None = None,
 ) -> tuple[tuple[InstallAction, ...], tuple[TargetChange, ...]]:
+    """Prune what the Warehouse holds outside ``managed``.
+
+    ``effects`` receives what a person reads about each removal.
+    """
+
     actions: list[InstallAction] = []
     changes: list[TargetChange] = []
 
@@ -565,6 +609,7 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(VIEW_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "view", qualified, DEFINITION_ONLY)
     for qualified in inventory.tables:
         if not spared(qualified, managed.tables) and not protected(qualified):
             schema, name = qualified.split(".", 1)
@@ -585,6 +630,7 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "table", qualified, DATA_LOST)
     for qualified in inventory.procedures:
         folded = qualified.casefold()
         if folded not in managed.procedures and folded not in _FIXED_PROCEDURES:
@@ -606,6 +652,7 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(PROCEDURE_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "stored_procedure", qualified, DEFINITION_ONLY)
     for schema in inventory.schemas:
         if schema.casefold() not in managed.schemas:
             actions.append(
@@ -623,6 +670,8 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(SCHEMA_KIND, schema, actions[-1].id))
+            # A Warehouse drops only an empty schema; prune empties it first.
+            _pruned(effects, target, "schema", schema, DEFINITION_ONLY)
     return tuple(actions), tuple(changes)
 
 
@@ -631,7 +680,15 @@ def render_lakehouse_inventory_prune(
     inventory: TargetInventory,
     managed: _Managed,
     payloads: dict[str, bytes],
+    *,
+    effects: list | None = None,
 ) -> tuple[tuple[InstallAction, ...], tuple[TargetChange, ...]]:
+    """Prune what the Lakehouse holds outside ``managed``.
+
+    A schema nothing declares is dropped with ``CASCADE``, taking its tables
+    and views with it, so ``effects`` lists each of them as well as the schema.
+    """
+
     actions: list[InstallAction] = []
     changes: list[TargetChange] = []
 
@@ -668,6 +725,7 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(VIEW_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "view", qualified, DEFINITION_ONLY)
     for qualified in inventory.tables:
         schema, name = qualified.split(".", 1)
         if (
@@ -690,10 +748,12 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "table", qualified, DATA_LOST)
     for schema in inventory.folder_schemas:
         if schema.casefold() not in managed.folder_schemas:
             actions.append(_prune_folder_action(target, f"folder:{schema}"))
             changes.append(removed(FOLDER_SCHEMA_KIND, schema, actions[-1].id))
+            _pruned(effects, target, "folder_schema", schema, AREA_WITH_FOLDERS)
     for qualified in inventory.folders:
         schema, _name = qualified.split(".", 1)
         if (
@@ -702,6 +762,7 @@ def render_lakehouse_inventory_prune(
         ):
             actions.append(_prune_folder_action(target, f"folder:{qualified}"))
             changes.append(removed(FOLDER_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "folder", qualified, DATA_LOST)
     for schema in inventory.schemas:
         if schema.casefold() in orphan_schemas:
             actions.append(
@@ -719,6 +780,30 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(SCHEMA_KIND, schema, actions[-1].id))
+            # ``DROP SCHEMA ... CASCADE`` takes what the schema holds.
+            inside = {
+                kind: [
+                    name
+                    for name in names
+                    if name.split(".", 1)[0].casefold() == schema.casefold()
+                ]
+                for kind, names in (
+                    ("table", inventory.tables),
+                    ("view", inventory.views),
+                )
+            }
+            for name in inside["table"]:
+                _pruned(effects, target, "table", name, DATA_LOST)
+            for name in inside["view"]:
+                _pruned(effects, target, "view", name, DEFINITION_ONLY)
+            detail = (
+                SCHEMA_WITH_TABLES
+                if inside["table"]
+                else SCHEMA_WITH_VIEWS
+                if inside["view"]
+                else DEFINITION_ONLY
+            )
+            _pruned(effects, target, "schema", schema, detail)
     return tuple(actions), tuple(changes)
 
 
@@ -907,7 +992,8 @@ def _item_prune_stage(
         ],
     )
     payloads: dict[str, bytes] = {}
-    actions, changes = renderer(target, inventory, managed, payloads)
+    effects: list[PlannedEffect] = []
+    actions, changes = renderer(target, inventory, managed, payloads, effects=effects)
     if not actions:
         return None
 
@@ -945,6 +1031,7 @@ def _item_prune_stage(
             for action in prefixed
             if action.kind == PRUNE_SCHEMA
         },
+        effects=tuple(effects),
     )
 
 

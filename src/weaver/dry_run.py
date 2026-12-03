@@ -37,21 +37,20 @@ is not a number of objects ("the Lakehouse and all its data"). Every key except
 out. ``"dry_run": False`` renders the same plan as a preview before a
 confirmation: the heading drops "(dry run)" and the closing lines are left off.
 
-Weaver's own objects under the ``_`` schema are machinery a plan never lists;
-``--json`` carries them.
+A command lists what a person authored or holds in the item. Weaver's own
+machinery stays out of the frame, and ``--json`` carries every action.
 """
 
 from __future__ import annotations
 
 from typing import Iterable, Mapping
 
-from .etl import ETL_SCHEMA
-
 #: Names listed under one count; ``--json`` carries every name.
 NAME_LIMIT = 10
 
 DROPPED_DATA = "dropped_data"
 DROPPED_DEFINITION = "dropped_definition"
+PRUNED = "pruned"
 CREATED = "created"
 UPDATED = "updated"
 LOADED = "loaded"
@@ -65,6 +64,7 @@ KEPT = "kept"
 CONSEQUENCES = {
     DROPPED_DATA: "Drop, data lost",
     DROPPED_DEFINITION: "Drop, definition only",
+    PRUNED: "Prune",
     CREATED: "Create",
     UPDATED: "Update",
     LOADED: "Load",
@@ -84,6 +84,7 @@ KIND_NOUNS = {
     "view": ("view", "views"),
     "folder": ("folder", "folders"),
     "folder_shortcut": ("folder shortcut", "folder shortcuts"),
+    "schema_shortcut": ("schema shortcut", "schema shortcuts"),
     "folder_schema": ("Files schema", "Files schemas"),
     "file": ("file", "files"),
     "stored_procedure": ("procedure", "procedures"),
@@ -124,19 +125,6 @@ def counted(kind: str, count: int) -> str:
     return f"{count} {noun(kind, count)}"
 
 
-def is_runtime(name: str) -> bool:
-    """Whether a physical name is Weaver's own, under the ``_`` schema.
-
-    A plan leaves these out; they are Weaver's machinery, not the project's.
-    """
-
-    return (
-        name == ETL_SCHEMA
-        or name.startswith(f"{ETL_SCHEMA}.")
-        or name.startswith(f"{ETL_SCHEMA}/")
-    )
-
-
 def heading(command: str, workspace: str | None, *, dry_run: bool = True) -> str:
     text = f"{command} plan (dry run)" if dry_run else f"{command} plan"
     return f"{text} — Workspace {workspace}" if workspace else text
@@ -146,13 +134,18 @@ def item_heading(item: str | None, target: str) -> str:
     return f"{item} → {target}" if item and item != target else target
 
 
-def capped(names: Iterable[str], limit: int = NAME_LIMIT) -> list[str]:
-    """Up to ``limit`` names, then ``and N more``."""
+def capped(
+    names: Iterable[str], limit: int = NAME_LIMIT, *, count: int | None = None
+) -> list[str]:
+    """Up to ``limit`` names, then ``and N more``.
+
+    ``count`` is how many there are when ``names`` lists only some of them.
+    """
 
     names = list(names)
-    if len(names) <= limit:
-        return names
-    return [*names[:limit], f"and {len(names) - limit} more"]
+    shown = names[:limit]
+    remaining = (len(names) if count is None else count) - len(shown)
+    return [*shown, f"and {remaining} more"] if remaining > 0 else shown
 
 
 def render_plan(plan: Mapping) -> str:
@@ -176,11 +169,13 @@ def render_plan(plan: Mapping) -> str:
             if "text" in group:
                 lines.append(f"    {group['text']}")
                 continue
-            line = counted(group["kind"], group.get("count", len(names)))
+            count = group.get("count", len(names))
+            line = counted(group["kind"], count)
             if group.get("detail"):
                 line += f", {group['detail']}"
             lines.append(f"    {line}")
-            lines.extend(f"      {name}" for name in capped(names))
+            if names:
+                lines.extend(f"      {name}" for name in capped(names, count=count))
     if plan.get("warnings"):
         lines.append("")
         lines.extend(plan["warnings"])
@@ -207,3 +202,25 @@ def _rank(consequence: str) -> int:
 
 def _ordered(counts: Mapping[str, int]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda pair: _rank(pair[0]))
+
+
+class DryRunText:
+    """The one text contract of every command's result.
+
+    A dry run's ``summary()`` and ``str()`` are its plan in the shared frame. An
+    executed result never reads as a plan: both are its ``repr``, and its
+    ``to_mapping()`` holds what it did.
+    """
+
+    dry_run: bool
+
+    def dry_run_frame(self) -> Mapping:
+        """The plain structure :func:`render_plan` renders for this dry run."""
+
+        raise NotImplementedError
+
+    def summary(self) -> str:
+        return render_plan(self.dry_run_frame()) if self.dry_run else repr(self)
+
+    def __str__(self) -> str:
+        return self.summary() if self.dry_run else repr(self)

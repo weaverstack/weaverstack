@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from .dry_run import DryRunText
 from .representation import ReportAlias
 from .runtime.load_result import LoadResult
 from .runtime.semantic_refresh_result import SemanticRefreshResult
@@ -150,7 +151,7 @@ class LoadNodeReport(ReportAlias):
 
 
 @dataclass(frozen=True)
-class LoadRunReport(ReportAlias):
+class LoadRunReport(DryRunText, ReportAlias):
     """Dry runs use the same shape as executions but do not have task evidence."""
 
     requested: tuple[str, ...]
@@ -183,16 +184,12 @@ class LoadRunReport(ReportAlias):
     def succeeded(self) -> bool:
         return self.status in (TASK_SUCCEEDED, TASK_SUCCEEDED_WITH_REJECTS)
 
-    def summary(self) -> str:
-        """The dry run's plan: what each item loads, and in what order."""
+    def dry_run_frame(self) -> dict:
+        """What each item loads, and in what order."""
 
-        from .dry_run import render_plan
         from .load_preview import load_frame
 
-        return render_plan(load_frame(self))
-
-    def __str__(self) -> str:
-        return self.summary() if self.dry_run else repr(self)
+        return load_frame(self)
 
     @property
     def by_node(self) -> Mapping[str, LoadNodeReport]:

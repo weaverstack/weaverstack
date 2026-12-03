@@ -13,11 +13,12 @@ from weaver.dry_run import (
     CONSEQUENCES,
     CREATED,
     DROPPED_DATA,
+    DROPPED_DEFINITION,
     KEPT,
     NAME_LIMIT,
+    PRUNED,
     UPDATED,
     capped,
-    is_runtime,
     render_plan,
 )
 
@@ -109,9 +110,36 @@ def test_names_are_capped_after_the_count():
 
 
 @weaver_test()
-def test_weaver_runtime_names_are_recognised():
-    assert is_runtime("_") and is_runtime("_.Load") and is_runtime("_/Load/a.py")
-    assert not is_runtime("Raw._Hidden") and not is_runtime("__Init")
+def test_a_count_beyond_the_names_listed_says_how_many_more():
+    assert capped(["A", "B"], count=5) == ["A", "B", "and 3 more"]
+    assert capped(["A", "B"], count=2) == ["A", "B"]
+    text = render_plan(
+        plan(
+            items=[
+                {
+                    "item": None,
+                    "target": "T",
+                    "groups": [
+                        {
+                            "consequence": CREATED,
+                            "kind": "table",
+                            "count": 12,
+                            "names": ["A", "B"],
+                        }
+                    ],
+                }
+            ]
+        )
+    )
+    assert "    12 tables\n      A\n      B\n      and 10 more\n" in text
+
+
+@weaver_test()
+def test_prune_is_its_own_consequence_between_drop_and_create():
+    assert CONSEQUENCES[PRUNED] == "Prune"
+    order = list(CONSEQUENCES)
+    assert order.index(DROPPED_DEFINITION) < order.index(PRUNED)
+    assert order.index(PRUNED) < order.index(CREATED)
 
 
 @weaver_test()

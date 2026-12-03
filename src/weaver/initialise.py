@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .declaration.model import LAKEHOUSE, REPORT, SEMANTIC_MODEL, WAREHOUSE
+from .dry_run import DryRunText
 from .errors import WeaverError
 from .onboarding import (
     WORKFLOW_FILE,
@@ -68,7 +69,7 @@ class ExampleOutcome(ReportAlias):
 
 
 @dataclass(frozen=True)
-class InitialiseReport(ReportAlias):
+class InitialiseReport(DryRunText, ReportAlias):
     project_folder: str
     workspace: str
     resources: tuple[FabricItemOutcome, ...] = ()
@@ -105,15 +106,10 @@ class InitialiseReport(ReportAlias):
             *(("weaver test", "weaver health") if self.catalogue_configured else ()),
         )
 
-    def summary(self) -> str:
-        """The dry-run text: the Fabric items and project files, and what is kept."""
+    def dry_run_frame(self) -> dict:
+        """The Fabric items and project files, and what is kept."""
 
-        from .dry_run import render_plan
-
-        return render_plan(initialise_frame(self))
-
-    def __str__(self) -> str:
-        return self.summary() if self.dry_run else repr(self)
+        return initialise_frame(self)
 
     def to_mapping(self) -> dict[str, Any]:
         return {

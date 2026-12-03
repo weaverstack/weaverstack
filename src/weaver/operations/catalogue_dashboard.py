@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
+from ..dry_run import DryRunText
 from ..errors import CommandError, ConfigError
 from ..representation import ReportAlias
 from ..workspaces import CatalogueRef, Workspace
@@ -42,7 +43,7 @@ class DashboardItem(ReportAlias):
 
 
 @dataclass(frozen=True)
-class CatalogueDashboardResult(ReportAlias):
+class CatalogueDashboardResult(DryRunText, ReportAlias):
     workspace: str
     #: The first catalogue read, as ``Workspace/Warehouse/Name``.
     catalogue: str
@@ -65,15 +66,10 @@ class CatalogueDashboardResult(ReportAlias):
     def succeeded(self) -> bool:
         return self.status == "succeeded"
 
-    def summary(self) -> str:
-        """The dry-run text: the Dashboard's items and the catalogues it reads."""
+    def dry_run_frame(self) -> dict:
+        """The Dashboard's items and the catalogues it reads."""
 
-        from ..dry_run import render_plan
-
-        return render_plan(dashboard_frame(self))
-
-    def __str__(self) -> str:
-        return self.summary() if self.dry_run else repr(self)
+        return dashboard_frame(self)
 
     def to_mapping(self) -> dict:
         return {

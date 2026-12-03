@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping, Sequence
 
+from ..dry_run import DryRunText
 from ..errors import CommandError
 from ..representation import ReportAlias
 from ..workspaces import CATALOGUE_KIND, CatalogueRef, Workspace
@@ -172,19 +173,16 @@ class MirrorResult(ReportAlias):
 
 
 @dataclass(frozen=True)
-class MirrorPreview(ReportAlias):
+class MirrorPreview(DryRunText, ReportAlias):
     """A checked mirror that changed nothing: what it would empty and rebuild."""
 
     plan: ResolvedMirror
     dry_run: bool = True
 
-    def summary(self) -> str:
-        from ..dry_run import render_plan
+    def dry_run_frame(self) -> dict:
+        """What the destination would hold, item by item."""
 
-        return render_plan(mirror_frame(self.plan))
-
-    def __str__(self) -> str:
-        return self.summary()
+        return mirror_frame(self.plan)
 
     def to_mapping(self) -> dict:
         from ..catalogue.fork import copied_tables, uncopied_table_names

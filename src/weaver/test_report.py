@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from .dry_run import DryRunText
 from .representation import ReportAlias
 
 #: The validation ran and found nothing.
@@ -113,7 +114,7 @@ class ValidationNodeReport(ReportAlias):
 
 
 @dataclass(frozen=True)
-class ValidationRunReport(ReportAlias):
+class ValidationRunReport(DryRunText, ReportAlias):
     status: str
     nodes: tuple[ValidationNodeReport, ...] = ()
     workflow_id: str | None = None
@@ -126,15 +127,10 @@ class ValidationRunReport(ReportAlias):
     dry_run: bool = field(default=False, compare=False)
     workspace: str | None = field(default=None, compare=False)
 
-    def summary(self) -> str:
-        """The dry run's plan: which validations each item would run."""
+    def dry_run_frame(self) -> dict:
+        """Which validations each item would run."""
 
-        from .dry_run import render_plan
-
-        return render_plan(test_frame(self))
-
-    def __str__(self) -> str:
-        return self.summary() if self.dry_run else repr(self)
+        return test_frame(self)
 
     @property
     def succeeded(self) -> bool:

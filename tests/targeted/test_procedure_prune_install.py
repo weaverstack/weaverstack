@@ -175,7 +175,7 @@ def _plan(
         catalogue_binding=catalogue_binding,
     )
     preview = preview_build(
-        bundle.plan,
+        bundle,
         repository=repository,
         bindings=bindings,
         state=BuildState(catalogue=catalogue, target_inventories=inventories),
@@ -322,6 +322,12 @@ def test_dry_run_shows_pruned_procedures_as_destructive_drops(tmp_path):
         change["name"] for action in pruned for change in action["physical_changes"]
     } == OLD_PROCEDURES | set(HAND_WRITTEN)
     assert all(a["classification"] == "drop" and a["destructive"] for a in pruned)
+    # A hand-written procedure, in ``_`` or an item schema, is listed under Prune.
+    summary = preview.summary()
+    prune = summary[summary.index("  Prune\n") : summary.index("  Create\n")]
+    assert "procedures, definition only\n" in prune
+    for name in HAND_WRITTEN:
+        assert f"      {name}\n" in prune
 
 
 @weaver_test()

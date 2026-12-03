@@ -57,7 +57,7 @@ from test_load_failure_cycle import (
     _log_statements,
     _result_for,
 )
-from test_run_cycle import Outcome, controlled, node, runner
+from test_run_cycle import SALES, Outcome, controlled, node, runner
 
 from weaver.build_bundle.workflow import prepare_repository
 from weaver.catalogue.projection import project_item_catalogue
@@ -74,7 +74,14 @@ from weaver.declaration.metadata import (
 from weaver.declaration.model import WeaverItemId
 from weaver.errors import LoadError, MetadataError, WeaverError
 from weaver.health import LOAD_ANCESTOR_UNESTABLISHED
-from weaver.load_report import FAILED, PENDING, PRUNED, SUCCEEDED
+from weaver.load_report import (
+    FAILED,
+    INVALID,
+    PENDING,
+    PRUNED,
+    SKIPPED,
+    SUCCEEDED,
+)
 from weaver.locations import Location
 from weaver.operations.load import run_load
 from weaver.run import RunState
@@ -160,22 +167,27 @@ def test_an_invalid_value_stops_the_project_from_being_read(tmp_path):
 ITEM = WeaverItemId.parse("Lakehouse/Raw")
 
 
-def _fixture(tmp_path, value) -> Path:
+def _fixture(tmp_path, value, *, folder=None) -> Path:
     root = tmp_path / "project"
     copytree(Path(__file__).parents[1] / "fixtures" / "build-lakehouse-item", root)
-    if value is not None:
-        document = root / "Lakehouse" / "Raw" / "Tables" / "DWG__Customer.py"
+    for declared, document in (
+        (value, root / "Lakehouse" / "Raw" / "Tables" / "DWG__Customer.py"),
+        (folder, root / "Lakehouse" / "Raw" / "Files" / "Raw__CustomerCsv.py"),
+    ):
+        if declared is None:
+            continue
         text = document.read_text(encoding="utf-8")
         document.write_text(
-            text.replace("Lineage:", f"Fault tolerance: {value}\n\nLineage:", 1),
+            text.replace("Lineage:", f"Fault tolerance: {declared}\n\nLineage:", 1),
             encoding="utf-8",
         )
     return root
 
 
-def _recorded(tmp_path, value):
+def _recorded(tmp_path, value, *, folder=None):
     with prepare_repository(
-        Location(_fixture(tmp_path, value).as_posix()), source_store=FilesystemStore()
+        Location(_fixture(tmp_path, value, folder=folder).as_posix()),
+        source_store=FilesystemStore(),
     ) as prepared:
         repository = prepared.repository
         owned = next(one for one in repository.items if one.identity == ITEM)
@@ -200,10 +212,18 @@ def test_the_table_dictionary_records_what_was_declared(tmp_path, value):
 
 @weaver_test()
 def test_a_folder_records_it_and_a_view_records_nothing(tmp_path):
-    tables, folders = _recorded(tmp_path, "block")
+    tables, folders = _recorded(tmp_path, "block", folder="block")
 
     assert tables["ActiveCustomer"]["object_type"] == "view"
     assert tables["ActiveCustomer"]["fault_tolerance"] is None
+    (customer,) = [row for row in folders if row["object_name"] == "CustomerCsv"]
+    assert customer["fault_tolerance"] == "block"
+
+
+@weaver_test()
+def test_a_folder_that_declares_nothing_records_nothing(tmp_path):
+    _tables, folders = _recorded(tmp_path, "block")
+
     assert folders
     assert {row["fault_tolerance"] for row in folders} == {None}
 
@@ -453,6 +473,156 @@ def test_a_stop_lets_what_is_running_finish_and_settle():
     # Nothing new started: the refresh both readers wait on was never begun.
     assert result.by_node["refresh"].status == PENDING
     assert result.by_node["reads second"].status == PENDING
+
+
+@weaver_test()
+def test_a_failed_preparation_with_nothing_running_still_settles_its_readers():
+    """``before_node`` failing on the only running chain settles everything
+    beneath it, rather than leaving a reader undecided."""
+
+    from weaver.run.runner import Lanes
+
+    dispatch = controlled({})
+
+    def before(node):
+        if node.node_id == "a":
+            raise LoadError("could not reset a")
+
+    result = runner(
+        nodes=[_declaring("a", None), _declaring("b", None)],
+        edges=[("a", "b")],
+        fault_tolerant=True,
+    ).run(dispatch=dispatch, before_node=before, lanes=Lanes())
+
+    assert result.by_node["a"].status == FAILED
+    assert result.by_node["b"].status == SUCCEEDED
+    assert dispatch.seen == ["b"]
+    # Its preparation failed, so it published nothing and read nothing stale.
+    assert _stale(result, "a") == []
+
+
+@weaver_test()
+def test_a_stop_in_preparation_starts_none_of_the_nodes_ready_beside_it():
+    """The taller root prepares first, and its stop is decided before the
+    root ready beside it starts."""
+
+    from weaver.run.runner import Lanes
+
+    dispatch = controlled({})
+
+    def before(node):
+        if node.node_id == "tall":
+            raise LoadError("could not reset tall")
+
+    result = runner(
+        nodes=[
+            _declaring("tall", FAULT_TOLERANCE_STOP),
+            _declaring("below", None),
+            _declaring("short", None),
+        ],
+        edges=[("tall", "below")],
+        fault_tolerant=True,
+    ).run(
+        dispatch=dispatch,
+        before_node=before,
+        lanes=Lanes(),
+    )
+
+    assert result.by_node["tall"].status == FAILED
+    assert result.by_node["short"].status == PENDING
+    assert not result.by_node["short"].executed
+    assert dispatch.seen == []
+
+
+@weaver_test()
+def test_an_unresolved_stop_starts_none_of_the_nodes_ready_beside_it():
+    """A taller root is decided first, but starts only once every ready node is
+    decided; a stop among them leaves it pending."""
+
+    from weaver.run.runner import Lanes
+
+    dispatch = controlled({})
+
+    result = runner(
+        nodes=[
+            replace(_declaring("short", FAULT_TOLERANCE_STOP), primitive_object=None),
+            _declaring("tall", None),
+            _declaring("below", None),
+        ],
+        edges=[("tall", "below")],
+        fault_tolerant=True,
+    ).run(dispatch=dispatch, lanes=Lanes())
+
+    assert result.by_node["short"].status == INVALID
+    assert dispatch.seen == []
+    assert result.by_node["tall"].status == PENDING
+    assert result.by_node["below"].status == PENDING
+
+
+@weaver_test()
+def test_a_static_skip_beneath_a_failed_load_reads_nothing_stale():
+    """Only a node that published read the failed load's last state."""
+
+    from weaver.runtime.load_result import LoadResult
+
+    dispatch = controlled(
+        {
+            "first": Outcome(status=FAILED),
+            "after": LoadResult(succeeded=True, is_static_skip=True),
+        }
+    )
+
+    result = runner(
+        nodes=[_declaring("first", None), _declaring("after", None)],
+        edges=[("first", "after")],
+        fault_tolerant=True,
+    ).run(dispatch=dispatch)
+
+    assert result.by_node["after"].status == SKIPPED
+    assert _stale(result, "after") == []
+
+
+@weaver_test()
+def test_a_joined_run_names_each_cause_with_its_catalogue():
+    dispatch = controlled(
+        {"blocks": Outcome(status=FAILED), "continues": Outcome(status=FAILED)}
+    )
+
+    from test_joined_run_representation import place
+
+    from weaver.catalogue.state import Catalogue
+    from weaver.run import Runner, RunRequest
+
+    made = Runner(
+        RunState.joined(
+            place(label, Catalogue(rows={})) for label in ("Sales", "Reporting")
+        ),
+        RunRequest.load([SALES], fault_tolerant=True),
+    )
+    made._graph = RunGraph(
+        nodes=(
+            replace(_declaring("blocks", FAULT_TOLERANCE_BLOCK), owner="Sales"),
+            replace(_declaring("pruned", None), owner="Reporting"),
+            replace(_declaring("continues", None), owner="Sales"),
+            replace(_declaring("stale", None), owner="Reporting"),
+        ),
+        edges=(("blocks", "pruned"), ("continues", "stale")),
+        items=(SALES,),
+    )
+
+    result = made.run(dispatch=dispatch)
+
+    assert set(dispatch.seen) == {"blocks", "continues", "stale"}
+
+    (said,) = result.by_node["pruned"].messages
+    assert said.message == "Not run, and nothing recorded: Sales: blocks failed"
+    (stale,) = [
+        message.message
+        for message in result.messages
+        if message.code == LOAD_ANCESTOR_UNESTABLISHED
+    ]
+    assert stale.startswith("Reporting: stale ran on what was last published: ")
+    assert "Sales: continues" in stale
 
 
 @weaver_test()

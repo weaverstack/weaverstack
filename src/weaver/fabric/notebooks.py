@@ -147,37 +147,73 @@ def notebook_bindings(notebook, *, client: FabricClient) -> NotebookBindings:
     )
     if response.status_code == 202:
         operation = response.headers.get("x-ms-operation-id")
-        client.wait_for_operation(response)
         if not operation:
             raise FabricError(
-                "Fabric returned the notebook definition without an operation ID."
+                f"Fabric accepted the definition request for notebook "
+                f"{notebook.name!r} without returning an operation ID. "
+                "Run the notebook again."
             )
+        client.wait_for_operation(response)
         body = client.get_json(f"operations/{operation}/result")
     else:
         body = response.json()
-    return _bindings(body.get("definition") or {}, home=notebook.workspace_id)
+    definition = body.get("definition") if isinstance(body, dict) else None
+    return _bindings(
+        definition if isinstance(definition, dict) else {},
+        home=notebook.workspace_id,
+        notebook=notebook.name,
+    )
 
 
-def _bindings(definition: dict, *, home: str) -> NotebookBindings:
+#: Fabric writes a same-workspace reference with this ID, or with none.
+_NO_WORKSPACE = "00000000-0000-0000-0000-000000000000"
+
+
+def _bindings(definition: dict, *, home: str, notebook: str) -> NotebookBindings:
+    import binascii
     import json
 
     for part in definition.get("parts") or ():
+        if not isinstance(part, dict):
+            continue
         if not str(part.get("path", "")).endswith(".ipynb"):
             continue
-        content = json.loads(base64.b64decode(part.get("payload") or ""))
-        dependencies = (content.get("metadata") or {}).get("dependencies") or {}
-        lakehouse = dependencies.get("lakehouse") or {}
-        environment = dependencies.get("environment") or {}
+        payload = part.get("payload")
+        if not payload:
+            continue
+        try:
+            content = json.loads(base64.b64decode(payload, validate=True))
+        except (binascii.Error, ValueError, TypeError) as exc:
+            raise FabricError(
+                f"Fabric returned a definition for notebook {notebook!r} that is "
+                f"not a readable .ipynb file: {exc}. Use --lakehouse and "
+                "--environment to run it without reading its bindings."
+            ) from exc
+        metadata = content.get("metadata") if isinstance(content, dict) else None
+        dependencies = _mapping(_mapping(metadata).get("dependencies"))
+        lakehouse = _mapping(dependencies.get("lakehouse"))
+        environment = _mapping(dependencies.get("environment"))
         return NotebookBindings(
             lakehouse=_by_id(
                 lakehouse.get("default_lakehouse"),
-                lakehouse.get("default_lakehouse_workspace_id") or home,
+                _workspace(lakehouse.get("default_lakehouse_workspace_id"), home),
             ),
             environment=_by_id(
-                environment.get("environmentId"), environment.get("workspaceId") or home
+                environment.get("environmentId"),
+                _workspace(environment.get("workspaceId"), home),
             ),
         )
     return NotebookBindings()
+
+
+def _mapping(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _workspace(workspace_id, home: str) -> str:
+    if not workspace_id or str(workspace_id).strip() == _NO_WORKSPACE:
+        return home
+    return workspace_id
 
 
 def _by_id(item_id, workspace_id) -> dict | None:

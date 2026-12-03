@@ -1012,8 +1012,9 @@ the logical items that stop being managed and whether each physical item still
 exists; the CLI confirms only an item that still exists. `unbind` executes the
 claim deletion as a wipe of no targets. The catalogue itself is never unbound.
 A claim includes the item's current runtime state (Bookmark, LoadStatus,
-TestStatus), so `plan_claim_deletion` removes it for every item kind, and a
-wipe with the UNBIND disposition shares it. History (Log, LoadStatistic) stays
+TestStatus) and, in a catalogue that has been a mirror, its `_.Mirror` rows, so
+`plan_claim_deletion` removes them for every item kind, and a wipe with the
+UNBIND disposition shares it. History (Log, LoadStatistic) stays
 unless `prune_log`, frozen in UnbindPlan, removes it too. Runtime rows are
 addressed by the item scope, except Log, which records the physical target and
 is addressed by the Installation's item type and target name. `ClaimDeletion.runtime`

@@ -160,7 +160,10 @@ def plan_unbind(
                     f"{', '.join(unclaimed)}. Check the target names."
                 )
             # The catalogue's spelling, which its rows are matched by exactly.
-            selected = tuple(spelled[str(t).casefold()] for t in selected)
+            # Two spellings of one target are one target.
+            selected = tuple(
+                dict.fromkeys(spelled[str(t).casefold()] for t in selected)
+            )
             counts = runtime_row_counts(
                 connection, _claims(connection, selected, prune_log=prune_log)
             )

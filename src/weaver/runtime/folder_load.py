@@ -46,10 +46,10 @@ _TMP_PREFIX = "._weaver_tmp_"
 STAGING_SUFFIX = "_Staging"
 REJECT_SUFFIX = "_Reject"
 
-INTOLERANT_MESSAGE = (
-    "staged files were rejected and fault_tolerant = 0, so the folder was not modified"
-)
-TOLERATED_MESSAGE = "staged files were rejected and excluded from the load"
+#: A run without fault tolerance refuses any rejected file.
+INTOLERANT_MESSAGE = "{reason}, so the folder was not modified"
+#: A fault-tolerant run publishes the files it accepted.
+TOLERATED_MESSAGE = "{reason}; the rest were loaded"
 #: Too many staged files were rejected, so nothing was published.
 FOLDER_BREACH_MESSAGE = "{reason}; the folder was not modified"
 
@@ -102,10 +102,13 @@ def load_folder(
     _keep_reject_evidence(rejected, staging, reject)
 
     if rejected and not fault_tolerant:
+        refused = INTOLERANT_MESSAGE.format(
+            reason=contract.rejects_refused(staged=rows_read, rejected=len(rejected))
+        )
         raise LoadError(
-            f"{contract.qualified}: {INTOLERANT_MESSAGE}",
+            f"{contract.qualified}: {refused}",
             result=LoadResult.failure(
-                INTOLERANT_MESSAGE, rows_read=rows_read, rows_rejected=len(rejected)
+                refused, rows_read=rows_read, rows_rejected=len(rejected)
             ),
         )
 
@@ -138,7 +141,13 @@ def load_folder(
         rows_rejected=len(rejected),
     )
     if rejected:
-        return result.rejected(f"{len(rejected)} {TOLERATED_MESSAGE}")
+        return result.rejected(
+            TOLERATED_MESSAGE.format(
+                reason=contract.rejects_tolerated(
+                    staged=rows_read, rejected=len(rejected)
+                )
+            )
+        )
     return result
 
 

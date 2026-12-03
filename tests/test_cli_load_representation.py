@@ -595,7 +595,7 @@ def test_skipped_loads_are_marked_and_counted_alike_in_both_summaries(capsys):
     assert all(line.lstrip().startswith(SKIPPED_MARK) for line in marked)
     summary = printed.split("Load summary", 1)[1].split("Rows", 1)[0].split()
     printed_counts = dict(zip(summary[1::2], map(int, summary[::2]), strict=True))
-    assert printed_counts == {"succeeded": 5, "failed": 1, "blocked": 0, "skipped": 3}
+    assert printed_counts == {"succeeded": 5, "failed": 1, "skipped": 3}
     assert "Load summary: 5 succeeded, 1 failed, 3 skipped" in str(raised.value)
 
 
@@ -723,11 +723,13 @@ def test_a_pruned_node_is_counted_and_names_the_failure_that_caused_it(monkeypat
     printed = output.getvalue()
     assert "\x1b[33mpruned" in printed
     assert said in printed
-    assert "1 not run beneath a failure" in printed
+    assert "1 pruned beneath a failure" in printed
 
 
 @weaver_test()
-def test_zero_failed_and_blocked_load_counts_are_not_attention_coloured(monkeypatch):
+def test_zero_failed_load_count_is_not_attention_coloured_and_blocked_is_left_out(
+    monkeypatch,
+):
     import io
     import sys
 
@@ -742,9 +744,47 @@ def test_zero_failed_and_blocked_load_counts_are_not_attention_coloured(monkeypa
 
     lines = output.getvalue().splitlines()
     failed = next(line for line in lines if "0 failed" in line)
-    blocked = next(line for line in lines if "0 blocked" in line)
     assert "\x1b[31m" not in failed
-    assert "\x1b[33m" not in blocked
+    # A failure prunes what is beneath it, so a run has nothing to call blocked.
+    assert not any("blocked" in line for line in lines)
+
+
+@weaver_test()
+def test_folder_loads_total_files_apart_from_rows(capsys):
+    from dataclasses import replace
+
+    from weaver.load_report import SUCCEEDED_WITH_REJECTS
+
+    base = _report().nodes[0]
+    table = replace(
+        base,
+        result=LoadResult(
+            succeeded=False, rows_read=201, rows_inserted=200, rows_rejected=1
+        ),
+        status=SUCCEEDED_WITH_REJECTS,
+    )
+    folder = replace(
+        base,
+        node_id="load:Lakehouse/Sales/Files/Sales.Landing",
+        primitive_kind="python_folder",
+        status=SUCCEEDED_WITH_REJECTS,
+        result=LoadResult(
+            succeeded=False, rows_read=21, rows_inserted=20, rows_rejected=1
+        ),
+    )
+
+    _cli_module()._print_load(_report(nodes=(table, folder)))
+
+    printed = capsys.readouterr().out
+    rows, files = printed.split("  Rows\n", 1)[1].split("  Files\n", 1)
+    totals = {
+        heading: dict(line.split() for line in block.splitlines() if line.strip())
+        for heading, block in (("rows", rows), ("files", files))
+    }
+    assert totals["rows"]["read"] == "201"
+    assert totals["rows"]["rejected"] == "1"
+    assert totals["files"]["read"] == "21"
+    assert totals["files"]["rejected"] == "1"
 
 
 @weaver_test()

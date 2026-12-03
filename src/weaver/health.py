@@ -803,8 +803,6 @@ class _LoadHealth:
             )
         newer = self._newer_ancestor(node)
         if newer is not None:
-            # A load that ran on a failed load's last published state recorded
-            # so, and the detail carries that record.
             yield _finding(
                 LOAD,
                 LOAD_STALE_ANCESTOR,
@@ -813,7 +811,6 @@ class _LoadHealth:
                 status.result,
                 f"{newer} has been established since this object was loaded",
                 status,
-                detail=self.detail(node, status),
             )
         for target in () if self.across is None else self.across.unobserved(node):
             yield _finding(

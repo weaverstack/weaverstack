@@ -1915,34 +1915,6 @@ def test_a_chain_a_block_failure_pruned_is_amber_from_the_failed_ancestor():
 
 
 @weaver_test()
-def test_a_load_that_read_a_failed_ones_last_state_carries_the_recorded_warning():
-    """The run recorded ``load_ancestor_unestablished``; the upstream has since
-    loaded, so Health finds this object behind and shows what the run said."""
-
-    from weaver.run.result import warning
-
-    a, b = f"{RAW}/Tables/Sales.A", f"{RAW}/Tables/Sales.B"
-    said = f"{b} ran on what was last published: the last load of {a} failed"
-    stale = _logged(
-        b,
-        status="succeeded",
-        messages=(warning(LOAD_ANCESTOR_UNESTABLISHED, said),),
-    )
-    report = (
-        _Estate()
-        .table(a, loaded=at(1), moved=at(1))
-        .table(b, loaded=at(5), moved=at(5))
-        .reads(b, "Sales.A")
-        .report(load_history=_evidence(stale))
-    )
-
-    (finding,) = about(report.load, LOAD_STALE_ANCESTOR)
-    assert finding.to_mapping()["detail"]["messages"] == [
-        {"severity": "warning", "code": LOAD_ANCESTOR_UNESTABLISHED, "message": said}
-    ]
-
-
-@weaver_test()
 def test_a_failed_validation_carries_its_rule_and_counts():
     """The declared rule from TestDictionary, the counts the run recorded."""
 

@@ -1800,9 +1800,11 @@ def _print_load_summary(report) -> None:
             )
         )
     print(_count_style(f"  {counts[FAILED]:>3} failed", FAILED, counts[FAILED]))
-    print(_count_style(f"  {counts[BLOCKED]:>3} blocked", BLOCKED, counts[BLOCKED]))
+    # A failure prunes what is beneath it; only an older recorded run blocks.
+    if counts[BLOCKED]:
+        print(_count_style(f"  {counts[BLOCKED]:>3} blocked", BLOCKED, counts[BLOCKED]))
     if counts[PRUNED]:
-        print(_style(f"  {counts[PRUNED]:>3} not run beneath a failure", _AMBER))
+        print(_style(f"  {counts[PRUNED]:>3} pruned beneath a failure", _AMBER))
     if counts[PENDING]:
         print(_style(f"  {counts[PENDING]:>3} pending", _AMBER))
     if counts[SKIPPED]:
@@ -1815,9 +1817,19 @@ def _print_load_summary(report) -> None:
         for node in loaders
         if node.executed and node.primitive_kind != SEMANTIC_REFRESH
     ]
-    if not executed_loaders:
-        return
-    print("  Rows")
+    from weaver.run.resolution import PYTHON_FOLDER
+
+    # A Folder load counts files in the row fields, so its totals are its own.
+    for heading, nodes in (
+        ("Rows", [n for n in executed_loaders if n.primitive_kind != PYTHON_FOLDER]),
+        ("Files", [n for n in executed_loaders if n.primitive_kind == PYTHON_FOLDER]),
+    ):
+        if nodes:
+            _print_load_totals(heading, nodes)
+
+
+def _print_load_totals(heading: str, nodes) -> None:
+    print(f"  {heading}")
     for label, field in (
         ("read", "rows_read"),
         ("inserted", "rows_inserted"),
@@ -1827,7 +1839,7 @@ def _print_load_summary(report) -> None:
     ):
         values = [
             None if node.result is None else getattr(node.result, field, None)
-            for node in executed_loaders
+            for node in nodes
         ]
         rendered = (
             "unknown"

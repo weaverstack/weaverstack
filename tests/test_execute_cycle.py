@@ -298,6 +298,63 @@ def test_a_stream_closed_early_rolls_back_and_discards_its_connection():
     assert cursor.closed
 
 
+class _BusyConnection(_Connection):
+    """Refuses a rollback while its cursor still holds an unread result."""
+
+    def __init__(self, cursor, order):
+        super().__init__(cursor)
+        self.order = order
+
+    def rollback(self):
+        if not self._cursor.closed:
+            raise RuntimeError("Connection is busy with results for another command")
+        self.order.append("rollback")
+        super().rollback()
+
+
+@pytest.mark.parametrize("ending", ["closed early", "failed fetch"])
+@weaver_test()
+def test_an_abandoned_stream_closes_its_cursor_before_rolling_back(ending):
+    from weaver.sql.execution import PooledSqlExecutor
+
+    order = []
+
+    def rows():
+        yield (1,)
+        raise ValueError("Conversion failed")
+
+    class Cursor(_Cursor):
+        def close(self):
+            order.append("cursor close")
+            super().close()
+
+    cursor = Cursor([(("n",), rows())])
+    pool = _Pool(cursor)
+    pool.connection = _BusyConnection(cursor, order)
+    events = PooledSqlExecutor(pool).stream_limited("select n", limit=100)
+
+    if ending == "closed early":
+        next(events)
+        events.close()
+    else:
+        with pytest.raises(SqlExecutionError):
+            list(events)
+
+    assert order == ["cursor close", "rollback"]
+    assert pool.connection.rollbacks == 1
+    assert pool.discarded
+
+
+@weaver_test()
+def test_a_stream_that_finished_at_the_clocks_zero_keeps_its_time():
+    from weaver.operations.execute import ExecuteStream
+
+    stream = ExecuteStream("tsql", "Warehouse/Curated", "Curated_Dev", started=0.0)
+    stream.finished = 0.0
+
+    assert stream.seconds == 0.0
+
+
 @weaver_test()
 def test_a_failed_fetch_is_a_sql_failure_and_discards_its_connection():
     from weaver.sql.execution import PooledSqlExecutor

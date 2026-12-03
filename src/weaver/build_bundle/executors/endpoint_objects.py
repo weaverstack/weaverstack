@@ -113,13 +113,43 @@ def _absent(context, missing, failed) -> list[str]:
         if qualified not in failed:
             continue
         try:
-            log = root(ItemRef(database)) / schema / name / "_delta_log"
-            present = context.store.exists(log)
+            present = _has_delta_log(
+                context.store, root(ItemRef(database)), schema, name
+            )
         except WeaverError:
             continue
         if not present:
             absent.append(qualified)
     return absent
+
+
+def _has_delta_log(store, tables, schema: str, name: str) -> bool:
+    """Whether ``schema.name`` has a Delta log, its folders matched in any case.
+
+    The SQL endpoint names tables without regard to case, and OneLake paths
+    keep the case each table was created with.
+    """
+
+    folder = tables
+    for part in (schema, name):
+        folder = _child(store, folder, part)
+        if folder is None:
+            return False
+    return store.exists(folder / "_delta_log")
+
+
+def _child(store, folder, name: str):
+    from ...store import StoreNotFoundError
+
+    try:
+        entries = store.list(folder)
+    except StoreNotFoundError:
+        return None
+    folded = name.casefold()
+    for entry in entries:
+        if entry.name.casefold() == folded:
+            return entry.location
+    return None
 
 
 def _refresh(context, missing) -> dict[str, str]:

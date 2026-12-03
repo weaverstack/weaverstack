@@ -243,3 +243,21 @@ def test_a_reported_table_that_exists_keeps_the_wait(tmp_path, monkeypatch):
     waiting = EndpointObjectsExecutor().execute(None, PAYLOAD, context)
 
     assert isinstance(waiting, Waiting)
+
+
+@weaver_test()
+def test_a_table_built_in_another_case_keeps_the_wait(tmp_path, monkeypatch):
+    """OneLake keeps the case a table was created with; the endpoint ignores it."""
+
+    from weaver.store import FilesystemStore
+
+    _built(tmp_path, ("Sales", "Customer"), ("sales", "order"))
+    resolver = _Lakehouse(tmp_path, {"Sales.Order": NOT_FOUND})
+    context = InstallationContext(
+        resolver=resolver, store=FilesystemStore(), target=None, sql=_Endpoint()
+    )
+    monkeypatch.setattr(endpoint_objects, "REFRESH_INTERVAL", 0.0)
+
+    waiting = EndpointObjectsExecutor().execute(None, PAYLOAD, context)
+
+    assert isinstance(waiting, Waiting)

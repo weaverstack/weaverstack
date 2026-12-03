@@ -734,6 +734,24 @@ def test_a_lakehouse_read_resolves_to_an_installed_files_folder():
 
 
 @weaver_test()
+def test_a_files_import_names_a_folder_only_in_a_lakehouse():
+    """`Files` is a schema name in a Warehouse, so the import names no folder."""
+
+    from weaver.installed import _python_module_identity
+
+    lakehouse = _python_module_identity(
+        document_id(f"{RAW}/Tables/Sales.Order"), "Files.Sales__Landing"
+    )
+    warehouse = _python_module_identity(
+        document_id(f"{REPORTING}/Sales.Summary"), "Files.Sales__Landing"
+    )
+
+    assert lakehouse == document_id(f"{RAW}/Files/Sales.Landing")
+    assert warehouse == document_id(f"{REPORTING}/Sales.Landing")
+    assert not warehouse.is_files
+
+
+@weaver_test()
 def test_one_items_graph_assumes_what_it_reads_elsewhere():
     """Read on its own, an item still reaches its upstreams in other items."""
 

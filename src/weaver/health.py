@@ -229,8 +229,8 @@ def _effective_history(local, *, source, statuses, mirrored):
         if _row_identity(row) in mirrored
     )
     # A ``_.Log`` row names no item. Each is found by the workflow its status
-    # names, so a mirrored object's evidence is the source's row and a local
-    # object's the local one.
+    # names and the target it was logged against, so a mirrored object's
+    # evidence is the source's row and a local object's the local one.
     evidence = (
         *(local.evidence if local is not None else ()),
         *(source.evidence if source is not None else ()),
@@ -764,7 +764,7 @@ class _LoadHealth:
         schema, name = _stored(node)
         return finding_detail(
             log=self.evidence.row(
-                task_type, status, schema=schema, name=name, target=node.target
+                task_type, status, schema=schema, name=name, target=_logged_at(node)
             ),
             error=error,
             counts=counts,
@@ -803,8 +803,6 @@ class _LoadHealth:
             )
         newer = self._newer_ancestor(node)
         if newer is not None:
-            # A load that ran on a failed load's last published state recorded
-            # so, and the detail carries that record.
             yield _finding(
                 LOAD,
                 LOAD_STALE_ANCESTOR,
@@ -813,7 +811,6 @@ class _LoadHealth:
                 status.result,
                 f"{newer} has been established since this object was loaded",
                 status,
-                detail=self.detail(node, status),
             )
         for target in () if self.across is None else self.across.unobserved(node):
             yield _finding(
@@ -1722,6 +1719,17 @@ def _finding(
         failure_count=None if status is None else status.failure_count,
         detail=detail,
     )
+
+
+def _logged_at(node: InstalledNode) -> PhysicalTargetRef:
+    """The target a node's current status was logged against.
+
+    A mirrored object's runs are the source's, logged against its source target.
+    """
+
+    if node.mirror is None:
+        return node.target
+    return PhysicalTargetRef(kind=node.target.kind, name=node.mirror.source_target)
 
 
 def _stored(node: InstalledNode) -> tuple[str, str]:

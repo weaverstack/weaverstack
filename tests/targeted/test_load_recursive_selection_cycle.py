@@ -471,19 +471,51 @@ def test_empty_or_stale_identity_seed_selection_remains_empty(tmp_path, selected
     assert calls == []
 
 
-@weaver_test()
-def test_a_cycle_loads_each_node_once_and_is_reported(tmp_path):
-    catalogue = installed(tmp_path / "repository", {"Source": (), "Final": ("Source",)})
+def cyclic_catalogue(root, *, through=None):
+    """``Sales.Final`` reads ``Sales.Source``, which reads back, perhaps through
+    a third load ``through``."""
+
+    reads = {"Source": (), "Final": ("Source",)}
+    if through:
+        reads[through] = ("Final",)
+    catalogue = installed(root, reads)
     rows = catalogue.to_mapping()
     tables = next(entry["tables"] for entry in rows["items"] if entry["item"] == ITEM)
     dependency = dict(tables["Dependency"][0])
+    back = through or "Final"
     dependency.update(
         referencing_object_name="Source",
-        dependency_reference="Sales.Final",
-        referenced_object_name="Final",
+        dependency_reference=f"Sales.{back}",
+        referenced_object_name=back,
     )
     tables["Dependency"].append(dependency)
-    cyclic = Catalogue.from_mapping(rows)
+    return Catalogue.from_mapping(rows)
+
+
+@weaver_test()
+@pytest.mark.parametrize("through", [None, "Middle"])
+@pytest.mark.parametrize(
+    "names",
+    [("Sales.Final",), ("Sales.Source",), ("Sales.Final", "Sales.Source")],
+)
+def test_a_cycle_selected_by_name_plans_without_a_self_edge(tmp_path, names, through):
+    cyclic = cyclic_catalogue(tmp_path / "repository", through=through)
+
+    planned = LoadDag.from_catalogue(
+        cyclic, items=(WeaverItemId.parse(ITEM),), names=names
+    )
+
+    selected = {node.logical_id.object_id.qualified for node in planned.nodes}
+    assert selected == set(names)
+    assert all(upstream != downstream for upstream, downstream in planned.edges)
+    cyclic_selection = len(names) == 2
+    assert len(planned.edges) == (2 if cyclic_selection else 0)
+    assert any(m.code == "dag_cycle" for m in planned.messages) is cyclic_selection
+
+
+@weaver_test()
+def test_a_cycle_loads_each_node_once_and_is_reported(tmp_path):
+    cyclic = cyclic_catalogue(tmp_path / "repository")
     request = RunRequest.load(
         (WeaverItemId.parse(ITEM),),
         selected=(WeaverDocumentId.parse(f"{ITEM}/Sales.Final"),),

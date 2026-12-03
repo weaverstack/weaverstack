@@ -265,3 +265,33 @@ def test_cli_dry_run_lists_the_rows_it_would_remove(estate, monkeypatch, capsys)
     for line in ("Log 2", "LoadStatistic 1", "Bookmark 1", "Nothing was changed."):
         assert line in output
     assert not any("DELETE" in s.upper() for s in estate.tsql)
+
+
+@pytest.mark.parametrize(
+    "spellings",
+    [
+        ("Lakehouse/sales_dev",),
+        ("Lakehouse/SALES_DEV",),
+        ("Lakehouse/Sales_Dev", "Lakehouse/sales_dev"),
+    ],
+)
+@weaver_test()
+def test_a_target_is_named_as_the_catalogue_spells_it_and_once(estate, spellings):
+    settled = plan(estate, *spellings)
+
+    assert [str(target) for target in settled.targets] == ["Lakehouse/Sales_Dev"]
+    assert [one["target"] for one in settled.to_mapping()["targets"]] == [
+        "Lakehouse/Sales_Dev"
+    ]
+    assert settled.still_in_fabric == ("Lakehouse/Sales_Dev",)
+    assert dict(settled.runtime_rows) == {
+        "Bookmark": 1,
+        "LoadStatus": 1,
+        "TestStatus": 0,
+    }
+
+    result = weaver.unbind(plan=settled, session=estate)
+
+    assert result.logical_items == ("Lakehouse/Sales",)
+    deletes = [s for s in estate.tsql if "DELETE" in s.upper()]
+    assert deletes and all("N'Sales'" in s for s in deletes if "Log" not in s)

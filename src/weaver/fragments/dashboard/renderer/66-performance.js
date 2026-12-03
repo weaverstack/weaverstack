@@ -418,7 +418,12 @@ function performancePage(body, m) {
     drawPerformanceCard(side, performanceCard(m, s.card, s.window), function () { pick(null); });
   }
   function pick(choice) { s.card = choice; card(); saveState(); }
-  var host = el("div", { "class": "wd-overview-main" }), runPick = el("span");
+  var ids = [];
+  /* Choosing the latest run follows whichever run is latest from then on. */
+  function choose(id) { s.run = id; s.follow = id === ids[0]; render(); saveState(); }
+  /* One selector, refilled on each draw, so arrow keys keep stepping through runs. */
+  var runSelect = el("select", { "class": "wd-select", "aria-label": "Workflow", onchange: function () { choose(this.value); } });
+  var host = el("div", { "class": "wd-overview-main" }), runPick = el("span", { "class": "wd-run-pick", hidden: "hidden" }, [runSelect]);
   var deadlines = [el("option", { value: "", selected: s.deadline === "" ? "selected" : null, text: "No deadline" })];
   for (var h = 0; h < 24; h++) deadlines.push(el("option", { value: String(h), selected: s.deadline === String(h) ? "selected" : null, text: (h < 10 ? "0" : "") + h + ":00 " + zone }));
   body.appendChild(el("div", { "class": "wd-toolbar" }, [
@@ -443,14 +448,12 @@ function performancePage(body, m) {
     var from = m.at - WINDOW_DAYS[s.window] * DAY;
     // A run shows when it touched an item chosen.
     var views = runsOf(m).filter(function (r) { return r.completed >= from && (shown.all || Array.from(r.items).some(chosenItem)); }).map(function (r) { return runView(r, s.task); }).filter(Boolean);
-    var ids = views.map(function (v) { return v.run.id; });
-    s.run = followLatest(ids, s.run, s.follow);
-    /* Choosing the latest run follows whichever run is latest from then on. */
-    function choose(id) { s.run = id; s.follow = id === ids[0]; render(); saveState(); }
-    runPick.textContent = "";
-    if (views.length) runPick.appendChild(workflowSelect(views.map(function (v) {
+    ids = views.map(function (v) { return v.run.id; });
+    followRun(s, "run", ids);
+    runPick.hidden = !views.length;
+    refillWorkflowSelect(runSelect, views.map(function (v) {
       return { id: v.run.id, started: v.started, elapsed: v.elapsed, records: v.run.records, failed: v.run.failed };
-    }), s.run, choose));
+    }), s.run);
     var elapsed = views.map(function (v) { return v.elapsed; }), latest = views[0] || null;
     var longest = views.reduce(function (a, v) { return !a || v.elapsed > a.elapsed ? v : a; }, null);
     var typical = median(elapsed), failedRuns = views.filter(function (v) { return v.run.failed > 0; }).length;

@@ -18,6 +18,7 @@ recorded text and a validation's recorded counts say.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Sequence
@@ -184,11 +185,9 @@ def finding_detail(
         found_error = _error(log, recorded, messages)
         # The error stands for the run's error messages; its warnings stay.
         messages = [each for each in messages if each.get("severity") != "error"]
-    found_counts = {
-        name: int(value)
-        for name, value in {**(counts or {}), **recorded}.items()
-        if name in _COUNTS and isinstance(value, (int, float)) and value
-    }
+    # A recorded zero or blank says nothing, so it does not replace the status
+    # row's own count.
+    found_counts = {**_counted(counts), **_counted(recorded)}
     detail = FindingDetail(
         error=found_error,
         rule=rule,
@@ -211,11 +210,28 @@ def finding_detail(
     return capped(detail)
 
 
+def _counted(counts) -> dict[str, int]:
+    """The known counts that are finite, non-zero numbers, as integers."""
+
+    found = {}
+    for name, value in (counts or {}).items():
+        if name not in _COUNTS or isinstance(value, bool):
+            continue
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            continue
+        if int(value):
+            found[name] = int(value)
+    return found
+
+
 def capped(detail: FindingDetail, limit: int = DETAIL_LIMIT) -> FindingDetail:
     """``detail`` within ``limit`` characters of JSON.
 
     The error's trace goes first, then recorded messages from the last, then the
-    error's message is shortened. What is left out marks the detail truncated.
+    error's message and the rule's description are shortened. Then causes go
+    from the last, the primary key's columns from the last, and finally the
+    remaining texts are cut further. What is left out marks the detail
+    truncated.
     """
 
     def size(each: FindingDetail) -> int:
@@ -237,6 +253,43 @@ def capped(detail: FindingDetail, limit: int = DETAIL_LIMIT) -> FindingDetail:
             detail,
             rule=replace(detail.rule, description=_cut(detail.rule.description, 160)),
         )
+    while size(detail) > limit and len(detail.caused_by) > 1:
+        detail = replace(detail, caused_by=detail.caused_by[:-1])
+    while size(detail) > limit and detail.rule is not None and detail.rule.primary_key:
+        detail = replace(
+            detail, rule=replace(detail.rule, primary_key=detail.rule.primary_key[:-1])
+        )
+    if size(detail) > limit:
+        # Only single texts remain, each of which a long value can still fill.
+        detail = replace(
+            detail,
+            error=None
+            if detail.error is None
+            else replace(
+                detail.error,
+                message=_cut(detail.error.message, 160) or "",
+                type=_cut(detail.error.type, 100),
+                code=_cut(detail.error.code, 100),
+            ),
+            rule=None
+            if detail.rule is None
+            else replace(
+                detail.rule,
+                kind=_cut(detail.rule.kind, 100) or "",
+                description=_cut(detail.rule.description, 160),
+            ),
+            caused_by=tuple(
+                replace(
+                    each,
+                    object_id=_cut(each.object_id, 160) or "",
+                    status=_cut(each.status, 100) or "",
+                )
+                for each in detail.caused_by
+            ),
+        )
+    if size(detail) > limit:
+        # Escaped control characters can still overrun; the counts always fit.
+        detail = FindingDetail(counts=detail.counts, truncated=True)
     return detail
 
 
@@ -269,10 +322,13 @@ def _error(log, recorded, messages) -> RecordedError | None:
     wraps it in a sentence naming the object the finding already names.
     """
 
-    text = recorded.get("error_message") or log.get("message")
-    if not text:
+    text = (
+        str(recorded.get("error_message") or "").strip()
+        or str(log.get("message") or "").strip()
+    )
+    lines = text.splitlines()
+    if not lines:
         return None
-    lines = str(text).strip().splitlines()
     first, rest = lines[0], [line for line in lines[1:] if line.strip()]
     found = _ERROR_TYPE.search(first)
     code = next(

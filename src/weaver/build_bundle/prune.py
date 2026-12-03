@@ -6,6 +6,7 @@ schemas and file areas managed by the bound item.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Iterable, Mapping
 
@@ -54,7 +55,7 @@ from .changes import (
     TargetChange,
     removed,
 )
-from .dependencies import pruned_objects_key
+from .dependencies import pruned_objects_key, runtime_removal_key
 from .models import (
     PRUNE_FOLDER,
     PRUNE_PROCEDURE,
@@ -593,7 +594,7 @@ def render_warehouse_inventory_prune(
                     target,
                     PRUNE_PROCEDURE,
                     "procedure",
-                    _slug(qualified),
+                    _procedure_slug(qualified),
                     render_sql_statement(
                         "tsql",
                         "drop_procedure",
@@ -937,14 +938,32 @@ def _item_prune_stage(
         provides={
             action.id: (objects,) for action in prefixed if action.kind != PRUNE_SCHEMA
         },
+        # A Warehouse refuses to drop a schema that still holds a procedure,
+        # including a runtime one this build removes.
         requires={
-            action.id: (objects,) for action in prefixed if action.kind == PRUNE_SCHEMA
+            action.id: (objects, runtime_removal_key(target.id))
+            for action in prefixed
+            if action.kind == PRUNE_SCHEMA
         },
     )
 
 
 def _slug(value) -> str:
     return str(value).replace("/", "--").replace(" ", "-").replace(":", "-")
+
+
+_UNSAFE_SLUG = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _procedure_slug(qualified: str) -> str:
+    """A file-safe action and payload name for a hand-written procedure.
+
+    Its name may hold any character a Warehouse accepts, so two names can
+    reduce to one readable slug; the hash of the exact name keeps them apart.
+    """
+
+    readable = _UNSAFE_SLUG.sub("-", qualified).strip("-") or "procedure"
+    return f"{readable}-{sha256_hex(qualified.encode('utf-8'))[:8]}"
 
 
 def _prefixed(action: InstallAction, item_slug: str) -> InstallAction:

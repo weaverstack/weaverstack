@@ -217,7 +217,7 @@ def test_a_primitive_that_refused_rows_raises(session, dispatched):
     """The refusal shape: the primitive raised carrying what it counted."""
 
     dispatched.answers[ORDER] = LoadError(
-        "rows were rejected and fault_tolerant = 0",
+        "2 of 9 rows were rejected; without fault tolerance any reject refuses the load",
         result=LoadResult(succeeded=False, rows_read=9, rows_rejected=2),
     )
 
@@ -460,7 +460,7 @@ def test_a_raised_rejection_is_a_failed_node_however_it_was_counted(
     """
 
     dispatched.answers[ORDER] = LoadError(
-        "rows were rejected and fault_tolerant = 0",
+        "2 of 9 rows were rejected; without fault tolerance any reject refuses the load",
         result=LoadResult(succeeded=False, rows_read=9, rows_rejected=2),
     )
 

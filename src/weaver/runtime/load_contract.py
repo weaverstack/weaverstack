@@ -101,6 +101,16 @@ class LoadContract:
                 )
         return None
 
+    def rejects_refused(self, *, staged: int, rejected: int) -> str:
+        """Why a run without fault tolerance refuses these rejected rows."""
+
+        return rejects_refused(staged=staged, rejected=rejected, unit="rows")
+
+    def rejects_tolerated(self, *, staged: int, rejected: int) -> str:
+        """What a load that published the rest of its rows left out."""
+
+        return rejects_tolerated(staged=staged, rejected=rejected, unit="rows")
+
     def rejects_breach(self, *, staged: int, rejected: int) -> str | None:
         """Why this many rejected rows refuse the load, or ``None``."""
 
@@ -150,6 +160,16 @@ class FolderLoadContract:
     def replaces_wholesale(self) -> bool:
         return not self.incremental
 
+    def rejects_refused(self, *, staged: int, rejected: int) -> str:
+        """Why a run without fault tolerance refuses these rejected files."""
+
+        return rejects_refused(staged=staged, rejected=rejected, unit="staged files")
+
+    def rejects_tolerated(self, *, staged: int, rejected: int) -> str:
+        """What a load that published the rest of its files left out."""
+
+        return rejects_tolerated(staged=staged, rejected=rejected, unit="staged files")
+
     def rejects_breach(self, *, staged: int, rejected: int) -> str | None:
         """Why this many rejected files refuse the load, or ``None``."""
 
@@ -173,6 +193,29 @@ class FolderLoadContract:
             static=document.static,
             reject_threshold=document.reject_threshold,
         )
+
+
+def rejects_refused(*, staged: int, rejected: int, unit: str) -> str:
+    """Why a load run without fault tolerance refused its rejects.
+
+    Worded as the Warehouse procedure words it, so the refusal reads the same
+    from either engine.
+    """
+
+    return (
+        f"{rejected} of {staged} {unit} were rejected; without fault tolerance "
+        "any reject refuses the load"
+    )
+
+
+def rejects_tolerated(*, staged: int, rejected: int, unit: str) -> str:
+    """What a load that published the rest left out.
+
+    Worded as the Warehouse procedure words it, so ``_.Log`` reads the same
+    from either engine.
+    """
+
+    return f"{rejected} of {staged} {unit} were rejected and left out"
 
 
 def rejects_breach(*, staged: int, rejected: int, limit: int, unit: str) -> str | None:
@@ -271,4 +314,6 @@ __all__ = [
     "normalise_read_result",
     "null_column_reason",
     "rejects_breach",
+    "rejects_refused",
+    "rejects_tolerated",
 ]

@@ -541,7 +541,10 @@ def test_staging_is_shuffled_when_its_plan_reports_an_ordering(ordered, shuffled
 def test_evidence_is_shuffled_as_it_is_written():
     """Fabric's Spark 4.1 cannot write a table straight from cached staging."""
 
-    spark = _refused(dict(NO_OP, reject=2), match="fault_tolerant = 0")
+    spark = _refused(
+        dict(NO_OP, reject=2),
+        match="without fault tolerance any reject refuses the load",
+    )
 
     written = [one for one in spark.statements if one.startswith("CREATE TABLE")]
     assert len(written) == 2
@@ -744,7 +747,7 @@ def test_an_unkeyed_incremental_lakehouse_load_refuses_rejects_before_insert():
     spark = _refused(
         {"staging": 2, "reject": 1},
         contract=_incremental(primary_key=(), unique_keys=(("Email",),)),
-        match="fault_tolerant = 0",
+        match="without fault tolerance any reject refuses the load",
     )
 
     assert spark.mutations == []
@@ -977,7 +980,10 @@ def test_a_refused_load_gives_every_relation_back_too():
 def test_an_intolerant_refusal_leaves_staging_and_the_rejects():
     """What the source proposed, and what Weaver refused. Nothing was written."""
 
-    spark = _refused(dict(NO_OP, reject=2), match="fault_tolerant = 0")
+    spark = _refused(
+        dict(NO_OP, reject=2),
+        match="without fault tolerance any reject refuses the load",
+    )
 
     assert spark.created == ["Customer_Staging", "Customer_Reject"]
     assert spark.mutations == []
@@ -1128,7 +1134,7 @@ def test_a_mixed_case_evidence_write_still_finds_the_relation_it_reads():
     spark = _refused(
         dict(NO_OP, reject=2),
         contract=_contract(object_id=ObjectId("DWG", "CustomerOrder")),
-        match="fault_tolerant = 0",
+        match="without fault tolerance any reject refuses the load",
     )
 
     assert spark.created == ["CustomerOrder_Staging", "CustomerOrder_Reject"]

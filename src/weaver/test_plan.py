@@ -212,20 +212,23 @@ class ValidationEstate:
         Matching stays within the selected items, and no names selects them all.
         """
 
-        from .selection import matching, name_patterns
+        from .selection import known_names, matching, name_patterns
 
         candidates = self.for_items(items)
         patterns = name_patterns(names, error=ValidationError)
         if not patterns:
             return candidates
-        known = ", ".join(sorted(each.qualified for each in candidates)) or "none"
         return matching(
             patterns,
             candidates,
             name=lambda validation: validation.qualified,
             unmatched=lambda text: ValidationError(
                 f"no installed validation in the requested items matches '{text}'. "
-                f"Installed: {known}"
+                + known_names(
+                    text,
+                    (each.qualified for each in candidates),
+                    listing="a test dry run",
+                )
             ),
         )
 

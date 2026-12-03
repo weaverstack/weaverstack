@@ -6,6 +6,7 @@ do. Every pattern must select something.
 
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Callable, Iterable, Sequence, TypeVar
 
@@ -57,4 +58,34 @@ def matching(
     return tuple(candidates[index] for index in sorted(chosen))
 
 
-__all__ = ["matching", "name_patterns"]
+#: Installed names an error lists in full; a longer list names the closest.
+LISTED = 10
+#: The most close names an error suggests.
+SUGGESTED = 5
+
+
+def known_names(text: str, names: Iterable[str], *, listing: str) -> str:
+    """What an error says about the installed names ``text`` did not match.
+
+    A short list is given whole. A long one gives the names closest to
+    ``text`` and ``listing``, a way to see them all, so a large estate does not
+    bury the error.
+    """
+
+    known = sorted(set(names), key=str.casefold)
+    if not known:
+        return "Installed: none"
+    if len(known) <= LISTED:
+        return "Installed: " + ", ".join(known)
+    folded = {name.casefold(): name for name in known}
+    close = [
+        folded[name]
+        for name in difflib.get_close_matches(
+            text.casefold(), folded, n=SUGGESTED, cutoff=0.6
+        )
+    ]
+    lead = f"Closest: {', '.join(close)}. " if close else ""
+    return f"{lead}{len(known)} are installed; {listing} lists them"
+
+
+__all__ = ["known_names", "matching", "name_patterns"]

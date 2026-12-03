@@ -30,7 +30,7 @@ from .installed import (
 )
 from .joined_dag import owner_of
 from .load_report import DAG_CYCLE, DEPENDENCY_EXTERNAL, LoadMessage, info
-from .selection import name_patterns
+from .selection import known_names, name_patterns
 from .targets import PhysicalObjectRef, PhysicalTargetRef
 
 if TYPE_CHECKING:
@@ -387,10 +387,14 @@ class _Planner:
                 )
         matched = precise + bare
         if not matched:
-            known = ", ".join(sorted({node.load_key for node in available}))
+            known = known_names(
+                text,
+                (node.load_key for node in available),
+                listing="a load dry run",
+            )
             raise LoadError(
                 f"no installed loadable object in the requested items matches "
-                f"'{text}'. Installed: {known or 'none'}"
+                f"'{text}'. {known}"
             )
         return matched
 

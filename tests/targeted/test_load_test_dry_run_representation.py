@@ -219,6 +219,113 @@ def test_a_load_waits_for_at_most_a_few_names_and_then_a_count():
     )
 
 
+def _plan(*nodes, edges=(), **values):
+    return LoadRunReport(
+        requested=tuple(dict.fromkeys(n.logical_id.rpartition("/")[0] for n in nodes)),
+        status=values.pop("status", "succeeded"),
+        dry_run=True,
+        fault_tolerant=False,
+        nodes=nodes,
+        edges=tuple(edges),
+        order=tuple(node.node_id for node in nodes),
+        workspace="Demo",
+        **values,
+    )
+
+
+@weaver_test()
+def test_a_cycle_waits_forwards_only_and_is_named_in_plain_words():
+    """``Sales.A`` loads first, so it waits for nothing; ``Sales.B`` waits for it."""
+
+    first, second = _node("Warehouse/Sales/Sales.A"), _node("Warehouse/Sales/Sales.B")
+    text = _plan(
+        first,
+        second,
+        edges=((first.node_id, second.node_id), (second.node_id, first.node_id)),
+    ).summary()
+
+    assert "      Sales.A\n      Sales.B (after Sales.A)\n" in text
+    assert "Sales.A (after" not in text
+    assert (
+        "Sales.A and Sales.B read one another, so each loads once and Sales.A "
+        "reads what Sales.B loaded before."
+    ) in text
+    assert_plain_words(text)
+
+
+@weaver_test()
+def test_several_publication_waits_on_one_warehouse_are_one_note():
+    from weaver.load_plan import ONELAKE_PUBLICATION
+
+    tables = [_node(f"Warehouse/Sales/Sales.T{i}") for i in range(3)]
+    waits = [
+        replace(
+            _node(f"Warehouse/Sales/Sales.T{i}", kind=ONELAKE_PUBLICATION),
+            node_id=f"publish:Warehouse/Sales_WH/Sales.T{i}",
+        )
+        for i in range(3)
+    ]
+    reader = _node("Lakehouse/Analysis/DWG.Summary")
+    edges = [(t.node_id, w.node_id) for t, w in zip(tables, waits)]
+    edges += [(w.node_id, reader.node_id) for w in waits]
+    text = _plan(*tables, *waits, reader, edges=edges).summary()
+
+    note = "Lakehouse/Analysis waits for Sales_WH's tables to reach OneLake."
+    assert text.count(note) == 1
+    assert "DWG.Summary (after Warehouse/Sales)" in text
+
+
+@weaver_test()
+def test_a_joined_plan_names_each_wait_by_its_catalogue():
+    from weaver.load_plan import ENDPOINT_REFRESH
+
+    load = replace(_node("Lakehouse/Raw/Sales.Order"), catalogue="Core")
+    refresh = replace(
+        _node("Lakehouse/Raw/Sales.Order", kind=ENDPOINT_REFRESH),
+        node_id="refresh:Lakehouse/Raw",
+        catalogue="Core",
+    )
+    reader = replace(_node("Warehouse/Sales/Sales.Summary"), catalogue="Retail")
+    text = _plan(
+        load,
+        refresh,
+        reader,
+        edges=((load.node_id, refresh.node_id), (refresh.node_id, reader.node_id)),
+        catalogues=("Core", "Retail"),
+    ).summary()
+
+    assert (
+        "Retail: Warehouse/Sales waits for the SQL endpoint of Core: Raw to refresh."
+    ) in text
+    assert "Sales.Summary (after Core: Lakehouse/Raw)" in text
+
+
+@weaver_test()
+def test_an_invalid_node_is_a_warning_and_the_plan_offers_no_next_step():
+    from weaver.load_report import INVALID
+    from weaver.run.result import error
+
+    broken = replace(
+        _node("Warehouse/Sales/Sales.Broken"),
+        status=INVALID,
+        messages=(error("unresolved", "Warehouse/Sales_WH is not installed."),),
+    )
+    text = _plan(broken, status="failed").summary()
+
+    assert "Sales.Broken: Warehouse/Sales_WH is not installed." in text
+    assert "  Load\n" not in text and "Totals" not in text
+    assert "Sales_WH\n" not in text and "\nNothing to load.\n" in text
+    assert "without --dry-run" not in text
+
+
+@weaver_test()
+def test_an_executed_load_never_reads_as_a_plan():
+    executed = replace(_plan(_node("Warehouse/Sales/Sales.A")), dry_run=False)
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
+
+
 @weaver_test()
 def test_a_plan_with_nothing_to_load_says_so():
     report = LoadRunReport(
@@ -392,3 +499,16 @@ def test_the_cli_prints_the_test_plan(
 
     assert code == 0
     assert capsys.readouterr().out == report.summary() + "\n"
+
+
+@weaver_test()
+def test_an_executed_test_run_never_reads_as_a_plan():
+    from weaver.test_report import ValidationRunReport
+
+    executed = ValidationRunReport(status="succeeded")
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
+    planned = replace(executed, dry_run=True, workspace="Demo")
+    assert str(planned) == planned.summary()
+    assert planned.summary().startswith("Test plan (dry run) — Workspace Demo")

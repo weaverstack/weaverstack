@@ -65,6 +65,7 @@ from .effects import (
     SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
     PlannedEffect,
+    leftover_of,
 )
 from .models import (
     PRUNE_FOLDER,
@@ -125,6 +126,8 @@ def _pruned(
         or (kind in ("table", "view") and folded in _RUNTIME_REFERENCES)
     )
     if not machinery:
+        if detail == DATA_LOST and kind in ("table", "folder"):
+            detail = leftover_of(name) or detail
         effects.append(PlannedEffect(target.id, PRUNED, kind, name, detail))
 
 

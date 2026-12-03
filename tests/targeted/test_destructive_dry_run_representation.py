@@ -345,6 +345,7 @@ def test_an_unbind_keeps_the_item_and_its_history():
             "Lakehouse/Sales → Sales_Dev (still in Fabric)",
             "  Drop, definition only",
             "    its rows in Warehouse/Weaver",
+            "  Drop, run state",
             "    1 load progress record, the next load starts from scratch",
             "    1 load status",
             "  Keep",
@@ -404,7 +405,7 @@ def test_several_unbound_items_put_the_row_counts_under_the_catalogue():
 
     assert "SemanticModel/Model → Model_Dev (not in Fabric)\n" in text
     assert (
-        "Warehouse/Weaver (catalogue, kept)\n  Drop, definition only\n"
+        "Warehouse/Weaver (catalogue, kept)\n  Drop, run state\n"
         "    1 load progress record, the next load starts from scratch\n"
         "    1 load status\n  Keep\n    2 log entries, --prune-log removes them"
     ) in text

@@ -64,19 +64,22 @@ LISTED = 10
 SUGGESTED = 5
 
 
-def known_names(text: str, names: Iterable[str], *, listing: str) -> str:
-    """What an error says about the installed names ``text`` did not match.
+def known_names(
+    text: str, names: Iterable[str], *, listing: str, where: str = "installed"
+) -> str:
+    """What an error says about the known names ``text`` did not match.
 
     A short list is given whole. A long one gives the names closest to
     ``text`` and ``listing``, a way to see them all, so a large estate does not
-    bury the error.
+    bury the error. ``where`` says where the names are known.
     """
 
     known = sorted(set(names), key=str.casefold)
+    label = where[:1].upper() + where[1:]
     if not known:
-        return "Installed: none"
+        return f"{label}: none"
     if len(known) <= LISTED:
-        return "Installed: " + ", ".join(known)
+        return f"{label}: " + ", ".join(known)
     folded = {name.casefold(): name for name in known}
     close = [
         folded[name]
@@ -85,7 +88,7 @@ def known_names(text: str, names: Iterable[str], *, listing: str) -> str:
         )
     ]
     lead = f"Closest: {', '.join(close)}. " if close else ""
-    return f"{lead}{len(known)} are installed; {listing} lists them"
+    return f"{lead}{len(known)} are {where}; {listing} lists them"
 
 
 __all__ = ["known_names", "matching", "name_patterns"]

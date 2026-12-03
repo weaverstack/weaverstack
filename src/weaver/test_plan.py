@@ -227,7 +227,7 @@ class ValidationEstate:
                 + known_names(
                     text,
                     (each.qualified for each in candidates),
-                    listing="a test dry run",
+                    listing="the JSON of a test dry run",
                 )
             ),
         )

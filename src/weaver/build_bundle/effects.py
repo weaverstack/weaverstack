@@ -9,6 +9,7 @@ carries every action.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from ..dry_run import CONSEQUENCES
@@ -34,12 +35,17 @@ LAST_STAGING = "the last load's staging"
 LOAD_LEFTOVERS = {"_reject": LAST_REJECTS, "_staging": LAST_STAGING}
 
 
-def leftover_of(name: str) -> str | None:
-    """The detail for a table or folder a load left beside its object."""
+def leftover_of(name: str, owners: Collection[str]) -> str | None:
+    """The detail for a table or folder a load left beside its object.
+
+    ``owners`` holds the folded names of the managed objects of the same kind.
+    A name with a load's suffix is a leftover only beside one of them; any
+    other is the user's own data.
+    """
 
     folded = name.casefold()
     for suffix, detail in LOAD_LEFTOVERS.items():
-        if folded.endswith(suffix) and len(folded) > len(suffix):
+        if folded.endswith(suffix) and folded[: -len(suffix)] in owners:
             return detail
     return None
 

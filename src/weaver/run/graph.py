@@ -210,7 +210,7 @@ def _test_graph(request, state) -> RunGraph:
                 + known_names(
                     text,
                     (each.qualified for _, each in candidates),
-                    listing="a test dry run",
+                    listing="the JSON of a test dry run",
                 )
             ),
         )

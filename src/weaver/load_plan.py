@@ -390,7 +390,7 @@ class _Planner:
             known = known_names(
                 text,
                 (node.load_key for node in available),
-                listing="a load dry run",
+                listing="the JSON of a load dry run",
             )
             raise LoadError(
                 f"no installed loadable object in the requested items matches "

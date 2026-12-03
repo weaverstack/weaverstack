@@ -543,7 +543,8 @@ def _named(validations, names: Sequence[str]):
             + known_names(
                 text,
                 (each.qualified for each in validations),
-                listing="a test dry run",
+                listing="the JSON of a test dry run",
+                where="in the project",
             )
         ),
     )

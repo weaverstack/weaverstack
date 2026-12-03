@@ -286,7 +286,10 @@ def test_prune_leaves_out_weaver_machinery_but_not_what_was_written_by_hand():
 
 @weaver_test()
 def test_prune_names_what_a_load_left_behind():
-    """Build reconciles a load's rejects and staging away, and says so."""
+    """Build reconciles a load's rejects and staging away, and says so.
+
+    A name with the same suffix beside no managed object is the user's data.
+    """
 
     target = bound_target(id="sales")
     effects = []
@@ -295,17 +298,22 @@ def test_prune_names_what_a_load_left_behind():
         target_inventory(
             target_id="sales",
             schemas=("Raw",),
-            tables=("Raw.Reading_Reject", "Raw.Reading_Staging", "Raw.Old"),
+            tables=(
+                "Raw.Reading_Reject",
+                "Raw.Reading_Staging",
+                "Raw.Old",
+                "Raw.Order_Staging",
+            ),
             folder_schemas=("Raw",),
-            folders=("Raw.Landing_Reject",),
+            folders=("Raw.Landing_Reject", "Raw.Inbox_Reject"),
         ),
         _Managed(
             schemas=frozenset({"raw"}),
             folder_schemas=frozenset({"raw"}),
-            folders=frozenset(),
-            tables=frozenset(),
+            folders=frozenset({"raw.landing"}),
+            tables=frozenset({"raw.reading"}),
             views=frozenset(),
-            declared_objects=frozenset(),
+            declared_objects=frozenset({"raw.reading"}),
         ),
         {},
         effects=effects,
@@ -313,8 +321,9 @@ def test_prune_names_what_a_load_left_behind():
     assert grouped(effects, "sales") == {
         (PRUNED, "table", LAST_REJECTS): ["Raw.Reading_Reject"],
         (PRUNED, "table", LAST_STAGING): ["Raw.Reading_Staging"],
-        (PRUNED, "table", DATA_LOST): ["Raw.Old"],
+        (PRUNED, "table", DATA_LOST): ["Raw.Old", "Raw.Order_Staging"],
         (PRUNED, "folder", LAST_REJECTS): ["Raw.Landing_Reject"],
+        (PRUNED, "folder", DATA_LOST): ["Raw.Inbox_Reject"],
     }
 
 

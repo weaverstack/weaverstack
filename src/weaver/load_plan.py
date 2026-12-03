@@ -644,6 +644,9 @@ class _Planner:
         while frontier:
             current, crossing, read = frontier.pop()
             for producer, hop, stacks in self._direct_producers(current):
+                if producer.node_id == installed.node_id:
+                    # A cycle back to the consumer: it cannot wait on itself.
+                    continue
                 if hop is None or hop in crossing:
                     crossed = crossing
                 elif stacks:

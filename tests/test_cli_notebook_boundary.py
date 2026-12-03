@@ -39,19 +39,41 @@ class RecordedFabric:
 
     def __init__(self, dependencies: dict | None = None) -> None:
         self.dependencies = dependencies or {}
+        self.parts: list[dict] | None = None
+        #: Answer the definition request as a long-running operation, with
+        #: this operation ID header (``None`` omits the header).
+        self.operation: str | None = None
+        self.asynchronous = False
+        self.waited: list = []
         self.submitted: list[dict] = []
         self.definitions_read = 0
+
+    def _definition(self) -> dict:
+        parts = self.parts
+        if parts is None:
+            parts = [_notebook_part(self.dependencies)]
+        return {"definition": {"parts": parts}}
 
     def request(self, method, path, payload=None, expected=(), **_kwargs):
         if path.endswith("/getDefinition?format=ipynb"):
             self.definitions_read += 1
-            body = {"definition": {"parts": [_notebook_part(self.dependencies)]}}
+            if self.asynchronous:
+                headers = (
+                    {"x-ms-operation-id": self.operation} if self.operation else {}
+                )
+                return SimpleNamespace(status_code=202, headers=headers)
+            body = self._definition()
             return SimpleNamespace(status_code=200, headers={}, json=lambda: body)
         assert "/jobs/execute/instances" in path, path
         self.submitted.append(payload)
         return SimpleNamespace(status_code=202, headers={"Location": "job/1"})
 
+    def wait_for_operation(self, response):
+        self.waited.append(response)
+
     def get_json(self, url):
+        if url == f"operations/{self.operation}/result":
+            return self._definition()
         return {"status": "Completed"}
 
 
@@ -140,6 +162,102 @@ def test_the_notebooks_own_bindings_come_before_the_configuration(project, fabri
     assert _submitted(fabric) == {
         "defaultLakehouse": _ref("bound-lakehouse", "other-id"),
         "attachedEnvironment": _ref("bound-environment"),
+    }
+
+
+@pytest.mark.parametrize("unset", ["", None, "00000000-0000-0000-0000-000000000000"])
+@weaver_test()
+def test_a_binding_without_a_workspace_is_in_the_notebooks_own(project, fabric, unset):
+    fabric.dependencies = {
+        "lakehouse": {
+            "default_lakehouse": "bound-lakehouse",
+            "default_lakehouse_workspace_id": unset,
+        },
+        "environment": {"environmentId": "bound-environment", "workspaceId": unset},
+    }
+
+    assert _run() == 0
+
+    assert _submitted(fabric) == {
+        "defaultLakehouse": _ref("bound-lakehouse"),
+        "attachedEnvironment": _ref("bound-environment"),
+    }
+
+
+@weaver_test()
+def test_a_definition_read_as_an_operation_gives_the_notebooks_bindings(
+    project, fabric
+):
+    fabric.asynchronous = True
+    fabric.operation = "operation-1"
+    fabric.dependencies = {
+        "lakehouse": {"default_lakehouse": "bound-lakehouse"},
+        "environment": {"environmentId": "bound-environment"},
+    }
+
+    assert _run() == 0
+
+    assert len(fabric.waited) == 1
+    assert _submitted(fabric) == {
+        "defaultLakehouse": _ref("bound-lakehouse"),
+        "attachedEnvironment": _ref("bound-environment"),
+    }
+
+
+@weaver_test()
+def test_a_definition_operation_without_an_id_is_refused_before_submission(
+    project, fabric, capsys
+):
+    fabric.asynchronous = True
+
+    assert _run() != 0
+
+    assert "without returning an operation ID" in capsys.readouterr().err
+    assert fabric.waited == []
+    assert fabric.submitted == []
+
+
+@weaver_test()
+def test_an_empty_notebook_part_binds_nothing(project, fabric):
+    fabric.parts = [{"path": "notebook-content.ipynb", "payload": ""}]
+
+    assert _run() == 0
+
+    assert _submitted(fabric) == {
+        "defaultLakehouse": _ref("lakehouse-Sales_Dev"),
+        "attachedEnvironment": _ref("environment-Weaver"),
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["not base64!", base64.b64encode(b"{not json").decode()],
+)
+@weaver_test()
+def test_an_unreadable_notebook_definition_is_a_fabric_error(
+    project, fabric, capsys, payload
+):
+    fabric.parts = [{"path": "notebook-content.ipynb", "payload": payload}]
+
+    assert _run() != 0
+
+    assert "not a readable .ipynb file" in capsys.readouterr().err
+    assert fabric.submitted == []
+
+
+@pytest.mark.parametrize(
+    "content", [["cells"], {"metadata": None}, {"metadata": {"dependencies": "x"}}]
+)
+@weaver_test()
+def test_a_notebook_without_dependency_metadata_binds_nothing(project, fabric, content):
+    payload = base64.b64encode(json.dumps(content).encode()).decode()
+    fabric.parts = [{"path": "notebook-content.ipynb", "payload": payload}]
+
+    assert _run() == 0
+
+    assert _submitted(fabric) == {
+        "defaultLakehouse": _ref("lakehouse-Sales_Dev"),
+        "attachedEnvironment": _ref("environment-Weaver"),
     }
 
 

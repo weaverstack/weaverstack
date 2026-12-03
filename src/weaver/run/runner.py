@@ -19,6 +19,7 @@ from .result import (
     SUCCEEDED,
     SUCCEEDED_WITH_REJECTS,
     VALIDATED,
+    RunError,
     RunNodeResult,
     RunResult,
     findings,
@@ -449,41 +450,11 @@ class Runner:
             nonlocal stopped
 
             for node in ordered:
-                kept_out = self._kept_out(node, statuses)
-                if kept_out is not None:
-                    settle(kept_out, kept_out.status)
-                    continue
-                if stopped:
-                    # Fail-fast leaves otherwise-ready nodes pending.
-                    settle(self._settled(node, PENDING))
-                    continue
-
-                resolved = self.resolve(node)
-                if not resolved.valid:
-                    # Invalid means resolution failed before dispatch.
-                    settle(
-                        self._settled(
-                            node,
-                            INVALID,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        ),
-                        INVALID,
-                    )
-                    if self._stops(node):
+                decided, resolved = self._decision(node, statuses, stopped=stopped)
+                if decided is not None:
+                    settle(decided, decided.status)
+                    if decided.status == INVALID and self._stops(node):
                         stopped = True
-                    continue
-                if resolved.unsupported:
-                    # Skip nodes unsupported by the current host.
-                    settle(
-                        self._settled(
-                            node,
-                            SKIPPED,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        ),
-                        SKIPPED,
-                    )
                     continue
 
                 settle(
@@ -569,46 +540,6 @@ class Runner:
             ):
                 stopped = True
 
-        def runnable() -> list:
-            found = []
-            for node in list(waiting):
-                if not self.graph.upstream(node.node_id) <= decided:
-                    continue
-                kept_out = self._kept_out(node, statuses)
-                if kept_out is not None:
-                    waiting.remove(node)
-                    record(kept_out)
-                    continue
-                if stopped:
-                    waiting.remove(node)
-                    record(self._settled(node, PENDING))
-                    continue
-                resolved = self.resolve(node)
-                if not resolved.valid:
-                    waiting.remove(node)
-                    record(
-                        self._settled(
-                            node,
-                            INVALID,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        )
-                    )
-                    continue
-                if resolved.unsupported:
-                    waiting.remove(node)
-                    record(
-                        self._settled(
-                            node,
-                            SKIPPED,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        )
-                    )
-                    continue
-                found.append((node, resolved))
-            return found
-
         def prepared(node) -> RunNodeResult | None:
             """Run ``before`` here, where the run's record is written."""
 
@@ -632,20 +563,42 @@ class Runner:
                 )
             return None
 
-        def admit(pool) -> None:
-            for node, resolved in runnable():
-                lane = lanes.of(
-                    node,
-                    None if node.owner is None else self.workspace_for(node).workspace,
-                )
+        def drain(pool) -> bool:
+            """Settle or start what can move now, and say whether anything did.
+
+            Every ready node is decided first, so a stop decided among them
+            starts none of the others; then the ready nodes start in height
+            order while the run has not stopped and their lanes have room.
+            """
+
+            moved = False
+            ready = []
+            for node in list(waiting):
+                if not self.graph.upstream(node.node_id) <= decided:
+                    continue
+                settled, resolved = self._decision(node, statuses, stopped=stopped)
+                if settled is None:
+                    ready.append((node, resolved))
+                    continue
+                waiting.remove(node)
+                record(settled)
+                moved = True
+            for node, resolved in ready:
+                if stopped:
+                    break
                 if (
                     self.request.concurrency is not None
                     and len(running) >= self.request.concurrency
                 ):
                     break
+                lane = lanes.of(
+                    node,
+                    None if node.owner is None else self.workspace_for(node).workspace,
+                )
                 if occupied.get(lane, 0) >= lanes.limit(lane):
                     continue
                 waiting.remove(node)
+                moved = True
                 failed = prepared(node)
                 if failed is not None:
                     record(failed)
@@ -663,19 +616,67 @@ class Runner:
                     isolated=isolated,
                 )
                 running[future] = lane
+            return moved
 
         workers = lanes.spark + lanes.warehouse + lanes.other
         if self.request.concurrency is not None:
             workers = min(workers, self.request.concurrency)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            while True:
-                admit(pool)
+            while waiting or running:
+                while drain(pool):
+                    pass
                 if not running:
+                    if waiting:
+                        raise RunError(
+                            "These nodes could not start within the run's lanes: "
+                            + ", ".join(self._name(one.node_id) for one in waiting)
+                        )
                     break
                 done, _pending = wait(running, return_when=FIRST_COMPLETED)
                 for future in done:
                     occupied[running.pop(future)] -= 1
                     record(future.result())
+
+    def _decision(self, node, statuses, *, stopped: bool):
+        """How a node settles without dispatch, or what it resolved to.
+
+        Returns ``(result, None)`` for a node that settles here and
+        ``(None, resolved)`` for one to dispatch. The serial and concurrent
+        runs both decide through this, in one order: something upstream keeps
+        it out, the run has stopped, it cannot be resolved, or the host cannot
+        run it.
+        """
+
+        kept_out = self._kept_out(node, statuses)
+        if kept_out is not None:
+            return kept_out, None
+        if stopped:
+            # Fail-fast leaves otherwise-ready nodes pending.
+            return self._settled(node, PENDING), None
+        resolved = self.resolve(node)
+        if not resolved.valid:
+            # Invalid means resolution failed before dispatch.
+            return (
+                self._settled(
+                    node,
+                    INVALID,
+                    messages=resolved.messages,
+                    location=resolved.dispatch_location,
+                ),
+                None,
+            )
+        if resolved.unsupported:
+            # Skip nodes unsupported by the current host.
+            return (
+                self._settled(
+                    node,
+                    SKIPPED,
+                    messages=resolved.messages,
+                    location=resolved.dispatch_location,
+                ),
+                None,
+            )
+        return None, resolved
 
     def _dry_run(self, ordered) -> tuple:
 
@@ -922,8 +923,13 @@ class Runner:
         )
 
     def _name(self, node_id: str) -> str:
+        """A node as a report names it, with its catalogue's label in a run
+        across catalogues."""
+
         found = self.graph.by_id[node_id]
-        return str(found.logical_id) if found.logical_id else node_label(found)
+        name = str(found.logical_id) if found.logical_id else node_label(found)
+        owner = getattr(found, "owner", None)
+        return f"{owner}: {name}" if owner else name
 
     def _read_inputs(self, result: RunNodeResult, statuses) -> RunNodeResult:
         """Note when an executed node read a load that failed in this run.
@@ -935,7 +941,12 @@ class Runner:
         ``load_ancestor_unestablished``.
         """
 
-        if result.primitive_kind in _BARRIERS:
+        # Only a node that published read anything: a skipped Static load or
+        # one whose preparation failed did not.
+        if result.primitive_kind in _BARRIERS or result.status not in (
+            SUCCEEDED,
+            SUCCEEDED_WITH_REJECTS,
+        ):
             return result
 
         from ..catalogue.tables import FAILED as FAILED_RESULT
@@ -950,13 +961,12 @@ class Runner:
                 failed.update(self._stale.get(producer, ()))
         if not failed:
             return result
-        if result.status in (SUCCEEDED, SUCCEEDED_WITH_REJECTS):
-            self._stale[result.node_id] = frozenset(failed)
+        self._stale[result.node_id] = frozenset(failed)
         names = sorted(self._name(one) for one in failed)
         self._notes.append(
             warning(
                 LOAD_ANCESTOR_UNESTABLISHED,
-                f"{result.logical_id or result.node_id} ran on what was last "
+                f"{self._name(result.node_id)} ran on what was last "
                 "published: "
                 + "; ".join(
                     describe_unestablished(name, FAILED_RESULT) for name in names

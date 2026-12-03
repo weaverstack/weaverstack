@@ -144,6 +144,19 @@ def test_an_excluded_column_must_not_be_a_primary_key_column():
         _parse(_add(HEADER, "Comparison exclusions: Customer id"))
 
 
+@pytest.mark.parametrize("key", ["Comparison exclusions", "Comparison columns"])
+@weaver_test()
+def test_change_detection_must_not_name_the_identity_column(key):
+    """The engine assigns the identity on insert, so it is never compared."""
+
+    with_identity = _add(HEADER, f"Identity: Customer sk\n\n{key}: Customer sk")
+
+    with pytest.raises(
+        MetadataError, match=f"{key} must not name Identity column 'Customer sk'"
+    ):
+        _parse(with_identity)
+
+
 @weaver_test()
 def test_exclusions_require_a_primary_key():
     without_key = EXCLUDED.replace("Primary key: Customer id\n\n", "")
@@ -405,6 +418,21 @@ def test_a_warehouse_change_is_a_signature_difference_and_writes_every_column(
     assert "q.[Row signature] <> t.[Row signature]" in procedure(installer)
 
 
+@weaver_test()
+def test_a_warehouse_table_excluding_every_non_key_column_signs_nothing():
+    """The signed set is empty, so a matched row never updates."""
+
+    everything = WAREHOUSE_INFERRED.replace(
+        "Comparison exclusions: Source file",
+        "Comparison exclusions: Customer name, Email, Source file",
+    )
+
+    assert _signature_filter(_installer(everything)) == (
+        "lower(c.name) not in (N'customer id', N'customer name', N'email', "
+        "N'source file')"
+    )
+
+
 # --- the catalogue ------------------------------------------------------------
 
 
@@ -437,3 +465,62 @@ def test_a_table_that_excluded_nothing_records_nothing(tmp_path):
     row, _parsed = _recorded(root)
 
     assert row["comparison_exclusions"] is None
+
+
+@weaver_test()
+def test_an_older_catalogue_gains_the_exclusions_column_in_place(tmp_path):
+    """A catalogue built before the key existed keeps every row it holds."""
+
+    from test_semantic_model_build_cycle import bundle_for, prepared
+    from test_semantic_model_catalogue_cycle import ITEM as MODEL
+
+    from weaver.build_bundle.workflow import BuildState
+    from weaver.catalogue.connection import catalogue_connection
+    from weaver.catalogue.state import (
+        CHECKED_TABLES,
+        Catalogue,
+        read_catalogue_state,
+    )
+
+    _, repository, bindings, session, state = prepared(tmp_path)
+    session.answer_tsql(
+        "SELECT TABLE_NAME, COLUMN_NAME, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS "
+        "WHERE TABLE_SCHEMA = N'_'",
+        [
+            {
+                "TABLE_NAME": table.name,
+                "COLUMN_NAME": table.public_name_of(column.name),
+                "IS_NULLABLE": "NO" if column.not_null else "YES",
+            }
+            for table in CHECKED_TABLES
+            for column in table.columns
+            if (table.name, column.name) != ("TableDictionary", "comparison_exclusions")
+        ],
+    )
+
+    catalogue = Catalogue.from_mapping(
+        read_catalogue_state(catalogue_connection(session), (MODEL,)).to_mapping()
+    )
+    bundle = bundle_for(
+        tmp_path,
+        repository,
+        bindings,
+        BuildState(catalogue, state.target_inventories),
+        "comparison-exclusions-upgrade",
+    )
+    upgrade = next(
+        action
+        for _, _, action in bundle.plan.actions()
+        if action.id == "upgrade-catalogue"
+    )
+    sql = bundle.store.read(bundle.location / upgrade.payload).decode()
+
+    assert set(catalogue.schema_additions) == {
+        ("TableDictionary", "Comparison exclusions")
+    }
+    assert (
+        "ALTER TABLE [_].[TableDictionary] ADD [Comparison exclusions] "
+        "varchar(max) NULL;" in sql
+    )
+    assert "DROP " not in sql
+    assert "DELETE FROM" not in sql

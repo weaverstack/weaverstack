@@ -543,7 +543,9 @@ class Folder(WeaverObject):
         finally:
             # Never hand a later load this load's staging directory.
             self._issued_staging = None
-        remove_staging(staging)
+        # A refusal keeps staging as the evidence of what was refused.
+        if not result.is_refusal:
+            remove_staging(staging)
         return self._bookmarked(result, began)
 
 

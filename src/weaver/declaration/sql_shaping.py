@@ -38,12 +38,14 @@ _BOUNDARY_KEYWORDS = {
     "FOR",
 }
 
-# Clause keywords that also appear inside an expression, keyed to the word that
-# precedes them there: ``string_agg(...) within group (order by ...)`` and
+# Clause keywords that also appear inside an expression, keyed to the words that
+# precede them there: ``string_agg(...) within group (order by ...)`` and
 # ``next value for <sequence>``. In those positions they do not end a clause.
+# Matching both words keeps an identifier named ``value`` or ``within``
+# (``t.value for json path``, ``dbo.Within group by a``) from hiding a clause.
 _EXPRESSION_KEYWORD_PREFIXES = {
-    "GROUP": "WITHIN",
-    "FOR": "VALUE",
+    "GROUP": ("WITHIN",),
+    "FOR": ("NEXT", "VALUE"),
 }
 
 _STATEMENT_START_KEYWORDS = {
@@ -554,11 +556,21 @@ def _is_boundary(tokens: list[_FlatToken], index: int) -> bool:
 
 
 def _is_expression_keyword(tokens: list[_FlatToken], index: int) -> bool:
-    prefix = _EXPRESSION_KEYWORD_PREFIXES.get(_keyword_head(tokens[index]))
+    token = tokens[index]
+    # sqlparse emits ``group by`` as one token; only a bare GROUP follows WITHIN.
+    prefix = _EXPRESSION_KEYWORD_PREFIXES.get(token.normalized)
     if prefix is None:
         return False
-    previous = _previous_significant_index(tokens, index, tokens[index].depth)
-    return previous is not None and _keyword_head(tokens[previous]) == prefix
+    depth = token.depth
+    position = index
+    for word in reversed(prefix):
+        previous = _previous_significant_index(tokens, position, depth)
+        if previous is None or tokens[previous].normalized != word:
+            return False
+        position = previous
+    # A qualified name such as ``t.within`` or ``dbo.next`` is an identifier.
+    before = _previous_significant_index(tokens, position, depth)
+    return before is None or tokens[before].value != "."
 
 
 def _is_scope_terminator(token: _FlatToken) -> bool:
@@ -587,6 +599,8 @@ def _previous_significant_index(
 ) -> int | None:
     for previous in range(index - 1, -1, -1):
         token = tokens[previous]
+        if token.depth < depth:
+            return None
         if token.depth != depth or _is_trivia(token):
             continue
         return previous

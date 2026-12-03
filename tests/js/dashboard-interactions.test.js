@@ -320,14 +320,15 @@ test("ER dragging moves a box but neither opens details nor zooms, and cancellat
   assert.deepEqual(picks, []);
 });
 
-function performance(pageState) {
+/* `hoursLater` moves the dashboard's moment past the recorded runs. */
+function performance(pageState, hoursLater = 0) {
   const doc = document(), H = 3600000, at = Date.UTC(2026, 9, 16, 2);
   const root = { __WD_STATE: { utc: true, performance: pageState }, addEventListener() {},
     getComputedStyle: () => ({ overflowY: "visible", getPropertyValue: () => "" }) };
   const D = load(root, doc);
   function table(name, cols, rows) { return D.TABLE + [name, ...cols].join(D.FIELD) + rows.map((r) => D.ROW + r.map((v) => v ?? "").join(D.FIELD)).join(""); }
   const record = (w, object, started) => [w, "load", "Warehouse", "Curated_WH", "Sales", object, "Succeeded", started, started + 1000, ""];
-  const payload = table("page", ["name"], [["performance"]]) + table("meta", ["at", "format"], [[at, 1]]) +
+  const payload = table("page", ["name"], [["performance"]]) + table("meta", ["at", "format"], [[at + hoursLater * H, 1]]) +
     table("items", ["item", "workspace", "target", "version"], [["Warehouse/Curated", "Analytics", "Curated_WH", "0.9.0"]]) +
     table("runs", ["workflow", "started", "completed", "records", "objects", "failed"], [["old", at - 5 * H, at - 4 * H, 1, 1, 0], ["new", at - 2 * H, at - H, 2, 2, 0]]) +
     table("runobjects", ["workflow", "task", "targettype", "target", "schema", "object", "result", "started", "completed", "message"],
@@ -366,6 +367,32 @@ test("a run chosen on Performance is kept when the page is drawn again", () => {
   const env = performance({ run: "old", follow: false });
   assert.equal(env.select().children[1].getAttribute("selected"), "selected");
   assert.match(env.objects(), /Ledger/);
+});
+
+test("a chosen run no longer offered on Performance gives way to following the latest", () => {
+  const env = performance({ run: "gone", follow: false });
+  assert.equal(env.state.run, "new");
+  assert.equal(env.state.follow, true);
+  assert.equal(env.select().children[0].getAttribute("selected"), "selected");
+});
+
+test("Performance keeps one Workflow selector, so keyboard stepping keeps its focus", () => {
+  const env = performance({});
+  const pick = env.select();
+  pick.value = "old"; pick.selectedIndex = 1; pick.fire("change");
+  assert.equal(env.select(), pick, "the selector is refilled, not replaced");
+  assert.equal(pick.value, "old");
+  assert.deepEqual(pick.children.map((o) => o.getAttribute("value")), ["new", "old"]);
+  pick.value = "new"; pick.selectedIndex = 0; pick.fire("change");
+  assert.equal(env.select(), pick);
+  assert.equal(env.state.follow, true);
+});
+
+test("Performance hides the Workflow selector while the window holds no run", () => {
+  const env = performance({ window: "month" }, 24 * 40);
+  const [runPick] = env.body.querySelectorAll(".wd-run-pick");
+  assert.equal(runPick.hidden, true);
+  assert.equal(env.select().children.length, 0);
 });
 
 test("hovering an object in the graph shows what it reads and what reads it", () => {

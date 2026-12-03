@@ -211,3 +211,38 @@ def test_escaped_text_cannot_overrun_the_limit():
 
     assert len(json.dumps(detail.to_mapping(), ensure_ascii=False)) <= DETAIL_LIMIT
     assert detail.counts == {"failure_count": 2}
+
+
+@weaver_test()
+def test_an_assumption_summary_reads_as_the_test_run_does():
+    from weaver.run.result import findings
+    from weaver.runtime.validation_result import AssumptionResult
+
+    for count in (1, 2):
+        detail = finding_detail(
+            counts={"failure_count": count, "violation_count": count}
+        )
+
+        assert detail.summary() == findings(AssumptionResult(violation_count=count))
+    assert finding_detail(counts={"violation_count": 1}).summary() == "1 violation"
+    assert finding_detail(counts={"violation_count": 2}).summary() == "2 violations"
+
+
+@weaver_test()
+def test_a_test_summary_reads_as_the_test_run_does():
+    detail = finding_detail(
+        counts={"failure_count": 2, "missing_count": 1, "unexpected_count": 1}
+    )
+
+    assert detail.summary() == "1 missing, 1 unexpected"
+
+
+@weaver_test()
+def test_a_failure_count_alone_says_failing_rows():
+    assert finding_detail(counts={"failure_count": 2}).summary() == "2 failing rows"
+    assert finding_detail(counts={"failure_count": 1}).summary() == "1 failing row"
+
+
+@weaver_test()
+def test_rejected_rows_read_as_rejected():
+    assert finding_detail(counts={"rows_rejected": 12}).summary() == "12 rejected"

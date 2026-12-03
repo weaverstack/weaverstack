@@ -1945,7 +1945,7 @@ def test_a_failed_validation_carries_its_rule_and_counts():
         "unexpected_count": 3,
     }
     assert detail["error"] is None
-    assert finding.detail.summary() == "4 failing, 1 missing, 3 unexpected"
+    assert finding.detail.summary() == "1 missing, 3 unexpected"
 
 
 @weaver_test()

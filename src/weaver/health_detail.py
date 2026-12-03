@@ -23,6 +23,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Sequence
 
+from .run.result import counted, validation_counts
+
 #: The most characters one finding's detail occupies as JSON.
 DETAIL_LIMIT = 4096
 #: The most characters an error's first line, a recorded message or a
@@ -36,15 +38,14 @@ MESSAGE_LIMIT = 5
 #: How a cut text ends.
 ELLIPSIS = "…"
 
-#: The counts a run records for its result, in reading order, and how a line
-#: of text says each.
-_COUNTS = {
-    "failure_count": "failing",
-    "missing_count": "missing",
-    "unexpected_count": "unexpected",
-    "violation_count": "violating",
-    "rows_rejected": "rejected",
-}
+#: The counts a run records for its result, in the order a detail keeps them.
+_COUNTS = (
+    "failure_count",
+    "missing_count",
+    "unexpected_count",
+    "violation_count",
+    "rows_rejected",
+)
 
 
 # --- capping ------------------------------------------------------------------
@@ -135,10 +136,7 @@ class FindingDetail:
         if self.error is not None:
             return _cut(self.error.message, 160)
         if self.counts:
-            return ", ".join(
-                f"{count} {_COUNTS.get(name, name)}"
-                for name, count in self.counts.items()
-            )
+            return _counts_summary(self.counts)
         causes = [each for each in self.caused_by if each.object_id not in beside]
         if causes:
             return f"caused by {causes[0].object_id} ({causes[0].status})"
@@ -155,6 +153,29 @@ class FindingDetail:
             "messages": [dict(each) for each in self.messages],
             "truncated": self.truncated,
         }
+
+
+def _counts_summary(counts: Mapping[str, int]) -> str:
+    """The counts in a test run's words.
+
+    A validation's failure count totals its missing, unexpected or violating
+    rows, so it is said only when the run recorded none of those.
+    """
+
+    phrase = validation_counts(
+        missing=counts.get("missing_count"),
+        unexpected=counts.get("unexpected_count"),
+        violations=counts.get("violation_count"),
+    )
+    parts = [phrase] if phrase else []
+    if phrase is None and "failure_count" in counts:
+        parts.append(counted(counts["failure_count"], "failing row"))
+    if "rows_rejected" in counts:
+        parts.append(f"{counts['rows_rejected']} rejected")
+    parts.extend(
+        f"{count} {name}" for name, count in counts.items() if name not in _COUNTS
+    )
+    return ", ".join(parts)
 
 
 def finding_detail(

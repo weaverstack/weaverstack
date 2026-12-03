@@ -964,7 +964,29 @@ def mirrored_source(
         _mirrored_workspace(workspace),
         tables=tables,
         load_history=history,
+        log_targets=_source_targets(catalogue) if history else None,
     )
+
+
+def _source_targets(catalogue) -> dict:
+    """Where the source logged each mirrored object's runs, by object.
+
+    The source catalogue is read without its ``_.Installation``; ``_.Mirror``
+    names the source target, of the object's own item type.
+    """
+
+    from ..catalogue.tables import MIRROR
+
+    return {
+        (
+            item.item_type.casefold(),
+            item.item_name.casefold(),
+            str(row.get("schema_name") or ""),
+            str(row.get("object_name") or ""),
+        ): (item.item_type, str(row.get("source_target_name") or ""))
+        for item, tables in catalogue.rows.items()
+        for row in tables.get(MIRROR.name, ())
+    }
 
 
 def _mirrored_workspace(workspace: Workspace) -> Workspace:

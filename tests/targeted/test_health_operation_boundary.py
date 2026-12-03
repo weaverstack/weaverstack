@@ -450,57 +450,237 @@ def _logged_failure() -> dict:
     }
 
 
+def _current(table, name, *, result, workflow="workflow-1", item=RAW) -> dict:
+    """One current ``_.LoadStatus`` or ``_.TestStatus`` row, as read over TDS."""
+
+    item = WeaverItemId.parse(item)
+    return {
+        "item_type": item.item_type,
+        "item_name": item.item_name,
+        "schema_name": "Tables/Sales",
+        "object_name": name,
+        "workflow_id": workflow,
+        "result": result,
+    }
+
+
+def _estate_connection(*, loads=(), tests=(), log=(), mirrored=()):
+    """A catalogue Warehouse whose current state is the rows given."""
+
+    item = WeaverItemId.parse(RAW)
+    return _Batched(
+        shape=(*HEALTH_TABLES, LOAD_STATISTIC, LOG),
+        rows=[
+            ("FROM [_].[LoadStatistic]", []),
+            ("FROM [_].[Log]", list(log)),
+            ("FROM [_].[LoadStatus]", list(loads)),
+            ("FROM [_].[TestStatus]", list(tests)),
+            ("FROM [_].[Installation]", [installation_row(item, "Raw_LH")]),
+            (
+                "FROM [_].[Mirror]",
+                [
+                    {
+                        "item_type": item.item_type,
+                        "item_name": item.item_name,
+                        "schema_name": "Tables/Sales",
+                        "object_name": name,
+                        "source_workspace_name": "Prod",
+                        "source_target_name": "Prod_LH",
+                        "source_schema_name": "Tables/Sales",
+                        "source_object_name": name,
+                        "physical_type": "table",
+                    }
+                    for name in mirrored
+                ],
+            ),
+        ],
+    )
+
+
+def _log_statements(connection) -> list[str]:
+    return [each for each in connection.statements if "[_].[Log]" in each]
+
+
 @weaver_test()
-def test_the_evidence_behind_current_state_is_read_with_the_catalogue():
-    """One request carries the tables, the statistics and the ``_.Log`` rows."""
+def test_a_settled_estate_reads_no_log():
+    """``_.Log`` grows without bound; with nothing to explain it is not read."""
 
     from weaver.catalogue.state import read_installed_catalogue
 
-    connection = _Batched(
-        shape=(*HEALTH_TABLES, LOAD_STATISTIC, LOG),
-        rows=[("FROM [_].[Log]", [_logged_failure()])],
+    connection = _estate_connection(
+        loads=(
+            _current(LOAD_STATUS, "Order", result="Succeeded"),
+            _current(LOAD_STATUS, "Line", result="Skipped"),
+            _current(LOAD_STATUS, "Region", result="Pending"),
+        ),
+        tests=(_current(TEST_STATUS, "Integrity", result="Succeeded"),),
     )
 
     catalogue = read_installed_catalogue(
         connection, tables=HEALTH_TABLES, load_history=True
     )
 
+    assert _log_statements(connection) == []
     assert len(connection.batches) == 1
-    assert connection.statements == connection.batches[0]
+    assert catalogue.load_history.evidence == ()
+
+
+@weaver_test()
+def test_a_failure_reads_only_its_own_log_rows_through_its_installation():
+    """One query, keyed by task, workflow, the installed target and the object,
+    for rows that did not succeed. No text in ``Details`` is searched."""
+
+    from weaver.catalogue.state import read_installed_catalogue
+
+    connection = _estate_connection(
+        loads=(
+            _current(LOAD_STATUS, "Order", result="Error"),
+            _current(LOAD_STATUS, "Line", result="Succeeded"),
+        ),
+        tests=(
+            _current(TEST_STATUS, "Integrity", result="Failed", workflow="workflow-2"),
+        ),
+        log=(_logged_failure(),),
+    )
+
+    catalogue = read_installed_catalogue(
+        connection, tables=HEALTH_TABLES, load_history=True
+    )
+
+    (statement,) = _log_statements(connection)
+    assert "LIKE" not in statement and "EXISTS" not in statement
+    assert "[Result] NOT IN (N'Succeeded', N'Skipped')" in statement
+    assert (
+        "([Task type] = N'load' AND [Workflow ID] = N'workflow-1' "
+        "AND [Target type] = N'Lakehouse' AND [Target name] = N'Raw_LH' "
+        "AND [Schema name] = N'Tables/Sales' AND [Object name] = N'Order')"
+    ) in statement
+    assert (
+        "([Task type] = N'test' AND [Workflow ID] = N'workflow-2' "
+        "AND [Target type] = N'Lakehouse' AND [Target name] = N'Raw_LH' "
+        "AND [Schema name] = N'Tables/Sales' AND [Object name] = N'Integrity')"
+    ) in statement
+    assert "N'Line'" not in statement
+    # Read after current state, which says what to ask for.
+    assert len(connection.batches) == 2 and connection.batches[1] == [statement]
     assert catalogue.load_history.evidence[0]["message"] == "KeyError: 'Region'"
     # Read through the catalogue's vocabulary, as every other table is.
     assert catalogue.load_history.evidence[0]["result"] == "error"
 
 
 @weaver_test()
-def test_the_evidence_read_is_bounded_to_unsettled_current_state():
-    """``_.Log`` grows; Health asks only for rows its current statuses name and
-    that did not settle cleanly or recorded reading a failed load's state."""
+def test_log_rows_are_ordered_by_when_they_settled():
+    """``Log SK`` is random, so the last row of an object is its latest attempt
+    only when the rows are ordered by time first."""
 
-    from weaver.health import LOAD_ANCESTOR_UNESTABLISHED
+    from weaver.catalogue.state import read_installed_catalogue
 
-    connection = _Batched(shape=(LOAD_STATUS, TEST_STATUS, LOAD_STATISTIC, LOG))
+    connection = _estate_connection(
+        loads=(_current(LOAD_STATUS, "Order", result="Failed"),)
+    )
 
-    read_load_history(connection)
+    read_installed_catalogue(connection, tables=HEALTH_TABLES, load_history=True)
 
-    statement = connection.asked_for("FROM [_].[Log]")
-    assert "TOP" not in statement
-    assert "EXISTS (SELECT 1 FROM [_].[LoadStatus]" in statement
-    assert "EXISTS (SELECT 1 FROM [_].[TestStatus]" in statement
-    for name in ("Workflow ID", "Schema name", "Object name"):
-        assert f"[_].[Log].[{name}]" in statement
-    assert "[Result] NOT IN (N'Succeeded', N'Skipped')" in statement
-    assert f"LIKE N'%{LOAD_ANCESTOR_UNESTABLISHED}%'" in statement
+    (statement,) = _log_statements(connection)
+    assert statement.endswith(
+        "ORDER BY [Workflow ID], [Schema name], [Object name], "
+        "[Completed datetime], [Started datetime], [Log SK]"
+    )
+
+
+@weaver_test()
+def test_a_mirrored_failure_is_not_looked_for_in_the_mirror():
+    """Its runs are the source's, so the source catalogue is where they are."""
+
+    from weaver.catalogue.state import read_installed_catalogue
+
+    connection = _estate_connection(
+        loads=(_current(LOAD_STATUS, "Order", result="Error"),),
+        mirrored=("Order",),
+    )
+
+    read_installed_catalogue(connection, tables=HEALTH_TABLES, load_history=True)
+
+    assert _log_statements(connection) == []
+
+
+@weaver_test()
+def test_a_source_catalogue_is_asked_for_the_target_its_mirror_names():
+    """The source is read without ``_.Installation``; ``_.Mirror`` names the
+    source target its runs were logged against."""
+
+    from weaver.catalogue.state import read_installed_catalogue
+
+    connection = _Batched(
+        shape=(LOAD_STATUS, LOAD_STATISTIC, LOG),
+        rows=[
+            ("FROM [_].[LoadStatistic]", []),
+            (
+                "FROM [_].[LoadStatus]",
+                [_current(LOAD_STATUS, "Customer", result="Error", item=REPORTING)],
+            ),
+        ],
+    )
+
+    read_installed_catalogue(
+        connection,
+        tables=SOURCE_TABLES,
+        load_history=True,
+        log_targets={
+            ("warehouse", "reporting", "Tables/Sales", "Customer"): (
+                "Warehouse",
+                "Prod_WH",
+            )
+        },
+    )
+
+    (statement,) = _log_statements(connection)
+    assert "[Target name] = N'Prod_WH'" in statement
+
+
+@weaver_test()
+def test_a_mirrored_estate_names_each_source_target_to_its_source_read(monkeypatch):
+    import weaver.catalogue.state as state
+
+    workspace = given_workspace(mirror="Warehouse/Weaver")
+    asked = {}
+    monkeypatch.setattr(
+        state, "catalogue_for", lambda *_, **given: asked.update(given) or "source"
+    )
+
+    mirrored_source(
+        _forked("Customer"),
+        workspace=workspace,
+        session=TestSession(workspace=workspace),
+        operation="health",
+        tables=SOURCE_TABLES,
+        history=True,
+    )
+
+    item = WeaverItemId.parse(REPORTING)
+    assert asked["log_targets"] == {
+        (item.item_type.casefold(), item.item_name.casefold(), "Sales", "Customer"): (
+            item.item_type,
+            "Prod_WH",
+        )
+    }
 
 
 @weaver_test()
 def test_a_catalogue_without_a_log_reads_no_evidence():
-    connection = _Batched(shape=(LOAD_STATUS, LOAD_STATISTIC))
+    from weaver.catalogue.state import read_installed_catalogue
 
-    history = read_load_history(connection)
+    connection = _Batched(
+        shape=(LOAD_STATUS, LOAD_STATISTIC),
+        rows=[("FROM [_].[LoadStatus]", [_current(LOAD_STATUS, "A", result="Error")])],
+    )
 
-    assert history.evidence == ()
-    assert not [each for each in connection.statements if "[_].[Log]" in each]
+    catalogue = read_installed_catalogue(
+        connection, tables=(LOAD_STATUS,), load_history=True
+    )
+
+    assert catalogue.load_history.evidence == ()
+    assert _log_statements(connection) == []
 
 
 @weaver_test()

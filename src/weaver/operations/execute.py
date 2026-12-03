@@ -163,7 +163,8 @@ class ExecuteStream:
 
     @property
     def seconds(self) -> float:
-        return (self.finished or time.monotonic()) - self.started
+        finished = self.finished if self.finished is not None else time.monotonic()
+        return finished - self.started
 
     def collect(self) -> ExecuteResult:
         """Read every result set and return them held as one result."""

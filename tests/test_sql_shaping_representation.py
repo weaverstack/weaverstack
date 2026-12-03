@@ -718,3 +718,53 @@ def test_select_into_follows_expression_keywords_to_from():
         "string_agg(b, ', ') within group (order by b) as c into #shape "
         "from t group by a"
     )
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            "select a from t where x = t.value for json path",
+            "select a from t where (x = t.value) and 1=0 for json path",
+        ),
+        (
+            "select a from dbo.Value for json path",
+            "select a from dbo.Value where 1=0 for json path",
+        ),
+        (
+            "select a from t where x = t.within group by a",
+            "select a from t where (x = t.within) and 1=0 group by a",
+        ),
+        (
+            "select a from dbo.Within group by a",
+            "select a from dbo.Within where 1=0 group by a",
+        ),
+        (
+            "select a from dbo.Next value for json path",
+            "select a from dbo.Next value where 1=0 for json path",
+        ),
+    ],
+)
+def test_guard_keeps_clauses_after_identifiers_named_value_or_within(sql, expected):
+    assert insert_where_one_eq_zero(sql) == expected
+
+
+@weaver_test()
+def test_select_into_keeps_clauses_after_identifiers_named_value_or_within():
+    sql = "select a, b.value from dbo.Within as b group by a, b.value"
+
+    assert insert_select_into(sql, "#shape") == (
+        "select a, b.value into #shape from dbo.Within as b group by a, b.value"
+    )
+
+
+@weaver_test()
+def test_previous_significant_token_stays_inside_its_parentheses():
+    from weaver.declaration.sql_shaping import _previous_significant_index
+    from weaver.sql_statements import flatten_with_offsets
+
+    tokens = flatten_with_offsets("select (next value) as v, (for)")
+    index = next(i for i, token in enumerate(tokens) if token.normalized == "FOR")
+
+    assert _previous_significant_index(tokens, index, tokens[index].depth) is None

@@ -7,7 +7,12 @@ import sqlite3
 
 from support.weaver_test import weaver_test
 
-from weaver.catalogue.tables import INSTALLATION, RUNTIME_TABLES
+from weaver.catalogue.tables import (
+    BORROWED_TABLES,
+    INSTALLATION,
+    MIRROR,
+    RUNTIME_TABLES,
+)
 from weaver.catalogue.tsql import qualified_name
 from weaver.catalogue.unbind import (
     plan_claim_deletion,
@@ -15,7 +20,9 @@ from weaver.catalogue.unbind import (
     unbind_targets,
 )
 
-_RUNTIME = {qualified_name(table): table for table in RUNTIME_TABLES}
+_RUNTIME = {
+    qualified_name(table): table for table in (*RUNTIME_TABLES, *BORROWED_TABLES)
+}
 
 
 def _sqlite(statement: str) -> str:
@@ -27,8 +34,8 @@ def _sqlite(statement: str) -> str:
 class _Catalogue:
     """A catalogue holding Installation rows and recording what it is told.
 
-    Runtime tables live in SQLite under the ``_`` schema, so the counts and
-    deletes an unbind renders run against real rows.
+    Runtime tables and Mirror live in SQLite under the ``_`` schema, so the
+    counts and deletes an unbind renders run against real rows.
     """
 
     def __init__(self, rows, runtime=None, missing=()):
@@ -431,3 +438,50 @@ def test_an_older_catalogue_without_current_state_tables_still_unbinds():
     )
     assert "Sales_Dev" in catalogue.held(LOG, "target_name")  # the Warehouse's
     assert catalogue.held(LOG, "target_type").count("Lakehouse") == 4
+
+
+# --- what a mirrored item borrowed --------------------------------------------
+
+
+def _mirror_rows():
+    return {
+        MIRROR: [
+            {
+                "item_type": item_type,
+                "item_name": item,
+                "schema_name": "dbo",
+                "object_name": name,
+            }
+            for item_type, item, name in (
+                ("Lakehouse", "Sales", "Orders"),
+                ("Lakehouse", "Sales", "Returns"),
+                ("Lakehouse", "Inventory", "Orders"),
+                ("Warehouse", "Sales", "Orders"),
+            )
+        ]
+    }
+
+
+@weaver_test()
+def test_an_unbind_removes_what_a_mirrored_item_borrowed_and_no_other():
+    """Left behind, the rows would still send Health to the mirrored source."""
+
+    catalogue = _Catalogue(ROWS, _mirror_rows())
+    result = unbind_targets(catalogue, lakehouses=("Sales_Dev",))
+
+    tables = [statement.split("\n", 1)[0] for statement in result.statements]
+    assert tables.index("DELETE FROM [_].[Mirror]") < tables.index(
+        "DELETE FROM [_].[Installation]"
+    )
+    assert catalogue.held(MIRROR) == ["Inventory", "Sales"]
+    assert catalogue.held(MIRROR, "item_type") == ["Lakehouse", "Warehouse"]
+    # Mirror is a claim, not runtime state: the plan counts no rows of it.
+    assert "Mirror" not in result.runtime
+
+
+@weaver_test()
+def test_a_catalogue_that_was_never_a_mirror_deletes_no_mirror_rows():
+    catalogue = _Catalogue(ROWS, missing=(MIRROR,))
+    result = plan_claim_deletion(catalogue, lakehouses=("Sales_Dev",))
+
+    assert not any("[_].[Mirror]" in statement for statement in result.statements)

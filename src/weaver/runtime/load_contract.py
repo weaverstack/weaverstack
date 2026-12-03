@@ -185,11 +185,15 @@ def rejects_breach(*, staged: int, rejected: int, limit: int, unit: str) -> str 
 
     if not rejected or rejected * 100 <= limit * staged:
         return None
-    # Exact and rounded half up, as the procedure's decimal(18, 1) cast rounds:
-    # a float rounds 1 in 16 (6.25%) down to 6.2.
-    percentage = (Decimal(rejected * 100) / Decimal(staged)).quantize(
-        Decimal("0.1"), rounding=ROUND_HALF_UP
-    )
+    # Rejects counted against nothing staged are all of it.
+    if staged <= 0:
+        percentage = Decimal("100.0")
+    else:
+        # Exact and rounded half up, as the procedure's decimal(18, 1) cast
+        # rounds: a float rounds 1 in 16 (6.25%) down to 6.2.
+        percentage = (Decimal(rejected * 100) / Decimal(staged)).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP
+        )
     return (
         f"{rejected} of {staged} {unit} were rejected, {percentage}%, "
         f"over the {limit}% reject threshold"
@@ -266,4 +270,5 @@ __all__ = [
     "module_metadata_text",
     "normalise_read_result",
     "null_column_reason",
+    "rejects_breach",
 ]

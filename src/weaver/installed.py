@@ -1425,7 +1425,8 @@ def _python_module_identity(
     return WeaverDocumentId(
         consumer.item,
         ObjectId(parts[0].strip(), parts[1].strip()),
-        is_files=components[0] == FILES,
+        # Only a Lakehouse has a Files area; elsewhere `Files` is a schema name.
+        is_files=components[0] == FILES and consumer.item.item_type == LAKEHOUSE,
     )
 
 

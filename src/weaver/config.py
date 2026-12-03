@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any, Mapping
@@ -146,10 +147,34 @@ def _discovered_workspace(named: str | None) -> Workspace | None:
     discovered = discovered_workspace_config()
     if discovered is None:
         return None
-    configured = load_workspace(discovered)
-    if named is not None and configured.workspace != named:
+    if named is not None and _configured_workspace_name(discovered) != named:
+        # A file for another workspace is not read, so its errors stop nothing here.
         return None
-    return configured
+    return load_workspace(discovered)
+
+
+_TOP_LEVEL_WORKSPACE = re.compile(r"^workspace:[ \t]*(.*?)[ \t]*(?:#.*)?$", re.M)
+
+
+def _configured_workspace_name(path: Path) -> str | None:
+    """The workspace a configuration file names, read without validating it.
+
+    A file YAML cannot parse is searched for a plain top-level ``workspace:``
+    line, so a broken file is still reported when it names this workspace.
+    """
+
+    import yaml
+
+    text = path.read_text(encoding="utf-8")
+    try:
+        payload = yaml.safe_load(text)
+    except yaml.YAMLError:
+        found = _TOP_LEVEL_WORKSPACE.search(text)
+        return found.group(1).strip("'\"") if found else None
+    if not isinstance(payload, dict):
+        return None
+    workspace = payload.get("workspace")
+    return workspace if isinstance(workspace, str) else None
 
 
 #: Fields a caller may replace on a resolved Workspace. ``workspace`` is not one:

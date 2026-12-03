@@ -109,3 +109,105 @@ def test_details_cut_at_the_column_width_still_give_the_message():
 def test_nothing_recorded_is_no_detail():
     assert finding_detail() is None
     assert finding_detail(log={"message": None, "details": None}, error=True) is None
+
+
+@weaver_test()
+def test_blank_recorded_error_text_falls_back_to_the_message():
+    """A whitespace-only result error is no error text; the run's message is."""
+
+    log = {
+        "message": "KeyError: 'Region'",
+        "details": json.dumps({"rows": {"error_message": " \n "}}),
+    }
+
+    detail = finding_detail(log=log, error=True)
+
+    assert detail.error.message == "KeyError: 'Region'"
+
+
+@weaver_test()
+def test_only_blank_error_text_is_no_error():
+    detail = finding_detail(log={"message": "\n  \n", "details": None}, error=True)
+
+    assert detail is None
+
+
+@weaver_test()
+def test_a_recorded_zero_or_odd_value_keeps_the_status_count():
+    """Only finite, non-zero, non-boolean numbers count."""
+
+    log = {
+        "details": json.dumps(
+            {
+                "rows": {
+                    "failure_count": 0,
+                    "missing_count": True,
+                    "unexpected_count": 3,
+                    "violation_count": None,
+                }
+            }
+        )
+    }
+
+    detail = finding_detail(
+        log=log,
+        counts={"failure_count": 4, "rows_rejected": float("nan")},
+    )
+
+    assert detail.counts == {"failure_count": 4, "unexpected_count": 3}
+
+
+@weaver_test()
+def test_infinite_counts_are_left_out():
+    detail = finding_detail(counts={"failure_count": float("inf"), "missing_count": 2})
+
+    assert detail.counts == {"missing_count": 2}
+
+
+@weaver_test()
+def test_a_wide_primary_key_and_many_causes_still_fit():
+    from weaver.health_detail import Rule
+
+    detail = finding_detail(
+        rule=Rule(
+            kind="test",
+            description="d",
+            primary_key=tuple(f"Column{n}" * 20 for n in range(200)),
+        ),
+        caused_by=tuple(
+            (f"Lakehouse/Raw/Tables/Sales.T{n}", "failed") for n in range(400)
+        ),
+    )
+
+    assert len(json.dumps(detail.to_mapping(), ensure_ascii=False)) <= DETAIL_LIMIT
+    assert detail.truncated
+    assert detail.caused_by and detail.rule.kind == "test"
+
+
+@weaver_test()
+def test_one_enormous_key_column_still_fits():
+    from weaver.health_detail import Rule
+
+    detail = capped(FindingDetail(rule=Rule(kind="test", primary_key=("x" * 50_000,))))
+
+    assert len(json.dumps(detail.to_mapping(), ensure_ascii=False)) <= DETAIL_LIMIT
+
+
+@weaver_test()
+def test_escaped_text_cannot_overrun_the_limit():
+    """Control characters escape to six characters each in JSON."""
+
+    from weaver.health_detail import Cause, Rule
+
+    noise = "\x01" * 10_000
+    detail = capped(
+        FindingDetail(
+            error=RecordedError(message=noise, type=noise, code=noise),
+            rule=Rule(kind=noise, description=noise),
+            caused_by=(Cause(object_id=noise, status=noise),),
+            counts={"failure_count": 2},
+        )
+    )
+
+    assert len(json.dumps(detail.to_mapping(), ensure_ascii=False)) <= DETAIL_LIMIT
+    assert detail.counts == {"failure_count": 2}

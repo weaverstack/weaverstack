@@ -31,7 +31,7 @@ from pathlib import Path
 from shutil import copytree
 
 import pytest
-from support.catalogues import never
+from support.catalogues import Recording, never
 from support.generated_load import procedure
 from support.weaver_test import weaver_test
 from support.workspaces import mounted_lakehouse
@@ -213,6 +213,13 @@ def test_the_share_refuses_only_when_it_exceeds_the_threshold(
 def test_the_refusal_says_the_counts_the_share_and_the_threshold():
     assert rejects_breach(staged=10, rejected=1, limit=5, unit="rows") == (
         "1 of 10 rows were rejected, 10.0%, over the 5% reject threshold"
+    )
+
+
+@weaver_test()
+def test_rejects_against_nothing_staged_are_the_whole_share():
+    assert rejects_breach(staged=0, rejected=2, limit=5, unit="rows") == (
+        "2 of 0 rows were rejected, 100.0%, over the 5% reject threshold"
     )
 
 
@@ -518,6 +525,44 @@ def test_a_folder_load_without_fault_tolerance_refuses_any_reject(returns):
         returns._load(fault_tolerant=False)
 
     assert _published(returns) == before
+
+
+@weaver_test()
+def test_a_refused_folder_keeps_its_staging_for_inspection(returns):
+    """A refusal is a failure, so the staged tree survives as its evidence,
+    as it does for a Delta table and a Warehouse."""
+
+    Sales__Return.files = _staged(9, 1)
+
+    result = returns._load(fault_tolerant=True)
+
+    assert result.is_refusal
+    staging = returns._staging_path()
+    assert (staging / "notes0.txt").read_text(encoding="utf-8") == "unclaimed"
+    assert (staging / "month0.csv").read_text(encoding="utf-8") == "new"
+
+
+@weaver_test()
+def test_a_recorded_folder_refusal_fails_and_leaves_the_bookmark(tmp_path):
+    """``load()`` records the refusal as failed, advances no bookmark and
+    keeps staging, exactly as the unrecorded load returns it."""
+
+    writer = Recording()
+    Sales__Return.threshold = None
+    Sales__Return.files = _staged(9, 1)
+    folder = Sales__Return(
+        object(), lakehouse=mounted_lakehouse("Sales_LH", tmp_path)
+    ).with_catalogue(never("Sales.Return", files=True, writer=writer))
+
+    result = folder.load(fault_tolerant=True)
+
+    assert result.is_refusal
+    assert result.bookmark_datetime is None
+    assert [row["result"] for row in writer.rows("LoadStatus")] == [FAILED]
+    assert [row["result"] for row in writer.rows("Log")] == [FAILED]
+    assert not writer.rows("Bookmark")
+    assert (folder._staging_path() / "notes0.txt").exists()
+    assert not (folder.path() / "month0.csv").exists()
 
 
 # --- what the catalogue records -------------------------------------------------

@@ -104,6 +104,42 @@ def test_a_named_workspace_keeps_its_own_project_configuration(project):
     assert resolved.configured_lakehouses == ("Landing",)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "workspace: Weaver Example\nretired_key: true\n",
+        "workspace: Weaver Example\ntargets: [unclosed\n",
+        "workspace: 'Weaver Example'\ntargets:\n\tbad: indent\n",
+        "- not\n- a mapping\n",
+    ],
+)
+@weaver_test()
+def test_a_named_workspace_does_not_read_another_workspaces_broken_file(project, text):
+    (project / DEFAULT_FILE).write_text(text, encoding="utf-8")
+
+    resolved = resolve_workspace(workspace="Somewhere Else")
+
+    assert resolved.workspace == "Somewhere Else"
+    assert resolved.targets == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "workspace: Weaver Example\nretired_key: true\n",
+        "workspace: Weaver Example\ntargets: [unclosed\n",
+    ],
+)
+@weaver_test()
+def test_a_named_workspace_reports_its_own_broken_file(project, text):
+    (project / DEFAULT_FILE).write_text(text, encoding="utf-8")
+
+    import yaml
+
+    with pytest.raises((ConfigError, yaml.YAMLError)):
+        resolve_workspace(workspace="Weaver Example")
+
+
 @weaver_test()
 def test_a_sessions_own_workspace_wins(project):
     """Inside `weaver session` the workspace is the session's, wherever it runs."""

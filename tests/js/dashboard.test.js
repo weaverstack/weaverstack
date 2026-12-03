@@ -1068,6 +1068,12 @@ test("a page follows the latest run until another is chosen, and falls back when
   assert.equal(D.followLatest(["w0", "w1", "w2"], "w2", false), "w2", "a newer run does not move a chosen one");
   assert.equal(D.followLatest(["w1"], "w2", false), "w1", "a run no longer offered falls back to the latest");
   assert.equal(D.followLatest([], "w2", false), null);
+  const pinned = { workflow: "w2", follow: false };
+  assert.equal(D.followRun(pinned, "workflow", ["w0", "w2"]), "w2");
+  assert.equal(pinned.follow, false, "a run still offered stays chosen");
+  assert.equal(D.followRun(pinned, "workflow", ["w1"]), "w1");
+  assert.equal(pinned.follow, true, "the fallback is followed, not pinned");
+  assert.equal(D.followRun(pinned, "workflow", ["w3", "w1"]), "w3", "and moves on to newer runs");
 });
 
 test("a run's records are its own, under the Task filter and the items chosen", () => {

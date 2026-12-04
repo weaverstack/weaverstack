@@ -568,9 +568,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Drop and rebuild the objects whose whole name matches this regular "
-            "expression, though unchanged: Tables/Schema.Object or "
-            "Files/Schema.Object in a Lakehouse, Schema.Object in a Warehouse, or "
-            "a bare Schema.Object where it names one object. Their data is "
+            "expression, though unchanged. A name is the full identity, such as "
+            "Lakehouse/Sales/Tables/Sales.Order or Warehouse/Reporting/Sales.Order, "
+            "or a shorter Tables/Schema.Object, Files/Schema.Object or "
+            "Schema.Object where that names one object. Their data is "
             "dropped, and their readers are rebuilt too; the next load refills "
             "them. Naming a Prohibit rebuild object here rebuilds it, after a "
             "confirmation. Repeat to name more."
@@ -582,7 +583,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Stop impact at the objects this regular expression names. A changed "
+            "Stop impact at the objects this regular expression names, written as "
+            "--rebuild takes them. A changed "
             "or rebuilt object brings down the installed objects that read it; "
             "one named here is kept as installed when impact reaches it, and is "
             "rebuilt without bringing down its readers when it changed itself. "
@@ -650,9 +652,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Select installed objects whose whole name matches this regular "
-            "expression: Tables/Schema.Object or Files/Schema.Object in a "
-            "Lakehouse, Schema.Object in a Warehouse. A bare Schema.Object is "
-            "accepted where it names one object. Repeat to select more. The "
+            "expression: the full identity, such as "
+            "Lakehouse/Sales/Tables/Sales.Order, or a shorter Tables/Schema.Object, "
+            "Files/Schema.Object or Schema.Object where that names one object. "
+            "Repeat to select more. The "
             "selected objects run in dependency order."
         ),
     )

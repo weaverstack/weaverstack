@@ -130,7 +130,8 @@ def build(
 
     A Build rebuilds what changed and every installed object that reads it.
     ``rebuild`` names objects to drop and rebuild though unchanged, each a
-    regular expression over ``Schema.Object`` names in the selected items;
+    regular expression over names in the selected items, written as ``load``
+    takes them: a full identity, or a shorter name that reaches one object;
     naming a Prohibit rebuild object there is what overrides its protection.
     ``no_impact`` names objects impact does not pass: one impact reaches is kept
     as installed, and one that is itself rebuilt does not impact its readers.

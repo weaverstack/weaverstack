@@ -314,12 +314,12 @@ def match(
     found = matching_objects(
         pattern,
         candidates,
+        full=str,
         key=object_key,
         bare=lambda identity: identity.object_id.qualified,
-        item=lambda identity: identity.item,
-        ambiguous=lambda keys: BuildError(
-            f"{described} '{text}' names more than one object: {', '.join(keys)}. "
-            "Choose an area-qualified name"
+        ambiguous=lambda names: BuildError(
+            f"{described} '{text}' names more than one object: {', '.join(names)}. "
+            "Choose one of these names, or write a pattern over full names"
         ),
     )
     if not found:

@@ -364,20 +364,21 @@ class _Planner:
     ) -> list[InstalledNode]:
         """The loadables one pattern selects.
 
-        A pattern matches the area-qualified ``load_key``, or the bare
-        ``Schema.Object`` where that names one object in an item: a Lakehouse
-        Folder and table of one ``Schema.Object`` are told apart only by area.
+        A pattern matches the full identity, the area-qualified ``load_key`` or
+        the bare ``Schema.Object``; a shorter spelling may name only one object
+        (:func:`weaver.selection.matching_objects`).
         """
 
         matched = matching_objects(
             pattern,
             available,
+            full=lambda node: str(node.identity),
             key=lambda node: node.load_key,
             bare=lambda node: node.load_name,
-            item=lambda node: node.item,
-            ambiguous=lambda keys: LoadError(
+            ambiguous=lambda names: LoadError(
                 f"{text!r} names more than one installed loadable object: "
-                f"{', '.join(keys)}. Choose an area-qualified name"
+                f"{', '.join(names)}. Choose one of these names, or write a pattern "
+                "over full names"
             ),
         )
         if not matched:

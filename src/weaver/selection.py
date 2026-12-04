@@ -62,37 +62,59 @@ def matching_objects(
     pattern: re.Pattern,
     candidates: Sequence[T],
     *,
+    full: Callable[[T], str],
     key: Callable[[T], str],
     bare: Callable[[T], str | None],
-    item: Callable[[T], object],
     ambiguous: Callable[[list[str]], Exception],
 ) -> list[T]:
     """The objects one pattern selects, by whole name.
 
-    A pattern matches ``key``, the area-qualified name (``Tables/Sales.Customer``
-    in a Lakehouse, ``Sales.Customer`` in a Warehouse), or ``bare``, the
-    ``Schema.Object`` spelling, where that names one object in its item: a
-    Lakehouse Folder and table of one ``Schema.Object`` are told apart only by
-    area, and ``ambiguous(keys)`` is raised for them. An empty list means the
-    pattern matched nothing; the caller says so in its own terms.
+    A pattern matches one of three spellings, each whole: ``full``, the identity
+    with its item (``Lakehouse/Sales/Tables/Sales.Customer``); ``key``, the name
+    within the item (``Tables/Sales.Customer`` in a Lakehouse, ``Sales.Customer``
+    in a Warehouse); or ``bare``, ``Schema.Object``. A shorter spelling may name
+    only one object. One that names a Lakehouse table and Folder of one
+    ``Schema.Object``, or one object name in two items, raises
+    ``ambiguous(full names)``, so a short name never reaches further than the
+    person writing it can see. An empty list means the pattern matched nothing;
+    the caller says so in its own terms.
     """
 
-    precise = [
-        candidate for candidate in candidates if pattern.fullmatch(key(candidate))
+    named = {
+        index
+        for index, candidate in enumerate(candidates)
+        if pattern.fullmatch(full(candidate))
+    }
+    spellings: dict[str, list[int]] = {}
+    for index, candidate in enumerate(candidates):
+        if index in named:
+            continue
+        for spelling in (key(candidate), bare(candidate)):
+            if spelling and pattern.fullmatch(spelling):
+                spellings.setdefault(spelling.casefold(), []).append(index)
+                break
+    for indexes in spellings.values():
+        if len(indexes) > 1:
+            raise ambiguous(
+                sorted(_shortest(candidates, indexes, full=full, key=key, bare=bare))
+            )
+        named.update(indexes)
+    return [candidates[index] for index in sorted(named)]
+
+
+def _shortest(candidates, indexes, *, full, key, bare) -> list[str]:
+    """Each candidate's key where no other object answers to it, else its full name."""
+
+    answering: dict[str, int] = {}
+    for candidate in candidates:
+        for spelling in {key(candidate).casefold(), (bare(candidate) or "").casefold()}:
+            answering[spelling] = answering.get(spelling, 0) + 1
+    return [
+        key(candidates[index])
+        if answering[key(candidates[index]).casefold()] == 1
+        else full(candidates[index])
+        for index in indexes
     ]
-    loose = [
-        candidate
-        for candidate in candidates
-        if candidate not in precise and pattern.fullmatch(bare(candidate) or "")
-    ]
-    areas: dict[tuple, set[str]] = {}
-    for candidate in loose:
-        written = (bare(candidate) or "").casefold()
-        areas.setdefault((item(candidate), written), set()).add(key(candidate))
-    for keys in areas.values():
-        if len(keys) > 1:
-            raise ambiguous(sorted(keys))
-    return precise + loose
 
 
 #: Installed names an error lists in full; a longer list names the closest.

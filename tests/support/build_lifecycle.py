@@ -85,6 +85,8 @@ class Step:
     instant: str | None = None
     #: The command line's exit code and output, when it ran.
     cli: dict | None = None
+    #: The lines the Build reported, as a console prints them.
+    reported: list[str] = field(default_factory=list)
 
     @property
     def envelope(self) -> dict:
@@ -329,6 +331,7 @@ class Lifecycle:
             warehouses=(CATALOGUE_TARGET,)
             + tuple(t for i, t in self.targets.items() if i.startswith("Warehouse/")),
         )
+        session.report = step.reported.extend
         # Fabric's SQL endpoint sync is not modelled: the refresh is skipped.
         session._resolver.start_sql_endpoint_refresh = lambda *a, **k: {
             "skipped": True,

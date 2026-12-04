@@ -75,9 +75,10 @@ def load(
     ``source``, which defaults to the current directory or Notebook Resources.
 
     ``names`` are regular expressions, each matched against whole installed
-    names inside those items, ignoring case. A Lakehouse name carries its area,
-    ``Tables/Schema.Object`` or ``Files/Schema.Object``; a Warehouse relation has
-    none, and a bare ``Schema.Object`` is accepted where it reaches one object.
+    names inside those items, ignoring case. A name is the full identity, such
+    as ``Lakehouse/Sales/Tables/Sales.Order``, or a shorter
+    ``Tables/Schema.Object``, ``Files/Schema.Object`` or ``Schema.Object`` where
+    that reaches one object; a shorter name reaching several is refused.
     Each must match something. Only the matches run, and they run in dependency
     order: a match waits for any other match it reads, directly or through
     objects that do not run, with the endpoint refresh or OneLake publication

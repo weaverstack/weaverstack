@@ -45,6 +45,7 @@ from .catalogue.tables import (
     TEST_STATUS,
 )
 from .declaration.model import WeaverDocumentId, WeaverItemId
+from .health_detail import Evidence, FindingDetail, Rule, capped_text, finding_detail
 from .installed import InstalledDag, InstalledNode, stored_identity
 from .representation import ReportAlias
 from .targets import PhysicalTargetRef
@@ -109,7 +110,8 @@ _TEST_RED = (FAILED, ERROR, BLOCKED)
 
 #: The format version of :meth:`HealthReport.to_mapping`. Version 3 summarises
 #: ``current_load`` over the Load section's subjects, so a View a build records
-#: is not counted as loaded.
+#: is not counted as loaded. A finding's ``detail`` is additive within it: a
+#: nullable field no version-3 reader is required to know.
 FORMAT_VERSION = 3
 
 
@@ -226,10 +228,17 @@ def _effective_history(local, *, source, statuses, mirrored):
         for row in (source.statistics if source is not None else ())
         if _row_identity(row) in mirrored
     )
-    if not statuses and not rows:
+    # A ``_.Log`` row names no item. Each is found by the workflow its status
+    # names and the target it was logged against, so a mirrored object's
+    # evidence is the source's row and a local object's the local one.
+    evidence = (
+        *(local.evidence if local is not None else ()),
+        *(source.evidence if source is not None else ()),
+    )
+    if not statuses and not rows and not evidence:
         # Bootstrap on both sides. No load has processed anything.
         return None
-    return LoadHistory(statistics=tuple(rows))
+    return LoadHistory(statistics=tuple(rows), evidence=evidence)
 
 
 def _row_identity(
@@ -270,6 +279,8 @@ class HealthFinding(ReportAlias):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     failure_count: int | None = None
+    #: What the catalogue recorded about why, capped in size.
+    detail: FindingDetail | None = None
 
     @property
     def sort_key(self) -> tuple:
@@ -295,6 +306,7 @@ class HealthFinding(ReportAlias):
             "started_at": _isoformat(self.started_at),
             "completed_at": _isoformat(self.completed_at),
             "failure_count": self.failure_count,
+            "detail": None if self.detail is None else self.detail.to_mapping(),
         }
 
 
@@ -670,12 +682,15 @@ class _LoadHealth:
         statuses: Mapping[WeaverDocumentId, RuntimeStatus],
         as_of: datetime | None,
         across=None,
+        evidence: Evidence | None = None,
     ) -> None:
         self.dag = dag
         self.statuses = statuses
         self.as_of = as_of
         #: Ancestry through other catalogues, when Health reads several.
         self.across = across
+        #: The ``_.Log`` rows behind current state, for a finding's detail.
+        self.evidence = evidence or Evidence()
 
     def assess(self, nodes: Sequence[InstalledNode]) -> LoadAssessment:
         return LoadAssessment(subjects=tuple(self.subject(node) for node in nodes))
@@ -700,6 +715,7 @@ class _LoadHealth:
             )
             return
         if status.result in _LOAD_RED:
+            blocked = status.result == BLOCKED
             yield _finding(
                 LOAD,
                 LOAD_FAILED,
@@ -708,6 +724,12 @@ class _LoadHealth:
                 status.result,
                 f"the last load {status.result}",
                 status,
+                detail=self.detail(
+                    node,
+                    status,
+                    error=not blocked,
+                    caused_by=self._unestablished_ancestor(node) if blocked else None,
+                ),
             )
             return
         if status.result == REJECTED:
@@ -719,7 +741,36 @@ class _LoadHealth:
                 status.result,
                 "the last load completed with rejected rows",
                 status,
+                detail=self.detail(node, status, error=True),
             )
+
+    def detail(
+        self,
+        node,
+        status,
+        *,
+        task_type: str = "load",
+        error: bool = False,
+        caused_by: tuple[str, str] | None = None,
+        counts=None,
+        rule: Rule | None = None,
+    ) -> FindingDetail | None:
+        """What the catalogue recorded about this subject's current status.
+
+        ``caused_by`` is the ancestor that left it without data, as
+        :meth:`_unestablished_ancestor` names it.
+        """
+
+        schema, name = _stored(node)
+        return finding_detail(
+            log=self.evidence.row(
+                task_type, status, schema=schema, name=name, target=_logged_at(node)
+            ),
+            error=error,
+            counts=counts,
+            rule=rule,
+            caused_by=() if caused_by is None else (caused_by,),
+        )
 
     def _freshness(self, node: InstalledNode, status):
         if status is None or status.result in _NO_DATA_ESTABLISHED:
@@ -746,8 +797,9 @@ class _LoadHealth:
                 AMBER,
                 node,
                 status.result,
-                _unestablished(*unestablished),
+                describe_unestablished(*unestablished),
                 status,
+                detail=self.detail(node, status, caused_by=unestablished),
             )
         newer = self._newer_ancestor(node)
         if newer is not None:
@@ -880,8 +932,12 @@ def _cause_order(found: tuple[str, str]) -> tuple[int, str]:
     return rank, name
 
 
-def _unestablished(name: str, result: str) -> str:
-    """Why an ancestor has no data for this object to have read."""
+def describe_unestablished(name: str, result: str) -> str:
+    """Why an ancestor has no data for this object to have read.
+
+    ``result`` is the ancestor's catalogue ``[Result]``. A run says the same of
+    a load that read one that failed in that run.
+    """
 
     if result == FAILED:
         return f"the last load of {name} failed"
@@ -1130,6 +1186,7 @@ class _ValidationHealth:
                 status.result,
                 f"the last run {status.result}",
                 status,
+                detail=self._detail(node, status),
             )
             return
         if status.result != SUCCEEDED:
@@ -1155,6 +1212,31 @@ class _ValidationHealth:
                 f"{ancestor} has been {how} since this validation passed",
                 status,
             )
+
+    def _detail(self, node: InstalledNode, status: RuntimeStatus):
+        """A failed validation's rule and counts, an errored one's error, and
+        the ancestor that blocked a blocked one."""
+
+        blocked = status.result == BLOCKED
+        return self.load_health.detail(
+            node,
+            status,
+            task_type="test",
+            error=status.result == ERROR,
+            caused_by=self.load_health._unestablished_ancestor(node)
+            if blocked
+            else None,
+            counts=(
+                {"failure_count": status.failure_count}
+                if status.result == FAILED
+                else None
+            ),
+            rule=Rule(
+                kind=node.role,
+                description=capped_text(node.description),
+                primary_key=tuple(node.primary_key),
+            ),
+        )
 
     def _changed_since(
         self, node: InstalledNode, at: datetime | None
@@ -1418,7 +1500,13 @@ class _Assessment:
         if effective is None:
             effective = effective_load_state(catalogue)
         self.load_health = _LoadHealth(
-            dag, statuses=effective.statuses, as_of=as_of, across=across
+            dag,
+            statuses=effective.statuses,
+            as_of=as_of,
+            across=across,
+            evidence=Evidence(
+                () if effective.history is None else effective.history.evidence
+            ),
         )
 
     # --- scope ----------------------------------------------------------------
@@ -1614,6 +1702,8 @@ def _finding(
     status_word: str | None,
     message: str,
     status: RuntimeStatus | None = None,
+    *,
+    detail: FindingDetail | None = None,
 ) -> HealthFinding:
     return HealthFinding(
         area=area,
@@ -1627,7 +1717,27 @@ def _finding(
         started_at=None if status is None else status.started_at,
         completed_at=None if status is None else status.completed_at,
         failure_count=None if status is None else status.failure_count,
+        detail=detail,
     )
+
+
+def _logged_at(node: InstalledNode) -> PhysicalTargetRef:
+    """The target a node's current status was logged against.
+
+    A mirrored object's runs are the source's, logged against its source target.
+    """
+
+    if node.mirror is None:
+        return node.target
+    return PhysicalTargetRef(kind=node.target.kind, name=node.mirror.source_target)
+
+
+def _stored(node: InstalledNode) -> tuple[str, str]:
+    """The ``schema_name`` and ``object_name`` the catalogue records a node by."""
+
+    from .catalogue.claims import catalogue_columns
+
+    return catalogue_columns(node.identity)
 
 
 def _ordered(findings) -> tuple[HealthFinding, ...]:
@@ -1696,6 +1806,7 @@ __all__ = [
     "LOAD_PENDING",
     "LOAD_REJECTED",
     "LOAD_ANCESTOR_UNESTABLISHED",
+    "describe_unestablished",
     "LOAD_STALE_ANCESTOR",
     "LOAD_STALE_TIME",
     "MISSING_VALIDATION_ARTEFACT",

@@ -33,6 +33,7 @@ each is settled by a different rule:
     Failure      a reported failure, nothing raised
     Raises       an exception the primitive never normalised
     Malformed    something that is not a result at all
+    Reader       a success, reading another artefact the estate names
 
     Agrees       a validation finding nothing
     Disagrees    a validation finding a discrepancy on both sides
@@ -48,7 +49,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from factories import (
     installed_catalogue,
@@ -151,9 +152,24 @@ class {name}:
     def _load(self, fault_tolerant=False):
         return {{"rows": 4}}
 ''',
+    "Reader": '''\
+from weaver.runtime.load_result import LoadResult
+
+
+class {name}:
+    """Succeeds. What it reads is declared in its document, so whether it runs
+    at all is the Runner's decision about what it reads."""
+
+    def __init__(self, spark, lakehouse=None):
+        self.spark = spark
+
+    def _load(self, fault_tolerant=False):
+        return LoadResult(succeeded=True, rows_read=1, rows_inserted=1)
+''',
 }
 
-OUTCOMES = tuple(ARTEFACTS)
+#: The outcomes a thin estate deploys unless told otherwise.
+OUTCOMES = ("Success", "Rejects", "Failure", "Raises", "Malformed")
 
 #: A Test's deployed artefact is read rather than called, and what it returns is
 #: a real Spark frame of sides, so these need a session where a load's do not.
@@ -269,6 +285,8 @@ def thin_estate(
     resolver=None,
     store=None,
     workspace=None,
+    reads: Mapping[str, tuple[str, ...]] | None = None,
+    fault_tolerance: Mapping[str, str] | None = None,
 ) -> ThinEstate:
     """A RunState and deployed artefacts for what was named, and a Session.
 
@@ -285,7 +303,11 @@ def thin_estate(
     """
 
     documents = {
-        f"Tables/{SCHEMA}__{name}.py": lakehouse_table(f"{SCHEMA}.{name}")
+        f"Tables/{SCHEMA}__{name}.py": _declared(
+            lakehouse_table(f"{SCHEMA}.{name}"),
+            reads=(reads or {}).get(name, ()),
+            fault_tolerance=(fault_tolerance or {}).get(name),
+        )
         for name in outcomes
     }
     # Under ``tests/``, which is where a repository declares one: the folder is
@@ -359,6 +381,19 @@ def thin_estate(
             **{name: f"{target}/{SCHEMA}.{name}" for name in judgements},
         },
     )
+
+
+def _declared(document: str, *, reads, fault_tolerance) -> str:
+    """A table document with the reads and ``Fault tolerance`` given."""
+
+    header = ""
+    if reads:
+        header += "Dependencies:\n" + "".join(
+            f"  - {SCHEMA}.{name}\n" for name in reads
+        )
+    if fault_tolerance:
+        header += f"Fault tolerance: {fault_tolerance}\n"
+    return document.replace("Schema:", header + "Schema:", 1)
 
 
 __all__ = ["ARTEFACTS", "OUTCOMES", "SCHEMA", "ThinEstate", "thin_estate"]

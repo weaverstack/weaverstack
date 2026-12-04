@@ -150,10 +150,10 @@ INSERT_OP = "I"
 UPDATE_OP = "U"
 DELETE_OP = "D"
 
-INTOLERANT_MESSAGE = (
-    "rows were rejected and fault_tolerant = 0, so the target was not modified"
-)
-TOLERATED_MESSAGE = "rows were rejected and excluded from the load"
+#: A run without fault tolerance refuses any reject.
+INTOLERANT_MESSAGE = "{reason}, so the target was not modified"
+#: A fault-tolerant run publishes the rows it accepted.
+TOLERATED_MESSAGE = "{reason}; the rest were loaded"
 
 #: A stability breach never mutates the target; fault tolerance changes only
 #: whether the refusal is raised or returned.
@@ -301,13 +301,27 @@ def _reconcile(
         if not fault_tolerant:
             # Nothing has been written, so refusing is a decision not to start
             # rather than an unwind.
+            refused = INTOLERANT_MESSAGE.format(
+                reason=contract.rejects_refused(
+                    staged=rows_read, rejected=rows_rejected
+                )
+            )
             raise LoadError(
-                f"{contract.qualified}: {INTOLERANT_MESSAGE}",
+                f"{contract.qualified}: {refused}",
                 result=LoadResult.refusal(
-                    INTOLERANT_MESSAGE,
+                    refused,
                     rows_read=rows_read,
                     rows_rejected=rows_rejected,
                 ),
+            )
+        breach = contract.rejects_breach(staged=rows_read, rejected=rows_rejected)
+        if breach:
+            # Refused as a stability breach is, and nothing waives it. Only a
+            # fault-tolerant run reaches here, so the refusal is returned.
+            return LoadResult.refusal(
+                BREACH_MESSAGE.format(reason=breach),
+                rows_read=rows_read,
+                rows_rejected=rows_rejected,
             )
         staging_view, rows_accepted = _purge_staging(
             spark, held, names["target"], staging_view, contract, columns, signature
@@ -326,7 +340,7 @@ def _reconcile(
             rows_rejected=rows_rejected,
         )
         if rows_rejected:
-            return result.rejected(f"{rows_rejected} {TOLERATED_MESSAGE}")
+            return result.rejected(_tolerated(contract, rows_read, rows_rejected))
         return result
 
     if _holds_no_files(spark, names["target"]):
@@ -341,7 +355,7 @@ def _reconcile(
             rows_rejected=rows_rejected,
         )
         if rows_rejected:
-            return result.rejected(f"{rows_rejected} {TOLERATED_MESSAGE}")
+            return result.rejected(_tolerated(contract, rows_read, rows_rejected))
         return result
 
     change_view = _settled_changes(
@@ -434,8 +448,14 @@ def _reconcile(
     )
     if rows_rejected:
         keep(delete=deleting)
-        return result.rejected(f"{rows_rejected} {TOLERATED_MESSAGE}")
+        return result.rejected(_tolerated(contract, rows_read, rows_rejected))
     return result
+
+
+def _tolerated(contract, rows_read: int, rows_rejected: int) -> str:
+    return TOLERATED_MESSAGE.format(
+        reason=contract.rejects_tolerated(staged=rows_read, rejected=rows_rejected)
+    )
 
 
 # --- phases ------------------------------------------------------------------
@@ -1208,7 +1228,8 @@ def _comparison_columns(contract: LoadContract, columns) -> tuple[str, ...]:
 
     if contract.comparison_columns:
         return contract.comparison_columns
-    return tuple(column for column in columns if column not in contract.primary_key)
+    left_out = {*contract.primary_key, *contract.comparison_exclusions}
+    return tuple(column for column in columns if column not in left_out)
 
 
 def _business_columns(

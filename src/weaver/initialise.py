@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .declaration.model import LAKEHOUSE, REPORT, SEMANTIC_MODEL, WAREHOUSE
+from .dry_run import DryRunText
 from .errors import WeaverError
 from .onboarding import (
     WORKFLOW_FILE,
@@ -68,7 +69,7 @@ class ExampleOutcome(ReportAlias):
 
 
 @dataclass(frozen=True)
-class InitialiseReport(ReportAlias):
+class InitialiseReport(DryRunText, ReportAlias):
     project_folder: str
     workspace: str
     resources: tuple[FabricItemOutcome, ...] = ()
@@ -81,6 +82,8 @@ class InitialiseReport(ReportAlias):
     catalogue_configured: bool = True
     #: What the project's existing files need for the items added this run.
     guidance: tuple[str, ...] = ()
+    #: Whether the run a dry run previews would publish the Environment.
+    publish_requested: bool = False
 
     @property
     def created(self) -> tuple[str, ...]:
@@ -102,6 +105,11 @@ class InitialiseReport(ReportAlias):
             "weaver load",
             *(("weaver test", "weaver health") if self.catalogue_configured else ()),
         )
+
+    def dry_run_frame(self) -> dict:
+        """The Fabric items and project files, and what is kept."""
+
+        return initialise_frame(self)
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -369,6 +377,7 @@ def initialise(
                     builds=build_commands(request),
                     catalogue_configured=bool(request.catalogue),
                     guidance=guidance,
+                    publish_requested=bool(publish_environment and request.environment),
                 )
 
             resources.extend(
@@ -441,6 +450,104 @@ def initialise(
         catalogue_configured=bool(request.catalogue),
         guidance=guidance,
     )
+
+
+#: How the plan names each kind of Fabric item initialise creates.
+_ROLE_NOUNS = {
+    CATALOGUE_ROLE: ("catalogue Warehouse", "catalogue Warehouses"),
+    ENVIRONMENT_ROLE: ("Environment", "Environments"),
+    LAKEHOUSE: ("Lakehouse", "Lakehouses"),
+    WAREHOUSE: ("Warehouse", "Warehouses"),
+    SEMANTIC_MODEL: ("semantic model", "semantic models"),
+    REPORT: ("report", "reports"),
+}
+
+
+def initialise_frame(report: InitialiseReport) -> dict:
+    """The dry-run plan of ``report`` in the shared frame of :mod:`weaver.dry_run`.
+
+    A project file already in the folder is kept, so the split between created
+    and kept files is read from the folder when the plan is shown.
+    """
+
+    from .dry_run import CREATED as MADE
+    from .dry_run import KEPT, capped, counted
+
+    def listed(names) -> str:
+        return ", ".join(capped(names))
+
+    made: dict[str, list[str]] = {}
+    kept, other = [], []
+    for outcome in report.resources:
+        if outcome.status in (PLANNED, CREATED):
+            made.setdefault(outcome.role, []).append(outcome.name)
+        elif outcome.status == EXISTING:
+            kept.append(
+                f"{outcome.name} (already exists)"
+                if outcome.name == outcome.role
+                else f"{outcome.role} {outcome.name} (already exists)"
+            )
+        else:
+            other.append(f"{outcome.role} {outcome.name}: {outcome.status}")
+    groups = []
+    for role, names in made.items():
+        singular, plural = _ROLE_NOUNS.get(role, (role, f"{role}s"))
+        noun = singular if len(names) == 1 else plural
+        groups.append(
+            {"consequence": MADE, "text": f"{len(names)} {noun}: {listed(names)}"}
+        )
+    groups.extend({"consequence": KEPT, "text": text} for text in (*kept, *other))
+    items = [{"target": "Fabric items", "groups": groups}] if groups else []
+
+    folder = Path(report.project_folder)
+    new = [path for path in report.files if not (folder / path).exists()]
+    there = len(report.files) - len(new)
+    files = []
+    if new:
+        example = (
+            f", including the {report.example.name} example's source"
+            if report.example.generated
+            else ""
+        )
+        files.append(
+            {
+                "consequence": MADE,
+                "text": f"{counted('file', len(new))}{example}: {listed(new)}",
+            }
+        )
+    if there:
+        files.append(
+            {"consequence": KEPT, "text": f"{counted('file', there)} already there"}
+        )
+    if files:
+        items.append(
+            {"target": f"Project files in {report.project_folder}", "groups": files}
+        )
+
+    notes = list(report.guidance)
+    environment = next(
+        (o.name for o in report.resources if o.role == ENVIRONMENT_ROLE), None
+    )
+    if environment and report.environment_publication == "deferred":
+        notes.append(
+            f"Environment {environment} would be published, which can take about "
+            "5 minutes."
+            if report.publish_requested
+            else f"Environment {environment} is not published now; run weaver "
+            "initialise --publish-environment (or publish later with weaver "
+            "fabric environment publish)."
+        )
+    command = "weaver initialise"
+    if report.publish_requested:
+        command += " --publish-environment"
+    return {
+        "command": "Initialise",
+        "workspace": report.workspace,
+        "items": items,
+        "empty": "No changes.",
+        "notes": notes,
+        "next": f"Run {command} without --dry-run to apply this plan.",
+    }
 
 
 def _has_powerbi_sources(destination: Path) -> bool:

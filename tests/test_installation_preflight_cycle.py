@@ -559,9 +559,9 @@ def test_a_load_whose_installations_match_runs_normally():
 @weaver_test()
 def test_a_replaced_item_fails_its_node_and_its_dependants_not_the_rest():
     from weaver.run.result import (
-        BLOCKED,
         CATALOGUE_BINDING_INVALID,
         INVALID,
+        PRUNED,
         SUCCEEDED,
     )
 
@@ -583,7 +583,7 @@ def test_a_replaced_item_fails_its_node_and_its_dependants_not_the_rest():
     (message,) = result.by_node["Stale-load"].messages
     assert message.code == CATALOGUE_BINDING_INVALID
     assert "Target item GUID" in message.message
-    assert result.by_node["Mart-load"].status == BLOCKED
+    assert result.by_node["Mart-load"].status == PRUNED
     assert result.by_node["Raw-load"].status == SUCCEEDED
     assert dispatch.seen == ["Raw-load"]
 

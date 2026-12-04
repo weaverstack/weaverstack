@@ -48,20 +48,29 @@ def read_table(
     return tuple(_internal(table, row) for row in catalogue.rows(statement))
 
 
-def read_tables(catalogue: Any, tables: Sequence[CatalogueTable]) -> dict:
-    """Read whole tables together, by table name."""
+def read_tables(
+    catalogue: Any, tables: Sequence[CatalogueTable], *, bounded=None
+) -> dict:
+    """Read whole tables together, by table name.
 
-    statements = {table.name: table_query(catalogue, table) for table in tables}
-    present = [table for table in tables if statements[table.name] is not None]
-    wanted = [statements[table.name] for table in present]
+    ``bounded`` maps a name to a ``(table, statement)`` pair whose rows come
+    back under that name, read in the same request. A ``None`` statement reads
+    as no rows.
+    """
+
+    reads = {table.name: (table, table_query(catalogue, table)) for table in tables}
+    reads.update(bounded or {})
+    present = [name for name, (_, statement) in reads.items() if statement is not None]
+    wanted = [reads[name][1] for name in present]
     row_sets = getattr(catalogue, "row_sets", None)
     if row_sets is not None:
         sets = row_sets(wanted)
     else:
         sets = [catalogue.rows(statement) for statement in wanted]
-    read = {table.name: () for table in tables}
-    for table, rows in zip(present, sets):
-        read[table.name] = tuple(_internal(table, row) for row in rows)
+    read = {name: () for name in reads}
+    for name, rows in zip(present, sets):
+        table = reads[name][0]
+        read[name] = tuple(_internal(table, row) for row in rows)
     return read
 
 

@@ -448,9 +448,11 @@ begin
         );
     end;
 
+    -- THROW reads % in its message as a format marker, and an unpaired one
+    -- empties the message, so each % is doubled to be raised as itself.
     if @weaver_error is not null
     begin
-        set @weaver_rethrow = cast(@weaver_error as nvarchar(2048));
+        set @weaver_rethrow = replace(cast(@weaver_error as nvarchar(2048)), N'%', N'%%');
         declare @weaver_number int =
             case when @weaver_error_number >= 50000 then @weaver_error_number
                  else 51031 end;
@@ -461,8 +463,9 @@ begin
     -- record what it counted. Raised here, once the record is durable.
     if @is_refusal = 1
     begin
-        set @weaver_rethrow = cast(
-            coalesce(@error_message, N'the load was refused') as nvarchar(2048));
+        set @weaver_rethrow = replace(cast(
+            coalesce(@error_message, N'the load was refused') as nvarchar(2048)),
+            N'%', N'%%');
         throw 51032, @weaver_rethrow, 1;
     end;
 end;

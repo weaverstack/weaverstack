@@ -89,7 +89,13 @@ upload, action dispatch, installation or catalogue and status writes. Preview
 fails preflight for missing targets. No execution Environment is required.
 Bundle-only writes an executable local bundle. A dry-run preview is immutable;
 its temporary local bundle is removed before return. CLI `--json` writes the
-preview mapping to stdout.
+preview mapping to stdout. The dry-run text is what the planner decided: where it
+classifies an authored object, and where prune removes one, it emits a
+`PlannedEffect` (`weaver.build_bundle.effects`), and `weaver.build_bundle.preview`
+only groups them into the shared frame of `weaver.dry_run`. Runtime artefacts and
+the catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
+a dry run's `summary()` and `str()` are its plan, and an executed result's are its
+`repr`.
 Canonical planning records the observed physical types, deferred SQL table shape
 and the exact catalogue claim and publication decisions for presentation.
 Grouped actions retain every destination. Logical validations describe their
@@ -142,6 +148,25 @@ its place with the error, and an object that reads it is reported as
 unverified. `health.assess_joined` is pure; the operation only reads, and makes
 no Power BI call to find bindings.
 
+A Health finding's `detail` is what the catalogue already recorded about why:
+the `_.Log` row its subject's current `_.LoadStatus` or `_.TestStatus` names
+(by workflow, schema and object, the target settling a tie), a validation's
+TestDictionary rule and counts, and the ancestor that left it without data.
+`_.Log` names a physical target, so `catalogue.history` reads those rows on
+demand, after the catalogue's tables: only when a current status failed,
+errored, was blocked or rejected, and then in one query keyed by each status's
+workflow, object and the target `_.Installation` binds (for a mirrored object,
+the source `_.Mirror` names). A Health of a settled estate reads no `_.Log`.
+`weaver.health_detail` keeps the recorded text as it is and caps each text and
+each detail, so one long stack trace cannot swamp a report. The catalogue
+records no traceback or failing rows, and Health adds no write to make it.
+
+A run writes nothing for a node it pruned, so Health reads a pruned or stale
+chain from ancestry: an object whose own `_.LoadStatus` is an older success
+and whose ancestor's latest is Failed, Error or (from older runs) Blocked is
+Amber `load_ancestor_unestablished`, and its `detail.caused_by` names that
+ancestor. A validation that passes over such a chain leaves the chain Amber.
+
 A load or test given several catalogues is one run. It reads each catalogue
 once (`operations.joined.read_run_places`) into `RunState.joined`, whose places
 supply each catalogue's Workspace and writable catalogue. `weaver.joined_dag`
@@ -185,11 +210,16 @@ calculated table over its Direct Lake tables without a fixed-identity
 connection, so the model calculates nothing from the catalogue tables. Every page
 carries all of its data, and the renderer chooses the items a detail page
 shows, the first it offers until others are chosen; a page whose data exceeds
-the measure budget says so instead. A page measure sums its sections' lengths
-and joins them only within the budget, because joining text past DAX's limit
-fails before it can be measured. The Filters pane narrows the data itself: a
-static `Scope` table, written from the catalogues at deployment, holds each
-object's workspace, item and object fields, and every `CATALOGUES` read keeps
+the measure budget says so instead. Text past DAX's limit fails before it can
+be measured, so each data section has a hidden size measure that sums its
+`CONCATENATEX` rows' lengths without joining them (`size_expression`). A page
+measure adds its sections' sizes and joins them over a one-row table filtered
+to the budget, because the engine may evaluate both branches of an `IF` whose
+condition is a measure. Export joins pages outside DAX: a section too long for
+one text value is read from its deployed expression row by row
+(`section_in_parts`). The Filters pane narrows the data itself: a static
+`Scope` table, written from the catalogues at deployment, holds each object's
+workspace, item and object fields, and every `CATALOGUES` read keeps
 the rows of the items, and while an object field is selected the objects, that
 `Scope` selects. Without a selection every row stays, including any added
 since deployment; the catalogue's own item always stays. The renderer qualifies every item,
@@ -760,8 +790,30 @@ primitive that starts beside others runs in a Spark session of its own within
 the one Spark application, so settings and temporary views stay its own. Every
 node is decided as a serial run decides it, once its upstream has settled, and
 every settlement and catalogue write happens in the thread running
-the run. Without fault tolerance a failure starts nothing more: running nodes
-finish and settle, and nodes not yet started stay pending. Two concurrent load
+the run.
+
+A fault is anything that keeps a load from publishing all it staged: an error,
+a stability breach, or rejected rows or files. Thresholds decide whether one
+object publishes. `Reject percentage threshold` (default 5) refuses a load
+whose rejects exceed that share of what it staged, on every load however small
+and whatever `ignore_stability_threshold` says; at or under it a
+fault-tolerant run publishes the accepted rows. Without fault tolerance any
+reject refuses. The refusal is the stability breach's: nothing written, rejects
+kept. `Fault tolerance: continue | block | stop` then decides what a failure
+(an error, or a refusal at any threshold) does to the rest of the run;
+undeclared, it follows the run (tolerant → continue, otherwise stop), and the
+run can be stricter than a declaration, never looser. `continue` runs readers
+on the last published state, noted in the run report only. `block` prunes the
+whole chain beneath the failure (`Runner._kept_out`): a pruned node is never
+dispatched and writes no `_.Log` or `_.LoadStatus` row, and the run report
+lists it as `pruned` with the failure that caused it. A failed endpoint
+refresh, publication wait or unresolved node prunes its readers the same way.
+A barrier runs past failed and pruned loads, and a reader behind it is judged
+by the loads it reads (`RunGraph.barrier_reads`), so one failure never prunes
+an unrelated reader of a shared refresh. `stop`, and any failure without
+fault tolerance, starts nothing more: running nodes finish, and nodes not yet
+started stay pending. Validations are never pruned: they check the data as it
+stands, and only a stopped run holds one back. Two concurrent load
 commands are separate writers of the same catalogue tables, which a Warehouse
 can refuse as an update conflict.
 
@@ -859,7 +911,7 @@ Enforceable as the corresponding code lands:
   `verify_installation`, only the installations it depends on: Build its selected
   items and required producers, Mirror its selected sources before the destination
   is touched, Load and Test the targets their nodes use (a failing node is
-  `invalid` and blocks its dependants), Health the selected items (reported, never
+  `invalid` and prunes its dependants), Health the selected items (reported, never
   raised). An installation nothing uses cannot fail an operation. Only a legacy
   `_.Installation` schema upgrade resolves the whole estate, whether Build
   upgrades it in place or Mirror copies it into its destination. A workspace
@@ -928,7 +980,7 @@ ArchiveStaging / select_staging    a separate carrier Lakehouse
 procedural Wipe and Mirror runs    create_onelake_shortcuts / await_addressable
 per-batch settlement chains        the native-session lane
 initialise(reports=...)            Power BI item creation in initialise
-SemanticModel/annotations
+SemanticModel/annotations          physical_summary / _summary_category
 ```
 
 The `provision` scope went when the suite moved to fixed items. Standing the
@@ -970,6 +1022,15 @@ An unbind removes a catalogue's claims and changes nothing in Fabric.
 the logical items that stop being managed and whether each physical item still
 exists; the CLI confirms only an item that still exists. `unbind` executes the
 claim deletion as a wipe of no targets. The catalogue itself is never unbound.
+A claim includes the item's current runtime state (Bookmark, LoadStatus,
+TestStatus) and, in a catalogue that has been a mirror, its `_.Mirror` rows, so
+`plan_claim_deletion` removes them for every item kind, and a wipe with the
+UNBIND disposition shares it. History (Log, LoadStatistic) stays
+unless `prune_log`, frozen in UnbindPlan, removes it too. Runtime rows are
+addressed by the item scope, except Log, which records the physical target and
+is addressed by the Installation's item type and target name. `ClaimDeletion.runtime`
+holds each table's predicate, so the plan's counts read exactly the rows the
+deletes remove.
 
 A mirror plans before it acts too. `check_mirror` proves the source and refuses
 unsafe destinations, then `mirror_mutation_plan` reads what the mirror needs,

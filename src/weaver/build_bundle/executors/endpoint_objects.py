@@ -4,7 +4,9 @@ A completed metadata refresh does not mean the endpoint lists a new shortcut
 table yet. The Warehouse that reads it asks through its own connection, and
 asks Fabric to refresh again while anything is still missing. Fabric can
 report a new cross-workspace shortcut as DeltaTableNotFound for minutes before
-it syncs, so a reported failure does not end the wait; it explains a timeout.
+it syncs, so a reported failure alone does not end the wait; it explains a
+timeout. A reported table with no Delta log in its Lakehouse was never built,
+and no wait will list it, so that ends the wait at once.
 """
 
 from __future__ import annotations
@@ -60,6 +62,14 @@ class EndpointObjectsExecutor:
             )
         if time.monotonic() - state["refreshed"] >= REFRESH_INTERVAL:
             failed = _refresh(context, missing)
+            absent = _absent(context, missing, failed)
+            if absent:
+                raise InstallError(
+                    "these tables are not in their Lakehouse, so its SQL endpoint "
+                    "cannot list them:\n"
+                    + "\n".join(f"  {name}" for name in absent)
+                    + "\nBuild the Lakehouse item that declares them, then retry."
+                )
             state = {**state, "refreshed": time.monotonic(), "failed": failed}
         return Waiting({**state, "objects": missing}, POLL_INTERVAL)
 
@@ -83,6 +93,63 @@ def _missing(sql, objects) -> list[list[str]]:
             and (each[1].casefold(), each[2].casefold()) not in listed
         )
     return missing
+
+
+def _absent(context, missing, failed) -> list[str]:
+    """The tables Fabric could not sync that have no Delta log in OneLake.
+
+    Only a table Fabric reported is checked. One whose Lakehouse cannot be
+    read is left to the wait.
+    """
+
+    from ...targets import ItemRef
+
+    root = getattr(context.resolver, "tables_root", None)
+    if root is None or context.store is None:
+        return []
+    absent = []
+    for database, schema, name in missing:
+        qualified = f"{database}.{schema}.{name}"
+        if qualified not in failed:
+            continue
+        try:
+            present = _has_delta_log(
+                context.store, root(ItemRef(database)), schema, name
+            )
+        except WeaverError:
+            continue
+        if not present:
+            absent.append(qualified)
+    return absent
+
+
+def _has_delta_log(store, tables, schema: str, name: str) -> bool:
+    """Whether ``schema.name`` has a Delta log, its folders matched in any case.
+
+    The SQL endpoint names tables without regard to case, and OneLake paths
+    keep the case each table was created with.
+    """
+
+    folder = tables
+    for part in (schema, name):
+        folder = _child(store, folder, part)
+        if folder is None:
+            return False
+    return store.exists(folder / "_delta_log")
+
+
+def _child(store, folder, name: str):
+    from ...store import StoreNotFoundError
+
+    try:
+        entries = store.list(folder)
+    except StoreNotFoundError:
+        return None
+    folded = name.casefold()
+    for entry in entries:
+        if entry.name.casefold() == folded:
+            return entry.location
+    return None
 
 
 def _refresh(context, missing) -> dict[str, str]:

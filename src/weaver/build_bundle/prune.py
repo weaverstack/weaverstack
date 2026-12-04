@@ -6,9 +6,11 @@ schemas and file areas managed by the bound item.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Iterable, Mapping
 
+from ..catalogue.builtin import BUILTIN_ITEM
 from ..catalogue.claims import stored_area
 from ..catalogue.tables import (
     CATALOGUE_SCHEMA,
@@ -25,10 +27,12 @@ from ..declaration.model import (
     WeaverSchemaId,
 )
 from ..declaration.source import SourceDocument
+from ..dry_run import PRUNED
 from ..errors import BuildError
-from ..etl import LOAD_ROOT, item_runtime_artefacts
+from ..etl import LOAD_ROOT, PROCEDURE_TYPE, item_runtime_artefacts
+from ..fragments import standard_fragment
 from ..store import Store, StoreNotFoundError
-from ..targets import TABLES_AREA, ItemRef
+from ..targets import FILES_AREA, TABLES_AREA, ItemRef
 from ..workspaces import CARRIER_AREA, CLI_AREA
 from .changes import (
     FOLDER as FOLDER_KIND,
@@ -40,6 +44,9 @@ from .changes import (
     SCHEMA as SCHEMA_KIND,
 )
 from .changes import (
+    STORED_PROCEDURE as PROCEDURE_KIND,
+)
+from .changes import (
     TABLE as TABLE_KIND,
 )
 from .changes import (
@@ -49,9 +56,20 @@ from .changes import (
     TargetChange,
     removed,
 )
-from .dependencies import pruned_objects_key
+from .dependencies import pruned_objects_key, runtime_removal_key
+from .effects import (
+    AREA_WITH_FOLDERS,
+    DATA_LOST,
+    DEFINITION_ONLY,
+    SCHEMA_WITH_TABLES,
+    SCHEMA_WITH_VIEWS,
+    SHORTCUT_ONLY,
+    PlannedEffect,
+    leftover_of,
+)
 from .models import (
     PRUNE_FOLDER,
+    PRUNE_PROCEDURE,
     PRUNE_SCHEMA,
     PRUNE_TABLE,
     PRUNE_VIEW,
@@ -69,10 +87,61 @@ _RESERVED_FILES_AREAS = frozenset({CLI_AREA, CARRIER_AREA})
 #: Delta schemas Weaver does not manage.
 _RESERVED_SCHEMAS = frozenset({"dbo", CATALOGUE_SCHEMA})
 
+#: Weaver's fixed Warehouse entry points, such as ``_.Load``. Every Warehouse
+#: item declares them, and prune never removes them.
+_FIXED_PROCEDURES = frozenset(
+    path.removeprefix("programmables/").removesuffix(".sql").casefold()
+    for path in standard_fragment("Warehouse")
+    if path.startswith("programmables/")
+)
+
 #: Warehouse schemas that belong to the engine rather than to any item.
 _RESERVED_SQL_SCHEMAS = frozenset(
     {"dbo", "guest", "information_schema", "sys", "queryinsights", "_rsc"}
 )
+
+
+#: Runtime tables an item presents under ``_``, which Weaver maintains itself.
+_RUNTIME_REFERENCES = frozenset(
+    f"{CATALOGUE_SCHEMA}.{table.name}".casefold() for table in STANDARD_SURFACE_TABLES
+)
+
+
+def _pruned(
+    effects: list | None,
+    target,
+    kind: str,
+    name: str,
+    detail: str | None,
+    owners: frozenset[str] = frozenset(),
+) -> None:
+    """Record what prune removes, unless it is Weaver's own machinery.
+
+    Weaver's ``_`` schema, its runtime Files tree and the runtime tables an item
+    presents are rebuilt by Weaver and mean nothing to a person. Anything else
+    under ``_``, such as a procedure written by hand, is listed. ``owners`` are
+    the managed objects of this kind, beside which a load leaves its rejects and
+    staging.
+    """
+
+    if effects is None:
+        return
+    folded = name.casefold()
+    machinery = (
+        folded == CATALOGUE_SCHEMA
+        or (kind == "folder" and folded.startswith(f"{CATALOGUE_SCHEMA}."))
+        or (kind in ("table", "view") and folded in _RUNTIME_REFERENCES)
+    )
+    if not machinery:
+        if detail == DATA_LOST and kind in ("table", "folder"):
+            detail = leftover_of(name, owners) or detail
+        effects.append(PlannedEffect(target.id, PRUNED, kind, name, detail))
+
+
+def _lost_unless(qualified: str, shortcuts: Iterable[str]) -> str:
+    """Removing a shortcut loses no data: its source keeps it."""
+
+    return SHORTCUT_ONLY if _holds(shortcuts, qualified) else DATA_LOST
 
 
 @dataclass(frozen=True)
@@ -87,6 +156,9 @@ class _Managed:
     #: Document object names, independent of declared kind. Prune spares kind
     #: changes for managed drop; shortcut destinations stay out of this set.
     declared_objects: frozenset[str]
+    #: Procedures the repository declares or a Registry row claims. A claimed
+    #: procedure the repository dropped is removed through its claim.
+    procedures: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -113,6 +185,10 @@ class TargetInventory:
     #: table name. Its own field because ``_`` is Weaver's rather than the item's,
     #: and so is outside the schemas the rest of this inventory reports.
     runtime_references: tuple[str, ...] = ()
+    #: Which of ``tables`` and ``folders`` are OneLake shortcuts. Removing one
+    #: removes only the shortcut; its source keeps the data.
+    shortcut_tables: tuple[str, ...] = ()
+    shortcut_folders: tuple[str, ...] = ()
     workspace_id: str | None = None
     item_id: str | None = None
     workspace_name: str | None = None
@@ -131,6 +207,8 @@ class TargetInventory:
             "files": list(self.files),
             "procedures": list(self.procedures),
             "runtime_references": list(self.runtime_references),
+            "shortcut_tables": list(self.shortcut_tables),
+            "shortcut_folders": list(self.shortcut_folders),
             "workspace_id": self.workspace_id,
             "workspace_name": self.workspace_name,
             "item_id": self.item_id,
@@ -155,6 +233,8 @@ class TargetInventory:
             files=tuple(mapping.get("files", ())),
             procedures=tuple(mapping.get("procedures", ())),
             runtime_references=tuple(mapping.get("runtime_references", ())),
+            shortcut_tables=tuple(mapping.get("shortcut_tables", ())),
+            shortcut_folders=tuple(mapping.get("shortcut_folders", ())),
             workspace_id=mapping.get("workspace_id"),
             workspace_name=mapping.get("workspace_name"),
             item_id=mapping.get("item_id"),
@@ -371,6 +451,21 @@ def read_lakehouse_inventory(
         views=tuple(sorted(views, key=str.casefold)),
         files=files,
         runtime_references=references,
+        shortcut_tables=_shortcuts_in(shortcuts, TABLES_AREA, tables),
+        shortcut_folders=_shortcuts_in(shortcuts, FILES_AREA, folders),
+    )
+
+
+def _shortcuts_in(shortcuts, area: str, names) -> tuple[str, ...]:
+    """Return the ``schema.name`` objects among ``names`` that are shortcuts in ``area``."""
+
+    paths = {
+        f"{shortcut.path.strip('/').split('/', 1)[1]}.{shortcut.name}".casefold()
+        for shortcut in shortcuts
+        if shortcut.path.strip("/").casefold().startswith(area.casefold() + "/")
+    }
+    return tuple(
+        sorted((name for name in names if name.casefold() in paths), key=str.casefold)
     )
 
 
@@ -507,7 +602,14 @@ def render_warehouse_inventory_prune(
     inventory: TargetInventory,
     managed: _Managed,
     payloads: dict[str, bytes],
+    *,
+    effects: list | None = None,
 ) -> tuple[tuple[InstallAction, ...], tuple[TargetChange, ...]]:
+    """Prune what the Warehouse holds outside ``managed``.
+
+    ``effects`` receives what a person reads about each removal.
+    """
+
     actions: list[InstallAction] = []
     changes: list[TargetChange] = []
 
@@ -547,6 +649,7 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(VIEW_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "view", qualified, DEFINITION_ONLY)
     for qualified in inventory.tables:
         if not spared(qualified, managed.tables) and not protected(qualified):
             schema, name = qualified.split(".", 1)
@@ -567,6 +670,29 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "table", qualified, DATA_LOST, managed.tables)
+    for qualified in inventory.procedures:
+        folded = qualified.casefold()
+        if folded not in managed.procedures and folded not in _FIXED_PROCEDURES:
+            schema, name = qualified.split(".", 1)
+            actions.append(
+                _drop_action(
+                    target,
+                    PRUNE_PROCEDURE,
+                    "procedure",
+                    _procedure_slug(qualified),
+                    render_sql_statement(
+                        "tsql",
+                        "drop_procedure",
+                        procedure=f"{tsql_ident(schema)}.{tsql_ident(name)}",
+                    ),
+                    payloads,
+                    executor="tsql",
+                    extension=".sql",
+                )
+            )
+            changes.append(removed(PROCEDURE_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "stored_procedure", qualified, DEFINITION_ONLY)
     for schema in inventory.schemas:
         if schema.casefold() not in managed.schemas:
             actions.append(
@@ -584,6 +710,8 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(SCHEMA_KIND, schema, actions[-1].id))
+            # A Warehouse drops only an empty schema; prune empties it first.
+            _pruned(effects, target, "schema", schema, DEFINITION_ONLY)
     return tuple(actions), tuple(changes)
 
 
@@ -592,7 +720,15 @@ def render_lakehouse_inventory_prune(
     inventory: TargetInventory,
     managed: _Managed,
     payloads: dict[str, bytes],
+    *,
+    effects: list | None = None,
 ) -> tuple[tuple[InstallAction, ...], tuple[TargetChange, ...]]:
+    """Prune what the Lakehouse holds outside ``managed``.
+
+    A schema nothing declares is dropped with ``CASCADE``, taking its tables
+    and views with it, so ``effects`` lists each of them as well as the schema.
+    """
+
     actions: list[InstallAction] = []
     changes: list[TargetChange] = []
 
@@ -629,6 +765,7 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(VIEW_KIND, qualified, actions[-1].id))
+            _pruned(effects, target, "view", qualified, DEFINITION_ONLY)
     for qualified in inventory.tables:
         schema, name = qualified.split(".", 1)
         if (
@@ -651,10 +788,19 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
+            _pruned(
+                effects,
+                target,
+                "table",
+                qualified,
+                _lost_unless(qualified, inventory.shortcut_tables),
+                managed.tables,
+            )
     for schema in inventory.folder_schemas:
         if schema.casefold() not in managed.folder_schemas:
             actions.append(_prune_folder_action(target, f"folder:{schema}"))
             changes.append(removed(FOLDER_SCHEMA_KIND, schema, actions[-1].id))
+            _pruned(effects, target, "folder_schema", schema, AREA_WITH_FOLDERS)
     for qualified in inventory.folders:
         schema, _name = qualified.split(".", 1)
         if (
@@ -663,6 +809,14 @@ def render_lakehouse_inventory_prune(
         ):
             actions.append(_prune_folder_action(target, f"folder:{qualified}"))
             changes.append(removed(FOLDER_KIND, qualified, actions[-1].id))
+            _pruned(
+                effects,
+                target,
+                "folder",
+                qualified,
+                _lost_unless(qualified, inventory.shortcut_folders),
+                managed.folders,
+            )
     for schema in inventory.schemas:
         if schema.casefold() in orphan_schemas:
             actions.append(
@@ -680,6 +834,30 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(SCHEMA_KIND, schema, actions[-1].id))
+            # ``DROP SCHEMA ... CASCADE`` takes what the schema holds.
+            inside = {
+                kind: [
+                    name
+                    for name in names
+                    if name.split(".", 1)[0].casefold() == schema.casefold()
+                ]
+                for kind, names in (
+                    ("table", inventory.tables),
+                    ("view", inventory.views),
+                )
+            }
+            for name in inside["table"]:
+                _pruned(effects, target, "table", name, DATA_LOST)
+            for name in inside["view"]:
+                _pruned(effects, target, "view", name, DEFINITION_ONLY)
+            detail = (
+                SCHEMA_WITH_TABLES
+                if inside["table"]
+                else SCHEMA_WITH_VIEWS
+                if inside["view"]
+                else DEFINITION_ONLY
+            )
+            _pruned(effects, target, "schema", schema, detail)
     return tuple(actions), tuple(changes)
 
 
@@ -688,6 +866,7 @@ def managed_lakehouse_sets(
     *,
     shortcut_destinations: Iterable[WeaverDocumentId] = (),
     load_identities: Iterable[WeaverDocumentId] = (),
+    claimed_procedures: Iterable[str] = (),
 ) -> _Managed:
     tables = {d.qualified for d in documents.values() if d.kind == TABLE}
     views = {d.qualified for d in documents.values() if d.kind == VIEW}
@@ -709,6 +888,7 @@ def managed_lakehouse_sets(
         declared_objects=declared_objects,
         shortcut_schemas=shortcut_schemas,
         load_identities=load_identities,
+        claimed_procedures=claimed_procedures,
     )
 
 
@@ -717,6 +897,7 @@ def managed_warehouse_sets(
     *,
     shortcut_destinations: Iterable[WeaverDocumentId] = (),
     load_identities: Iterable[WeaverDocumentId] = (),
+    claimed_procedures: Iterable[str] = (),
 ) -> _Managed:
     tables = {d.qualified for d in documents.values() if d.kind == TABLE}
     views = {d.qualified for d in documents.values() if d.kind == VIEW}
@@ -735,11 +916,19 @@ def managed_warehouse_sets(
         declared_objects=declared_objects,
         shortcut_schemas=shortcut_schemas,
         load_identities=load_identities,
+        claimed_procedures=claimed_procedures,
     )
 
 
 def _finalise_managed_sets(
-    *, tables, views, folders, declared_objects, shortcut_schemas, load_identities
+    *,
+    tables,
+    views,
+    folders,
+    declared_objects,
+    shortcut_schemas,
+    load_identities,
+    claimed_procedures=(),
 ) -> _Managed:
     """Fold names for comparison and include schemas implied by load procedures.
 
@@ -747,6 +936,7 @@ def _finalise_managed_sets(
     generated load procedures. The Lakehouse runtime tree is a declared folder.
     """
 
+    load_identities = tuple(load_identities)
     schemas = {name.split(".", 1)[0].lower() for name in tables | views}
     schemas.update(shortcut_schemas)
     schemas.update(
@@ -754,6 +944,12 @@ def _finalise_managed_sets(
         for identity in load_identities
         if identity.shape == PROCEDURE_SHAPE
     )
+    procedures = {
+        identity.object_id.qualified.casefold()
+        for identity in load_identities
+        if identity.shape == PROCEDURE_SHAPE
+    }
+    procedures.update(name.casefold() for name in claimed_procedures)
     return _Managed(
         schemas=frozenset(schemas),
         folder_schemas=frozenset(name.split(".", 1)[0].lower() for name in folders),
@@ -761,6 +957,7 @@ def _finalise_managed_sets(
         tables=frozenset(name.lower() for name in tables),
         views=frozenset(name.lower() for name in views),
         declared_objects=frozenset(name.lower() for name in declared_objects),
+        procedures=frozenset(procedures),
     )
 
 
@@ -771,6 +968,7 @@ def lakehouse_prune_stage(
     item: WeaverItemId,
     target,
     inventory,
+    registered: Mapping | None = None,
 ) -> PlannedStage | None:
     return _item_prune_stage(
         repository,
@@ -778,6 +976,7 @@ def lakehouse_prune_stage(
         item=item,
         target=target,
         inventory=inventory,
+        registered=registered,
         managed_builder=managed_lakehouse_sets,
         renderer=render_lakehouse_inventory_prune,
     )
@@ -790,6 +989,7 @@ def warehouse_prune_stage(
     item: WeaverItemId,
     target,
     inventory,
+    registered: Mapping | None = None,
 ) -> PlannedStage | None:
     return _item_prune_stage(
         repository,
@@ -797,6 +997,7 @@ def warehouse_prune_stage(
         item=item,
         target=target,
         inventory=inventory,
+        registered=registered,
         managed_builder=managed_warehouse_sets,
         renderer=render_warehouse_inventory_prune,
     )
@@ -811,7 +1012,12 @@ def _item_prune_stage(
     inventory,
     managed_builder,
     renderer,
+    registered: Mapping | None = None,
 ) -> PlannedStage | None:
+    if item == BUILTIN_ITEM:
+        # The catalogue item declares no procedures, and its Warehouse may also
+        # host an item whose procedures share ``_``.
+        inventory = replace(inventory, procedures=())
     documents = {
         str(identity): repository.source_documents[identity]
         for identity in selected_ids
@@ -833,9 +1039,15 @@ def _item_prune_stage(
             artefact.identity
             for artefact in item_runtime_artefacts(repository, item=item)
         ],
+        claimed_procedures=[
+            identity.object_id.qualified
+            for identity, document in (registered or {}).items()
+            if identity.item == item and document.object_type == PROCEDURE_TYPE
+        ],
     )
     payloads: dict[str, bytes] = {}
-    actions, changes = renderer(target, inventory, managed, payloads)
+    effects: list[PlannedEffect] = []
+    actions, changes = renderer(target, inventory, managed, payloads, effects=effects)
     if not actions:
         return None
 
@@ -866,14 +1078,33 @@ def _item_prune_stage(
         provides={
             action.id: (objects,) for action in prefixed if action.kind != PRUNE_SCHEMA
         },
+        # A Warehouse refuses to drop a schema that still holds a procedure,
+        # including a runtime one this build removes.
         requires={
-            action.id: (objects,) for action in prefixed if action.kind == PRUNE_SCHEMA
+            action.id: (objects, runtime_removal_key(target.id))
+            for action in prefixed
+            if action.kind == PRUNE_SCHEMA
         },
+        effects=tuple(effects),
     )
 
 
 def _slug(value) -> str:
     return str(value).replace("/", "--").replace(" ", "-").replace(":", "-")
+
+
+_UNSAFE_SLUG = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _procedure_slug(qualified: str) -> str:
+    """A file-safe action and payload name for a hand-written procedure.
+
+    Its name may hold any character a Warehouse accepts, so two names can
+    reduce to one readable slug; the hash of the exact name keeps them apart.
+    """
+
+    readable = _UNSAFE_SLUG.sub("-", qualified).strip("-") or "procedure"
+    return f"{readable}-{sha256_hex(qualified.encode('utf-8'))[:8]}"
 
 
 def _prefixed(action: InstallAction, item_slug: str) -> InstallAction:

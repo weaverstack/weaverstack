@@ -33,6 +33,7 @@ from .tables import (
     BORROWED_TABLES,
     BUILD_DATETIME,
     CURRENT_STATE_TABLES,
+    FOLDER_DICTIONARY,
     INSTALLATION,
     LINEAGE_TABLES,
     LOAD_STATUS,
@@ -46,8 +47,10 @@ from .tables import (
     RUNTIME_ROLES,
     SCOPE_ITEM_NAME,
     SCOPE_ITEM_TYPE,
+    SEMANTIC_MODEL_TABLE,
     SEMANTIC_MODEL_TEST,
     SEMANTIC_TABLES,
+    TABLE_DICTIONARY,
     TEST_DICTIONARY,
     TEST_STATUS,
     VALIDATION_ROLES,
@@ -642,6 +645,28 @@ INTRODUCED_TABLES = frozenset(
     }
 )
 
+#: Nullable columns absent from older catalogues, by table. A build adds each
+#: in place, so an older catalogue keeps its rows, which hold null until a build
+#: of their item projects them again.
+INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        SEMANTIC_MODEL_TABLE.name: frozenset({"Table ordinal"}),
+        TABLE_DICTIONARY.name: frozenset(
+            {
+                "Comparison exclusions",
+                "Delete percentage threshold",
+                "Update percentage threshold",
+                "Stability row threshold",
+                "Reject percentage threshold",
+                "Fault tolerance",
+            }
+        ),
+        FOLDER_DICTIONARY.name: frozenset(
+            {"Reject percentage threshold", "Fault tolerance"}
+        ),
+    }
+)
+
 #: Projected, borrowed and current state needed by a build. History is excluded
 #: because it does not affect decisions and grows with the estate's age.
 READ_FOR_BUILD = PROJECTED_TABLES + BORROWED_TABLES + CURRENT_STATE_TABLES
@@ -799,8 +824,6 @@ def read_catalogue_state(catalogue: Any, items) -> Catalogue:
     present: set[str] = set()
     missing: set[str] = set()
     incompatible: list[str] = []
-    from .tables import SEMANTIC_MODEL_TABLE, SEMANTIC_TABLES
-
     additions = []
     removals = []
     installation_upgrade = None
@@ -825,9 +848,7 @@ def read_catalogue_state(catalogue: Any, items) -> Catalogue:
         introduced = (
             {"Workspace name", "Workspace GUID", "Target item GUID"}
             if table == INSTALLATION
-            else {"Table ordinal"}
-            if table == SEMANTIC_MODEL_TABLE
-            else set()
+            else INTRODUCED_COLUMNS.get(table.name, set())
         )
         if table in SEMANTIC_TABLES:
             removals.extend(
@@ -918,20 +939,26 @@ def read_installed_catalogue(
     *,
     tables=READABLE_TABLES,
     load_history: bool = False,
+    log_targets=None,
     writer=None,
     session=None,
 ) -> Catalogue:
     """Read installed state unscoped and group rows by logical item.
 
     ``tables`` selects materialised tables and excludes growing history by
-    default. ``load_history`` reads a matching status/statistics window separately.
-    Missing optional runtime tables read as empty.
+    default. ``load_history`` adds the statistics behind current state, read
+    in the same request, and the ``_.Log`` rows behind current state that did
+    not settle cleanly, read afterwards and only when there are any.
+    ``log_targets`` names the target an object's runs are logged against where
+    ``_.Installation`` does not, as a mirrored object's source. Missing
+    optional runtime tables read as empty.
     """
 
-    from .history import read_load_history
+    from .history import history_reads, load_history_from, read_evidence
 
     rows: dict[WeaverItemId, dict[str, list[Mapping[str, object]]]] = {}
-    read = read_tables(catalogue, tables)
+    bounded = history_reads(catalogue) if load_history else None
+    read = read_tables(catalogue, tables, bounded=bounded)
     for table in tables:
         for row in read[table.name]:
             item = _item_of(row)
@@ -951,14 +978,25 @@ def read_installed_catalogue(
             }
         ),
         materialised=frozenset(table.name for table in tables),
-        load_history=read_load_history(catalogue) if load_history else None,
+        load_history=(
+            None
+            if bounded is None
+            else load_history_from(
+                read, evidence=read_evidence(catalogue, read, targets=log_targets)
+            )
+        ),
         writer=writer,
         session=session,
     )
 
 
 def catalogue_for(
-    session, workspace=None, *, tables=READABLE_TABLES, load_history: bool = False
+    session,
+    workspace=None,
+    *,
+    tables=READABLE_TABLES,
+    load_history: bool = False,
+    log_targets=None,
 ) -> Catalogue:
     """Read a writable catalogue through a borrowed Session."""
 
@@ -970,6 +1008,7 @@ def catalogue_for(
         catalogue_connection(session, resolved),
         tables=tables,
         load_history=load_history,
+        log_targets=log_targets,
         writer=writer_for(session, resolved),
         session=session,
     )

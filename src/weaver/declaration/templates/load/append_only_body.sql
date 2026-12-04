@@ -10,13 +10,7 @@ where 1 = 0;
 $reject_discovery
 
 select @weaver_rows_rejected = count(*) from $reject_table;
-if @weaver_rows_rejected > 0 and @fault_tolerant = 0
-begin
-$reject_refusal_assignment
-    if @return_refusal = 0
-        throw 51020, '$intolerant_message', 1;
-    return;
-end;
+$reject_refusal
 
 /*-- The accepted rows in this append window --*/
 
@@ -46,4 +40,5 @@ set @weaver_rows_inserted = @@rowcount;
 
 if @weaver_rows_rejected > 0
     set @weaver_error = cast(@weaver_rows_rejected as varchar(20))
+        + ' of ' + cast(@weaver_rows_read as varchar(20))
         + ' $tolerated_message';

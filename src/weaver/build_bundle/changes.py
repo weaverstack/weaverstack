@@ -153,10 +153,24 @@ def apply_to(inventory, changes: Iterable[TargetChange]):
         if area.casefold() not in {v.casefold() for v in collections["folder_schemas"]}:
             collections["folder_schemas"].append(area)
 
+    # A shortcut stays one only while its object does; an added object is not
+    # known to be a shortcut.
+    shortcuts = {
+        field: tuple(
+            name
+            for name in getattr(inventory, field)
+            if name.casefold() in {value.casefold() for value in collections[within]}
+        )
+        for field, within in (
+            ("shortcut_tables", "tables"),
+            ("shortcut_folders", "folders"),
+        )
+    }
     return replace(
         inventory,
         **{
             field: tuple(sorted(values, key=str.casefold))
             for field, values in collections.items()
         },
+        **shortcuts,
     )

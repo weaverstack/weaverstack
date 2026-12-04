@@ -30,7 +30,7 @@ from .installed import (
 )
 from .joined_dag import owner_of
 from .load_report import DAG_CYCLE, DEPENDENCY_EXTERNAL, LoadMessage, info
-from .selection import name_patterns
+from .selection import known_names, name_patterns
 from .targets import PhysicalObjectRef, PhysicalTargetRef
 
 if TYPE_CHECKING:
@@ -92,6 +92,9 @@ class LoadNode:
     direct_lake: bool = False
     #: The catalogue that owns this node, when several are joined.
     owner: str | None = None
+    #: A load only: its declared ``Fault tolerance``, or ``None`` to take the
+    #: run's.
+    fault_tolerance: str | None = None
 
     @property
     def sort_key(self) -> tuple[str, str, str, str]:
@@ -125,6 +128,10 @@ class LoadDag:
     #: The items this plan was asked for, which bounded its traversal.
     items: tuple[WeaverItemId, ...] = ()
     messages: tuple[LoadMessage, ...] = ()
+    #: ``(producer, consumer)`` load pairs whose read crosses a barrier. The
+    #: consumer's edge is from the barrier, which many producers can share, so
+    #: this is what says which of them the consumer reads.
+    barrier_reads: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_catalogue(
@@ -230,6 +237,7 @@ class _Planner:
         self.messages: list[LoadMessage] = []
         self.nodes: dict[str, LoadNode] = {}
         self.edges: set[tuple[str, str]] = set()
+        self.barrier_reads: set[tuple[str, str]] = set()
         self.refresh_nodes: dict[str, LoadNode] = {}
 
     # --- planning -------------------------------------------------------------
@@ -261,6 +269,7 @@ class _Planner:
             edges=tuple(sorted(self.edges)),
             items=requested,
             messages=tuple(self.messages),
+            barrier_reads=tuple(sorted(self.barrier_reads)),
         )
 
     def _report_cycles(self) -> None:
@@ -378,10 +387,14 @@ class _Planner:
                 )
         matched = precise + bare
         if not matched:
-            known = ", ".join(sorted({node.load_key for node in available}))
+            known = known_names(
+                text,
+                (node.load_key for node in available),
+                listing="the JSON of a load dry run",
+            )
             raise LoadError(
                 f"no installed loadable object in the requested items matches "
-                f"'{text}'. Installed: {known or 'none'}"
+                f"'{text}'. {known}"
             )
         return matched
 
@@ -450,6 +463,8 @@ class _Planner:
                 self.edges.add((barrier_id, downstream_id))
                 downstream_id = barrier_id
             self.edges.add((upstream_id, downstream_id))
+            if crossed:
+                self.barrier_reads.add((upstream_id, node.node_id))
         return node.node_id
 
     def _barrier(self, producer: LoadNode, crossed, read) -> str:
@@ -517,6 +532,7 @@ class _Planner:
                 }
                 == {"directLake"},
                 owner=owner,
+                fault_tolerance=installed.fault_tolerance,
             )
             self.nodes[node_id] = node
         return node

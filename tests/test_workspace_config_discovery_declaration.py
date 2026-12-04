@@ -5,9 +5,9 @@ from its own root, which is what the initialise output tells a new user to type.
 That works because a command naming no workspace and inheriting none reads the
 configuration file beside it.
 
-It is the last resort. An explicit `--workspace` or `--workspace-config` and a
-Session's own workspace are each consulted first, so nothing already working
-starts reading a different file.
+An explicit `--workspace-config` and a Session's own workspace are each
+consulted first. An explicit `--workspace` reads the file only when the file
+names that workspace, since its targets and Environment belong to it.
 """
 
 from __future__ import annotations
@@ -94,6 +94,50 @@ def test_a_named_workspace_wins(project):
 
     assert resolved.workspace == "Somewhere Else"
     assert resolved.targets == {}
+
+
+@weaver_test()
+def test_a_named_workspace_keeps_its_own_project_configuration(project):
+    resolved = resolve_workspace(workspace="Weaver Example")
+
+    assert str(resolved.environment) == "Weaver"
+    assert resolved.configured_lakehouses == ("Landing",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "workspace: Weaver Example\nretired_key: true\n",
+        "workspace: Weaver Example\ntargets: [unclosed\n",
+        "workspace: 'Weaver Example'\ntargets:\n\tbad: indent\n",
+        "- not\n- a mapping\n",
+    ],
+)
+@weaver_test()
+def test_a_named_workspace_does_not_read_another_workspaces_broken_file(project, text):
+    (project / DEFAULT_FILE).write_text(text, encoding="utf-8")
+
+    resolved = resolve_workspace(workspace="Somewhere Else")
+
+    assert resolved.workspace == "Somewhere Else"
+    assert resolved.targets == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "workspace: Weaver Example\nretired_key: true\n",
+        "workspace: Weaver Example\ntargets: [unclosed\n",
+    ],
+)
+@weaver_test()
+def test_a_named_workspace_reports_its_own_broken_file(project, text):
+    (project / DEFAULT_FILE).write_text(text, encoding="utf-8")
+
+    import yaml
+
+    with pytest.raises((ConfigError, yaml.YAMLError)):
+        resolve_workspace(workspace="Weaver Example")
 
 
 @weaver_test()

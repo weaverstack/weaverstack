@@ -266,7 +266,7 @@ def test_a_cycle_across_catalogues_runs_each_node_once_and_is_reported():
 
 @weaver_test()
 @pytest.mark.parametrize("fault_tolerant", [False, True])
-def test_a_failed_publication_blocks_its_reader(fault_tolerant):
+def test_a_failed_publication_prunes_its_reader(fault_tolerant):
     held = state(("Central", central()), ("Sales", team()))
     request = RunRequest.load(items(*EVERYTHING), fault_tolerant=fault_tolerant)
 
@@ -280,7 +280,7 @@ def test_a_failed_publication_blocks_its_reader(fault_tolerant):
     statuses = {node.node_id: node.status for node in result.nodes}
     assert statuses[GOLD_PUBLISH] == "failed"
     assert statuses["Sales::load:Warehouse/Mart_WH/MART.Summary"] in (
-        "blocked",
+        "pruned",
         "pending",
     )
     assert statuses["Sales::load:Warehouse/Mart_WH/MART.Summary"] != "succeeded"
@@ -754,7 +754,7 @@ def test_a_joined_run_checks_installations_without_a_working_catalogue(monkeypat
     assert not [each for each in calls if each.startswith("Sales::")]
     assert {node.status for node in result.nodes if node.catalogue == "Sales"} <= {
         "invalid",
-        "blocked",
+        "pruned",
     }
 
 

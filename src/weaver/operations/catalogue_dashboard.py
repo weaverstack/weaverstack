@@ -13,7 +13,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
+from urllib.parse import unquote
 
+from ..dry_run import DryRunText
 from ..errors import CommandError, ConfigError
 from ..representation import ReportAlias
 from ..workspaces import CatalogueRef, Workspace
@@ -42,7 +44,7 @@ class DashboardItem(ReportAlias):
 
 
 @dataclass(frozen=True)
-class CatalogueDashboardResult(ReportAlias):
+class CatalogueDashboardResult(DryRunText, ReportAlias):
     workspace: str
     #: The first catalogue read, as ``Workspace/Warehouse/Name``.
     catalogue: str
@@ -65,6 +67,11 @@ class CatalogueDashboardResult(ReportAlias):
     def succeeded(self) -> bool:
         return self.status == "succeeded"
 
+    def dry_run_frame(self) -> dict:
+        """The Dashboard's items and the catalogues it reads."""
+
+        return dashboard_frame(self)
+
     def to_mapping(self) -> dict:
         return {
             "workspace": self.workspace,
@@ -79,6 +86,80 @@ class CatalogueDashboardResult(ReportAlias):
             "errors": list(self.errors),
             "warnings": list(self.warnings),
         }
+
+
+_KINDS = {"SemanticModel": "semantic_model", "Report": "report"}
+
+
+def dashboard_frame(result: CatalogueDashboardResult) -> dict:
+    """A dry run's plan in the shared frame of :mod:`weaver.dry_run`.
+
+    Deployment builds the model and Report, then refreshes the model: a Direct
+    Lake model frames the catalogue tables, and an Import model, whose updated
+    definition clears its imported data, imports them again over each SQL
+    endpoint's connection.
+    """
+
+    from ..dashboard_model import IMPORT
+    from ..dry_run import CREATED as MADE
+    from ..dry_run import KEPT
+    from ..dry_run import UPDATED as CHANGED
+
+    imported = result.mode == IMPORT
+    over = "imported into the model" if imported else "read over Direct Lake"
+    consequence = {CREATED: MADE, UPDATED: CHANGED}
+    groups = [
+        {
+            "consequence": consequence[item.status],
+            "kind": _KINDS.get(item.kind, item.kind),
+            "count": 1,
+            **(
+                {"detail": "refreshed after deployment"}
+                if item.kind == "SemanticModel"
+                else {}
+            ),
+        }
+        for item in result.items
+    ]
+    catalogues = list(result.catalogues or (result.catalogue,))
+    items = [
+        {"target": result.name, "groups": groups},
+        {
+            "target": "Catalogues",
+            "groups": [
+                {
+                    "consequence": KEPT,
+                    "kind": "catalogue",
+                    "detail": f"{over}, never changed",
+                    "names": catalogues,
+                }
+            ],
+        },
+    ]
+    warnings = list(result.warnings)
+    model_updated = any(
+        item.kind == "SemanticModel" and item.status == UPDATED for item in result.items
+    )
+    if imported and model_updated:
+        warnings.append(
+            "Updating the model clears its imported data. The deployment imports "
+            "it again; if no connection reaches a catalogue's SQL endpoint, the "
+            "model stays empty until you create one and deploy again."
+        )
+    elif imported:
+        warnings.append(
+            "The model imports each catalogue over a connection to its SQL "
+            "endpoint; create a cloud connection to each before deploying."
+        )
+    return {
+        "command": "Catalogue dashboard",
+        "workspace": result.workspace,
+        "items": items,
+        "warnings": warnings,
+        "next": "Run weaver catalogue-dashboard"
+        + (" --ImportMode" if imported else "")
+        + " without --dry-run to deploy it.",
+    }
 
 
 def deploy_catalogue_dashboard(
@@ -430,8 +511,6 @@ def _existing_targets(opened, base, name: str):
 
 
 def _is_dashboard(opened, base, model) -> bool:
-    from urllib.parse import unquote
-
     from ..semantic_models.definition import decode_parts
 
     definition = opened.semantic_model(model.name, workspace=base).get_definition(
@@ -560,8 +639,9 @@ def export_catalogue_dashboard(
     ``path`` is a local folder or a OneLake ``abfss://`` location; it receives
     ``index.html`` and one file per page, linked to each other, which open
     without Fabric. The data is read from the Dashboard model as it is now. Each
-    page is joined from its data sections here, so no page is limited by the
-    length of one DAX text value. ``name`` defaults to ``catalogue_dashboard:``.
+    page is joined from its data sections here, and a section longer than one
+    DAX text value is read row by row from its deployed expression, so no page
+    is limited by DAX's text length. ``name`` defaults to ``catalogue_dashboard:``.
     """
 
     from ..dashboard_model import page_measures
@@ -597,10 +677,12 @@ def export_catalogue_dashboard(
                     )
                 model = opened.semantic_model(name, workspace=base)
                 renderer = _measure_value(opened, base, model, name, "Renderer")
-            values = {}
+            values, deployed = {}, {}
             for section in dict.fromkeys(s for p in pages for s in p.sections):
                 with opened.step("Read the page data", section):
-                    values[section] = _measure_value(opened, base, model, name, section)
+                    values[section] = _section_value(
+                        opened, base, model, name, section, deployed
+                    )
             store = (
                 opened.transport_store(base)
                 if destination.is_url
@@ -639,6 +721,42 @@ def export_catalogue_dashboard(
     )
 
 
+#: How Power BI refuses a text value longer than DAX holds.
+_TOO_LONG = "exceeds the maximum allowable length"
+
+
+def _section_value(opened, base, model, name: str, section: str, deployed) -> str:
+    """A data section's text, read row by row when it is too long for DAX.
+
+    ``deployed`` caches the deployed model's measure expressions, read once.
+    """
+
+    from ..dashboard_model import measure_expressions, section_in_parts
+    from ..fabric.client import FabricError
+    from ..semantic_models.definition import decode_parts
+
+    try:
+        return _measure_value(opened, base, model, name, section)
+    except FabricError as error:
+        if _TOO_LONG not in str(error):
+            raise
+    if not deployed:
+        definition = opened.semantic_model(name, workspace=base).get_definition(
+            format="TMDL"
+        )
+        table, _ = _FINGERPRINT
+        for path, data in decode_parts(definition).items():
+            if unquote(path) == f"definition/tables/{table}.tmdl":
+                deployed.update(measure_expressions(data.decode("utf-8")))
+    if section not in deployed:
+        raise CommandError(
+            f"Catalogue Dashboard {name} has no measure {section}. Deploy it again "
+            "with weaver catalogue-dashboard."
+        )
+    with opened.substep("Read the data row by row", section):
+        return section_in_parts(deployed[section], model.query_dax)
+
+
 def _measure_value(opened, base, model, name: str, measure: str) -> str:
     """One measure's text, or a refusal naming a model that is no Dashboard."""
 
@@ -647,7 +765,9 @@ def _measure_value(opened, base, model, name: str, measure: str) -> str:
     quoted = measure.replace("]", "]]")
     try:
         rows = model.query_dax(f'EVALUATE ROW("v", [{quoted}])')
-    except FabricError:
+    except FabricError as error:
+        if _TOO_LONG in str(error):
+            raise
         if not _is_dashboard(
             opened,
             base,

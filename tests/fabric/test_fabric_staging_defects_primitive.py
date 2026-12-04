@@ -36,6 +36,8 @@ Primary key: Order id
 Not null:
   - Revision
 
+Reject percentage threshold: 100
+
 Schema:
   Order id: bigint
   Revision: int

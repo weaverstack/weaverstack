@@ -37,6 +37,11 @@ UNCOVERED = {
         "emitted only for a procedure nothing claims, and no Fabric test removes "
         "a declaration; planning is in test_load_plan_install.py"
     ),
+    "prune_procedure": (
+        "emitted only for a procedure nothing declares or claims, and no "
+        "Fabric test leaves one behind; planning is in "
+        "test_procedure_prune_install.py"
+    ),
     "build_folder": (
         "the acceptance journey builds folders and reads them only through a "
         "load; the executor is in test_folder_executor_boundary.py"

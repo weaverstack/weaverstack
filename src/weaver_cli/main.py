@@ -89,7 +89,11 @@ UNBIND_DESCRIPTION = """\
 Remove the catalogue's claims for physical items. Nothing in Fabric changes.
 
 Use it after deleting an item in Fabric, or to stop managing one. Unbinding an
-item that still exists asks for confirmation.\
+item that still exists asks for confirmation.
+
+The item's current runtime state in the catalogue (_.Bookmark, _.LoadStatus and
+_.TestStatus) goes with its claims. Its load and test history (_.Log and
+_.LoadStatistic) stays unless you pass --prune-log.\
 """
 
 TEST_DESCRIPTION = """\
@@ -247,7 +251,8 @@ def _requires_mirror(args) -> frozenset[str]:
         requirements,
     )
 
-    if getattr(args, "no_item", False):
+    # A dry run reads the source catalogue and checks its items; it writes nothing.
+    if getattr(args, "no_item", False) or getattr(args, "dry_run", False):
         return requirements(AUTH, RESOLVER, TDS)
     items = getattr(args, "items", None)
     if not items:
@@ -601,7 +606,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Select installed objects whose whole name matches this regular "
             "expression: Tables/Schema.Object or Files/Schema.Object in a "
             "Lakehouse, Schema.Object in a Warehouse. A bare Schema.Object is "
-            "accepted where it names one object. Repeat to select more."
+            "accepted where it names one object. Repeat to select more. The "
+            "selected objects run in dependency order."
         ),
     )
     _add_source_arg(load)
@@ -960,7 +966,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_workspace_args(unbind, include_environment=False)
     unbind.add_argument(
-        "--dry-run", action="store_true", help="Show what this would unbind."
+        "--prune-log",
+        action="store_true",
+        help="Also remove the items' _.Log and _.LoadStatistic history.",
+    )
+    unbind.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what this would unbind and the catalogue rows it would remove.",
     )
     unbind.add_argument(
         "--yes",
@@ -1003,6 +1016,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_workspace_args(mirror)
+    mirror.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check the source and show what each destination loses and gains.",
+    )
     mirror.add_argument(
         "--yes",
         action="store_true",
@@ -1098,7 +1116,10 @@ def build_parser() -> argparse.ArgumentParser:
     notebook_run.add_argument("name", help="Fabric Notebook display name.")
     notebook_run.add_argument(
         "--lakehouse",
-        help="Default Lakehouse for the notebook session.",
+        help=(
+            "Default Lakehouse for the run. Defaults to the notebook's own, then "
+            "to the one Lakehouse target in workspace configuration."
+        ),
     )
     notebook_run.add_argument("--no-wait", action="store_true")
     notebook_run.add_argument("--timeout", type=float, default=7200.0)
@@ -1152,29 +1173,14 @@ def handle_notebook_push(args: argparse.Namespace) -> int:
 def handle_notebook_run(args: argparse.Namespace) -> int:
     import json
 
-    from weaver.errors import CommandError
     from weaver.fabric.notebooks import run_notebook
 
     workspace = _fabric_cli_workspace(args)
-    configured_lakehouses = workspace.configured_lakehouses
-    lakehouse = args.lakehouse
-    if lakehouse is None and len(configured_lakehouses) == 1:
-        lakehouse = configured_lakehouses[0]
-    if not lakehouse:
-        raise CommandError(
-            "A Lakehouse is required to run this notebook. "
-            "Use --lakehouse or configure exactly one Lakehouse for this workspace."
-        )
-    if not workspace.environment:
-        raise CommandError(
-            "A Fabric Environment is required to run this notebook. "
-            "Use --environment or configure one for this workspace."
-        )
     result = run_notebook(
         args.name,
-        workspace=workspace.workspace,
-        lakehouse=lakehouse,
-        environment=workspace.environment,
+        workspace=workspace,
+        lakehouse=args.lakehouse,
+        environment=getattr(args, "environment", None),
         wait=not args.no_wait,
         timeout=args.timeout,
         poll_interval=args.poll_interval,
@@ -1688,17 +1694,17 @@ def _run_load(
 def _print_load(report) -> None:
     from weaver.run.result import rows_moved
 
-    mode = "plan" if report.dry_run else "load"
+    if report.dry_run:
+        print(report.summary())
+        return
     reload = " (reload)" if getattr(report, "reload", False) else ""
     report_status = _style(report.status, _status_colour(report.status))
     requested = _public_requested(report.requested)
-    print(f"{mode}{reload} {report_status}: {', '.join(requested)}")
-    # Progress has already said each node started and finished. A plan has no
-    # progress, so it lists every node.
-    listed = [node for node in report.nodes if report.dry_run or _needs_attention(node)]
+    print(f"load{reload} {report_status}: {', '.join(requested)}")
+    # Progress has already said each node started and finished.
+    listed = [node for node in report.nodes if _needs_attention(node)]
     if listed:
         print()
-    waits_for = _waits_for(report)
     for node in listed:
         mark = _status_symbol(node.status)
         colour = _status_colour(node.status)
@@ -1709,10 +1715,6 @@ def _print_load(report) -> None:
             f"  {_style(mark, colour)} {_style(status, colour)} "
             f"{_qualified(node.node_id)}{counts}"
         )
-        if report.dry_run and waits_for.get(node.node_id):
-            after = f"after {_first_few(waits_for[node.node_id])}"
-            # Under the node ID.
-            print(f"{'':<29}{_style(after, _DIM)}")
         for message in node.messages:
             if message.severity != "info":
                 message_colour = _RED if message.severity == "error" else _AMBER
@@ -1734,25 +1736,6 @@ def _qualified(node_id: str) -> str:
     return node_id.replace("::", ": ", 1)
 
 
-def _waits_for(report) -> dict[str, list[str]]:
-    """Each node's direct upstream nodes, in the order the plan lists them."""
-
-    position = {node.node_id: index for index, node in enumerate(report.nodes)}
-    found: dict[str, list[str]] = {}
-    for upstream, downstream in report.edges:
-        found.setdefault(downstream, []).append(upstream)
-    return {
-        node_id: sorted(upstreams, key=lambda each: position.get(each, len(position)))
-        for node_id, upstreams in found.items()
-    }
-
-
-def _first_few(names, shown: int = 3) -> str:
-    if len(names) <= shown + 1:
-        return ", ".join(names)
-    return f"{', '.join(names[:shown])} and {len(names) - shown} more"
-
-
 def _needs_attention(node) -> bool:
     from weaver.load_report import SUCCEEDED
 
@@ -1766,14 +1749,12 @@ def _print_load_summary(report) -> None:
         BLOCKED,
         FAILED,
         PENDING,
+        PRUNED,
         SKIPPED,
         SUCCEEDED,
         SUCCEEDED_WITH_REJECTS,
     )
 
-    if report.dry_run:
-        print(f"\nPlan\n  {len(report.nodes):>3} selected")
-        return
     if not report.nodes:
         print("\nNothing to load.")
         return
@@ -1802,7 +1783,11 @@ def _print_load_summary(report) -> None:
             )
         )
     print(_count_style(f"  {counts[FAILED]:>3} failed", FAILED, counts[FAILED]))
-    print(_count_style(f"  {counts[BLOCKED]:>3} blocked", BLOCKED, counts[BLOCKED]))
+    # A failure prunes what is beneath it; only an older recorded run blocks.
+    if counts[BLOCKED]:
+        print(_count_style(f"  {counts[BLOCKED]:>3} blocked", BLOCKED, counts[BLOCKED]))
+    if counts[PRUNED]:
+        print(_style(f"  {counts[PRUNED]:>3} pruned beneath a failure", _AMBER))
     if counts[PENDING]:
         print(_style(f"  {counts[PENDING]:>3} pending", _AMBER))
     if counts[SKIPPED]:
@@ -1815,9 +1800,19 @@ def _print_load_summary(report) -> None:
         for node in loaders
         if node.executed and node.primitive_kind != SEMANTIC_REFRESH
     ]
-    if not executed_loaders:
-        return
-    print("  Rows")
+    from weaver.run.resolution import PYTHON_FOLDER
+
+    # A Folder load counts files in the row fields, so its totals are its own.
+    for heading, nodes in (
+        ("Rows", [n for n in executed_loaders if n.primitive_kind != PYTHON_FOLDER]),
+        ("Files", [n for n in executed_loaders if n.primitive_kind == PYTHON_FOLDER]),
+    ):
+        if nodes:
+            _print_load_totals(heading, nodes)
+
+
+def _print_load_totals(heading: str, nodes) -> None:
+    print(f"  {heading}")
     for label, field in (
         ("read", "rows_read"),
         ("inserted", "rows_inserted"),
@@ -1827,7 +1822,7 @@ def _print_load_summary(report) -> None:
     ):
         values = [
             None if node.result is None else getattr(node.result, field, None)
-            for node in executed_loaders
+            for node in nodes
         ]
         rendered = (
             "unknown"
@@ -1918,10 +1913,12 @@ def _run_test(
 def _print_test(report) -> None:
     from weaver.run.result import findings
 
+    if report.dry_run:
+        print(report.summary())
+        return
     status = _style(report.status, _status_colour(report.status))
     print(f"test {status}")
-    # Progress has already said each validation started and finished. A plan's
-    # validations are all planned, so a plan lists every one.
+    # Progress has already said each validation started and finished.
     listed = [node for node in report.nodes if _test_needs_attention(node)]
     if listed:
         print()
@@ -1976,9 +1973,11 @@ def _test_mapping(report, *, targeted: bool) -> dict:
 
 
 def handle_execute(args: argparse.Namespace) -> int:
+    from weaver.operations.execute import execute_stream
+
     workspace = _resolve_workspace(args)
     with _running_session(args, workspace) as opened:
-        result = weaver.execute(
+        with execute_stream(
             args.engine,
             args.item,
             args.source_text,
@@ -1986,12 +1985,103 @@ def handle_execute(args: argparse.Namespace) -> int:
             limit=args.limit,
             session=opened,
             **_command_context(workspace, catalogue=False),
-        )
-    if args.json:
-        print(_json_document(result.to_mapping()))
-    else:
-        print(render_execute(result))
+        ) as streamed:
+            if not args.json:
+                result = streamed.collect()
+            else:
+                written = _ExecuteJson(sys.stdout)
+                try:
+                    written.write(streamed)
+                except WeaverError as exc:
+                    if not written.started:
+                        raise
+                    # The document on stdout is already incomplete.
+                    print(file=sys.stdout, flush=True)
+                    _render_error(exc)
+                    return 1
+                return 0
+    print(render_execute(result))
     return 0
+
+
+class _ExecuteJson:
+    """Write an execute result as the JSON ``to_mapping`` gives, row by row.
+
+    The document matches ``_json_document(result.to_mapping())`` exactly, and
+    holds one batch of rows at a time.
+    """
+
+    def __init__(self, out) -> None:
+        import json
+
+        self.out = out
+        self.started = False
+        self._encode = json.JSONEncoder(indent=2, default=_json_value).encode
+        self._scalar = json.JSONEncoder(default=_json_value).encode
+
+    def write(self, streamed) -> None:
+        head = {
+            "status": "succeeded",
+            "engine": streamed.engine,
+            "item": streamed.item,
+            "target": streamed.target,
+            "limit": streamed.limit,
+        }
+        sets = iter(streamed.result_sets)
+        first = next(sets, None)
+        self._put("{\n")
+        for key, value in head.items():
+            self._put(f"  {self._dumps(key, 1)}: {self._dumps(value, 1)},\n")
+        self._put('  "result_sets": [')
+        if first is not None:
+            self._result_set(first, leading="\n")
+            for each in sets:
+                self._result_set(each, leading=",\n")
+            self._put("\n  ]")
+        else:
+            self._put("]")
+        tail: dict = {"seconds": round(streamed.seconds, 3)}
+        if streamed.output is not None:
+            tail["output"] = streamed.output
+            tail["output_truncated"] = streamed.output_truncated
+        for key, value in tail.items():
+            self._put(f",\n  {self._dumps(key, 1)}: {self._dumps(value, 1)}")
+        self._put("\n}\n")
+        self.out.flush()
+
+    def _result_set(self, each, *, leading: str) -> None:
+        columns = self._dumps(list(each.columns), 3)
+        self._put(f'{leading}    {{\n      "columns": {columns},\n      "rows": [')
+        separator = "\n"
+        for batch in each.batches():
+            pieces = []
+            for row in batch:
+                pieces.append(f"{separator}        {self._row(row)}")
+                separator = ",\n"
+            self._put("".join(pieces))
+        self._put("]" if separator == "\n" else "\n      ]")
+        truncated = self._dumps(each.truncated, 3)
+        self._put(f',\n      "truncated": {truncated}\n    }}')
+
+    def _dumps(self, value, depth: int) -> str:
+        return self._encode(value).replace("\n", "\n" + "  " * depth)
+
+    def _row(self, row) -> str:
+        # As _dumps(list(row), 4). A scalar cell renders the same without
+        # indentation, through the faster encoder.
+        if not row:
+            return "[]"
+        cells = ",\n          ".join(
+            self._dumps(value, 5)
+            if isinstance(value, (list, tuple, dict))
+            else self._scalar(value)
+            for value in row
+        )
+        return f"[\n          {cells}\n        ]"
+
+    def _put(self, text: str) -> None:
+        self.started = True
+        self.out.write(text)
 
 
 def render_execute(result) -> str:
@@ -2050,6 +2140,8 @@ def handle_catalogue_dashboard(args: argparse.Namespace) -> int:
         )
     if args.json:
         print(json.dumps(result.to_mapping(), indent=2))
+    elif result.dry_run:
+        print(result.summary())
     else:
         print(render_catalogue_dashboard(result))
     return 0 if result.succeeded else 1
@@ -2093,14 +2185,11 @@ def render_catalogue_dashboard(result) -> str:
         *(f"    {reference}" for reference in catalogues),
     ]
     for item in result.items:
-        status = f"would be {item.status}" if result.dry_run else item.status
-        lines.append(f"  {item.kind:<14}{item.name}  {status}")
+        lines.append(f"  {item.kind:<14}{item.name}  {item.status}")
     for error in result.errors:
         lines.append(f"  error: {error}")
     for warning in result.warnings:
         lines.append(f"  warning: {warning}")
-    if result.dry_run:
-        lines.append("No changes were made.")
     return "\n".join(lines) + "\n"
 
 
@@ -2227,6 +2316,10 @@ def _health_section(area: str, section, report) -> list[str]:
         where = _health_subject(finding)
         lines.append(f"  {_semantic_status(finding.severity, width=7)}{where}")
         lines.append(f"          {finding.message}")
+        detail = finding.detail
+        summary = None if detail is None else detail.summary(finding.message)
+        if summary:
+            lines.append(f"          {summary}")
     return lines
 
 
@@ -2322,12 +2415,12 @@ def handle_wipe(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(plan.to_mapping(), indent=2))
             else:
-                print(plan.describe())
-                print("\nNothing was changed.")
+                print(weaver.wipe(plan=plan, dry_run=True, session=opened).summary())
             return 0
 
         if not args.json:
-            print(plan.describe())
+            # The same enumeration as the dry run, so the two always match.
+            print(weaver.wipe(plan=plan, dry_run=True, session=opened).preview())
             print()
 
         if not authorised(args):
@@ -2369,14 +2462,16 @@ def handle_unbind(args: argparse.Namespace) -> int:
 
     with _running_session(args, workspace) as opened:
         plan = weaver.plan_unbind(
-            args.targets, session=opened, **_command_context(workspace)
+            args.targets,
+            prune_log=args.prune_log,
+            session=opened,
+            **_command_context(workspace),
         )
         if args.dry_run:
             if args.json:
                 print(json.dumps(plan.to_mapping(), indent=2))
             else:
-                print(plan.describe())
-                print("\nNothing was changed.")
+                print(weaver.unbind(plan=plan, dry_run=True, session=opened).summary())
             return 0
 
         if not args.json:
@@ -2436,10 +2531,18 @@ def handle_mirror(args: argparse.Namespace) -> int:
     )
 
     with _running_session(args, plan.workspace) as opened:
-        resolved = weaver.check_mirror(plan, session=opened)
+        resolved = weaver.check_mirror(plan, session=opened, read_rows=not args.dry_run)
+
+        if args.dry_run:
+            preview = weaver.mirror(plan=resolved, dry_run=True, session=opened)
+            if args.json:
+                print(json.dumps(preview.to_mapping(), indent=2))
+            else:
+                print(preview.summary())
+            return 0
 
         if not args.json:
-            print(f"Mirror\n\n{resolved.describe()}\n")
+            print(f"{resolved.describe()}\n")
 
         if not authorised(args):
             emptied = ", ".join(resolved.wiped)
@@ -2547,7 +2650,7 @@ def _print_action_counts(report, *, indent: str = "  ") -> None:
 
 def _print_build(result) -> None:
     if result.dry_run:
-        print(result.preview.describe())
+        print(result.summary())
         return
     if result.installation and not result.installation_report.action_counts()["total"]:
         print("Installation")
@@ -2629,12 +2732,12 @@ def handle_initialise(args: argparse.Namespace) -> int:
 def _report(args: argparse.Namespace, report, *, asked: bool) -> int:
     import json
 
-    from .initialise import equivalent_command, render, render_dry_run
+    from .initialise import equivalent_command, render
 
     if args.json:
         print(json.dumps(report.to_mapping(), indent=2))
     elif args.dry_run:
-        render_dry_run(report)
+        print(report.summary())
     else:
         render(report)
         if asked:

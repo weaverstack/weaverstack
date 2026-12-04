@@ -246,8 +246,8 @@ def test_two_selected_loadables_keep_their_ordering_edge():
 
 
 @weaver_test()
-def test_names_runs_the_exact_nodes_without_dependency_ordering():
-    """``names=`` is an operator override: no expansion and no ordering."""
+def test_names_runs_the_named_nodes_in_dependency_order():
+    """``names=`` adds no nodes, and the named nodes keep their order."""
 
     catalogue = (
         _Estate()
@@ -259,10 +259,14 @@ def test_names_runs_the_exact_nodes_without_dependency_ordering():
     dag = load_dag(
         catalogue.dag(),
         items=(RAW_ITEM,),
-        names=("Tables/Sales.Source", "Tables/Sales.Derived"),
+        names=("Tables/Sales.Derived", "Tables/Sales.Source"),
     )
 
-    assert dag.edges == ()
+    assert [str(node.logical_id) for node in dag.order()] == [
+        f"{RAW}/Tables/Sales.Source",
+        f"{RAW}/Tables/Sales.Derived",
+    ]
+    assert len(dag.edges) == 1
 
 
 @weaver_test()

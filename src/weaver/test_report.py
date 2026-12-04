@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from .dry_run import DryRunText
 from .representation import ReportAlias
 
 #: The validation ran and found nothing.
@@ -113,7 +114,7 @@ class ValidationNodeReport(ReportAlias):
 
 
 @dataclass(frozen=True)
-class ValidationRunReport(ReportAlias):
+class ValidationRunReport(DryRunText, ReportAlias):
     status: str
     nodes: tuple[ValidationNodeReport, ...] = ()
     workflow_id: str | None = None
@@ -121,6 +122,15 @@ class ValidationRunReport(ReportAlias):
     finished_at: str | None = None
     #: The catalogues a run across several read, in the order given.
     catalogues: tuple[str, ...] = ()
+    #: Whether this report is a plan, and the Workspace it was planned in. Set
+    #: by :func:`weaver.test` for :meth:`summary`; not part of the mapping.
+    dry_run: bool = field(default=False, compare=False)
+    workspace: str | None = field(default=None, compare=False)
+
+    def dry_run_frame(self) -> dict:
+        """Which validations each item would run."""
+
+        return test_frame(self)
 
     @property
     def succeeded(self) -> bool:
@@ -193,6 +203,60 @@ class ValidationRunReport(ReportAlias):
         }
 
 
+def test_frame(report: ValidationRunReport) -> dict:
+    """The plan structure :func:`weaver.dry_run.render_plan` renders for a
+    dry-run test report. Validations read data and change none."""
+
+    from .declaration.model import WeaverDocumentId
+    from .dry_run import RUN
+    from .errors import WeaverError
+
+    items: dict[tuple, dict] = {}
+    warnings: list[str] = []
+    for node in report.nodes:
+        try:
+            identity = WeaverDocumentId.parse(node.logical_id)
+            item, name = str(identity.item), identity.object_id.qualified
+        except (WeaverError, ValueError):
+            item, _, name = node.logical_id.rpartition("/")
+        target = node.physical_target.partition("/")[2] or node.physical_target
+        label = f"{node.catalogue}: {item}" if node.catalogue else item
+        entry = items.setdefault(
+            (node.catalogue, item, target),
+            {"item": label, "target": target, "groups": [], "_kinds": {}},
+        )
+        kind = node.kind.casefold()
+        group = entry["_kinds"].get(kind)
+        if group is None:
+            group = {"consequence": RUN, "kind": kind, "names": []}
+            entry["_kinds"][kind] = group
+            entry["groups"].append(group)
+        group["names"].append(name)
+        if node.status == INVALID:
+            reason = "; ".join(node.messages) or getattr(
+                node.result, "error_message", None
+            )
+            warnings.append(
+                f"{name} cannot run: {reason}" if reason else f"{name} cannot run."
+            )
+    return {
+        "command": "Test",
+        "workspace": report.workspace,
+        "items": [
+            {key: value for key, value in entry.items() if key != "_kinds"}
+            for entry in items.values()
+        ],
+        "empty": "Nothing to test.",
+        "warnings": warnings,
+        "totals": {RUN: len(report.nodes)} if report.nodes else {},
+        "next": (
+            "Run weaver test without --dry-run to run these validations."
+            if report.nodes and report.succeeded
+            else None
+        ),
+    }
+
+
 def run_status(nodes: Sequence[ValidationNodeReport]) -> str:
     """Return the run status from node statuses, with invalid taking priority."""
 
@@ -215,4 +279,5 @@ __all__ = [
     "ValidationNodeReport",
     "ValidationRunReport",
     "run_status",
+    "test_frame",
 ]

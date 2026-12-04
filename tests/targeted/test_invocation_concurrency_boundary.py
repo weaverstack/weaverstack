@@ -109,7 +109,7 @@ def test_total_one_fail_fast_has_no_queued_dispatch():
     result = made.run(session=object(), dispatch=probe.dispatch, lanes=Lanes())
     assert {n.node_id: n.status for n in result.nodes} == {
         "a": "failed",
-        "b": "blocked",
+        "b": "pruned",
         "c": "pending",
     }
     assert probe.events == [("a", "start"), ("a", "end")]

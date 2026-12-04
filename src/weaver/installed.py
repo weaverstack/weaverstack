@@ -120,6 +120,8 @@ class InstalledNode:
     description: str | None = None
     #: True for an object loaded once.
     is_static: bool = False
+    #: The declared ``Fault tolerance``, or ``None`` to take the run's.
+    fault_tolerance: str | None = None
     #: Source ownership when another target supplies this object's data.
     mirror: InstalledMirror | None = None
     #: The typed semantic item frozen by Build, independent of display-name reuse.
@@ -732,10 +734,15 @@ def _registered(catalogue: Catalogue, installations):
 
     # Join declarations and artefacts only after all installed identities are known.
     static = _static_declarations(catalogue)
+    fault_tolerance = _fault_tolerance_declarations(catalogue)
     for identity, node in list(data.items()):
         if node.role != ROLE_DATA:
             continue
-        node = replace(node, is_static=identity in static)
+        node = replace(
+            node,
+            is_static=identity in static,
+            fault_tolerance=fault_tolerance.get(identity),
+        )
         data[identity] = node
         if node.object_type == "semantic_model":
             from .fabric.resources import Item
@@ -777,22 +784,40 @@ def _registered(catalogue: Catalogue, installations):
 
 
 def _static_declarations(catalogue: Catalogue) -> frozenset[WeaverDocumentId]:
-    found = set()
+    return frozenset(
+        identity
+        for identity, row in _dictionary_rows(catalogue)
+        if row.get("is_static")
+    )
+
+
+def _fault_tolerance_declarations(
+    catalogue: Catalogue,
+) -> Mapping[WeaverDocumentId, str]:
+    """Each declared ``Fault tolerance``. A catalogue built before the column
+    existed holds none, so its objects take the run's."""
+
+    return {
+        identity: row["fault_tolerance"]
+        for identity, row in _dictionary_rows(catalogue)
+        if row.get("fault_tolerance")
+    }
+
+
+def _dictionary_rows(catalogue: Catalogue):
     for table in (TABLE_DICTIONARY, FOLDER_DICTIONARY):
         for row in catalogue.table_rows(table):
-            if not row.get("is_static"):
-                continue
             item = WeaverItemId(
                 str(row.get("item_type") or ""), str(row.get("item_name") or "")
             )
-            found.add(
+            yield (
                 stored_identity(
                     item,
                     str(row.get("schema_name") or ""),
                     str(row.get("object_name") or ""),
-                )
+                ),
+                row,
             )
-    return frozenset(found)
 
 
 def _validations(catalogue: Catalogue, installations):
@@ -1316,9 +1341,11 @@ class _References:
             return self._through(consumer, reference, shortcut)
         if candidate in self._objects:
             return candidate, None
-        folder = replace(candidate, is_files=True)
-        if folder in self._objects:
-            return folder, None
+        if consumer.item.item_type == LAKEHOUSE:
+            # Only a Lakehouse has a Files area for the name to fall back to.
+            folder = replace(candidate, is_files=True)
+            if folder in self._objects:
+                return folder, None
         raise CatalogueStateError(
             f"{consumer} depends on {reference!r}, but no installed object or "
             f"shortcut with that name exists in {consumer.item}. Install the object "
@@ -1398,7 +1425,8 @@ def _python_module_identity(
     return WeaverDocumentId(
         consumer.item,
         ObjectId(parts[0].strip(), parts[1].strip()),
-        is_files=components[0] == FILES,
+        # Only a Lakehouse has a Files area; elsewhere `Files` is a schema name.
+        is_files=components[0] == FILES and consumer.item.item_type == LAKEHOUSE,
     )
 
 

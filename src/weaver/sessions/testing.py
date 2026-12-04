@@ -317,7 +317,7 @@ class TestSession(Session):
         )
         return self._answer(self._tsql_answers, [statement])
 
-    def query_tsql_limited(
+    def stream_tsql_limited(
         self,
         statement: str,
         *,
@@ -327,19 +327,21 @@ class TestSession(Session):
     ):
         """Record the batch, and answer it as one result set."""
 
-        from ..sql.execution import LimitedRows
+        from ..sql.execution import ResultColumns, ResultEnd, ResultRows
 
         self._record("tsql", [statement], workspace, target=target, limit=limit)
         rows = list(self._answer(self._tsql_answers, [statement]))
         if not rows:
-            return ()
+            return iter(())
         columns = tuple(rows[0])
-        return (
-            LimitedRows(
-                columns=columns,
-                rows=tuple(tuple(row[c] for c in columns) for row in rows[:limit]),
-                truncated=len(rows) > limit,
-            ),
+        return iter(
+            (
+                ResultColumns(columns),
+                ResultRows(
+                    tuple(tuple(row[c] for c in columns) for row in rows[:limit])
+                ),
+                ResultEnd(truncated=len(rows) > limit),
+            )
         )
 
     def execute_source(

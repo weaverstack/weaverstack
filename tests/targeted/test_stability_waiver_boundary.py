@@ -544,8 +544,9 @@ def test_every_refusal_returns_before_the_target_is_written():
     An explicit reload empties the target before the load body, under its own
     contract; the gates below are what these indexes measure. An empty target
     is written from staging in a branch of its own, which no stability gate
-    guards, so the reject refusal precedes both branches and the breach refusal
-    precedes the writes of the branch it guards.
+    guards, so both reject refusals (a run without fault tolerance, and the
+    reject threshold) precede both branches and the breach refusal precedes
+    the writes of the branch it guards.
     """
 
     payload = _generated_procedure()
@@ -563,8 +564,8 @@ def test_every_refusal_returns_before_the_target_is_written():
         payload.index("insert into [Sales].[Customer] (", working),
     )
 
-    assert len(refusals) == 2
-    assert min(refusals) < empty < max(refusals) < existing
+    assert len(refusals) == 3
+    assert refusals[1] < empty < refusals[2] < existing
 
 
 @weaver_test()

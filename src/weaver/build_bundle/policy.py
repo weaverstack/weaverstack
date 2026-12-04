@@ -1,12 +1,18 @@
 """What a Build is asked to rebuild, and where its impact stops.
 
 A Build rebuilds what changed and, by impact, every installed object that reads
-it. A :class:`BuildRequest` adds two kinds of instruction, each a regular
-expression over object names in the selected items. ``rebuild`` drops and
-rebuilds the objects it names though nothing changed, and naming a Prohibit
-rebuild object there is what overrides its protection. ``no_impact`` stops
-impact at the objects it names: one impact reaches is kept as installed, and
-impact goes no further through it.
+it, or runs a ``lib/`` helper that changed. A :class:`BuildRequest` adds two
+kinds of instruction, each a regular expression over object names in the
+selected items. ``rebuild`` drops and rebuilds the objects it names though
+nothing changed, and naming a Prohibit rebuild object there is what overrides
+its protection. ``no_impact`` stops impact at the objects it names: one impact
+reaches is kept as installed, and impact goes no further through it.
+
+A helper is named by its path within its item, ``lib/dates.py``, or with the
+item, ``Lakehouse/Sales/lib/dates.py``. Named in ``no_impact``, it is still
+deployed when it changed, and the objects that run it through that import are
+kept. Named in ``rebuild``, it is deployed again and every object running it
+is rebuilt.
 
 Instructions come from the command line and from a build policy file, which
 writes the same lists down. Both apply in full each time they are given.
@@ -251,14 +257,15 @@ class BuildDirectives:
 def policy_candidates(repository, by_item) -> tuple[WeaverDocumentId, ...]:
     """The objects ``rebuild`` and ``no_impact`` can name in the selected items.
 
-    Tables, Views, Folders and shortcuts a project declares. Weaver's own
-    catalogue and its ``_`` schema are never offered, nor are validations,
-    semantic models and Reports, which every Build already deploys.
+    Tables, Views, Folders and shortcuts a project declares, and its Python
+    ``lib/`` helpers. Weaver's own catalogue and its ``_`` schema are never
+    offered, nor are validations, semantic models and Reports, which every
+    Build already deploys.
     """
 
     from ..catalogue.builtin import BUILTIN_ITEM
     from ..declaration.metadata import FOLDER, TABLE, VIEW
-    from ..etl import ETL_SCHEMA
+    from ..etl import ETL_SCHEMA, helper_path, runtime_artefacts
 
     def offered(identity) -> bool:
         object_id = getattr(identity, "object_id", None)
@@ -285,16 +292,50 @@ def policy_candidates(repository, by_item) -> tuple[WeaverDocumentId, ...]:
         for shortcut in repository.logical_shortcuts
         if offered(shortcut.destination)
     }
-    return tuple(sorted(documents | pointers, key=str))
+    helpers = {
+        artefact.identity
+        for artefact in runtime_artefacts(repository)
+        if artefact.identity.item in by_item
+        and artefact.identity.item != BUILTIN_ITEM
+        and helper_path(artefact.identity) is not None
+    }
+    return tuple(sorted(documents | pointers | helpers, key=str))
 
 
 def object_key(identity) -> str:
-    """The area-qualified name a pattern matches: ``Tables/Sales.Customer``."""
+    """The area-qualified name a pattern matches: ``Tables/Sales.Customer``.
+
+    A helper's is its path within its item: ``lib/dates.py``.
+    """
 
     from ..catalogue.claims import catalogue_columns
+    from ..etl import helper_path
 
+    helper = helper_path(identity)
+    if helper is not None:
+        return helper
     schema, name = catalogue_columns(identity)
     return f"{schema}.{name}"
+
+
+def full_name(identity) -> str:
+    """The name with its item: ``Lakehouse/Sales/lib/dates.py`` for a helper."""
+
+    from ..etl import helper_path
+
+    helper = helper_path(identity)
+    if helper is not None:
+        return f"{identity.item}/{helper}"
+    return str(identity)
+
+
+def _shorter(identity) -> tuple[str, ...]:
+    from ..etl import helper_path
+
+    helper = helper_path(identity)
+    if helper is not None:
+        return (helper,)
+    return (object_key(identity), identity.object_id.qualified)
 
 
 def match(
@@ -314,8 +355,8 @@ def match(
     found = matching_objects(
         pattern,
         candidates,
-        full=str,
-        shorter=lambda identity: (object_key(identity), identity.object_id.qualified),
+        full=full_name,
+        shorter=_shorter,
         ambiguous=lambda names: BuildError(
             f"{described} '{text}' names more than one object: {', '.join(names)}. "
             "Choose one of these names, or write a pattern over full names"

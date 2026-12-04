@@ -1,9 +1,13 @@
 """Migration: recognise Python signatures recorded before 0.12. Delete after 0.12.0.
 
 Before 0.12, a Python document's signature also covered every in-item ``lib/``
-module it statically imported, so editing one helper rebuilt every table that
-imported it. A document now signs its own file, and each helper is a runtime
-artefact signed by its own bytes.
+module it statically imported, so editing one helper changed every importer's
+signature. A document now signs its own file, and each helper is a runtime
+artefact signed by its own bytes. A changed helper still rebuilds every object
+that imports it, directly or through other helpers, and what reads them: Build
+selection makes each importer an impact root
+(:func:`weaver.build_bundle.incremental.helper_reach`), and ``no_impact``
+naming the helper cuts it.
 
 A catalogue built earlier still holds the combined value, in Registry, the
 dictionaries, TestDictionary and Dependency. Build computes that value from the
@@ -11,7 +15,8 @@ source as it stands: a stored signature equal to it describes unchanged source,
 so Build rewrites it to the current signature in the catalogue upgrade, before
 it plans, and plans against the rewritten rows. A stored value matching neither
 form is a real change. A helper edited since the last Build therefore rebuilds
-its importers once, as it always would have.
+its importers once: their stored values match neither form, and the helper's
+own Registry row differs from its bytes.
 
 Recognising the form, not a version number, also upgrades a catalogue mirrored
 from an older Weaver, whose rows a fork copies as they were.
@@ -19,7 +24,6 @@ from an older Weaver, whose rows a fork copies as they were.
 
 from __future__ import annotations
 
-import ast
 import hashlib
 from typing import Iterable, Mapping
 
@@ -47,49 +51,25 @@ def legacy_python_signatures(
     its own file then too, so it is absent.
     """
 
-    from ..declaration.source import _python_imports
+    from ..declaration.helpers import module_path
 
     files = repository.support_file_contents
-    helpers: dict[WeaverItemId, dict[tuple[str, ...], str]] = {}
-    for relative in files:
-        parts = relative.split("/")
-        if len(parts) < 4 or parts[2] != "lib" or not relative.endswith(".py"):
-            continue
-        module = tuple(parts[2:-1] + [parts[-1][:-3]])
-        helpers.setdefault(WeaverItemId(parts[0], parts[1]), {})[module] = relative
-
-    def imports_of(relative: str):
-        try:
-            return _python_imports(ast.parse(files[relative].decode("utf-8-sig")))
-        except (UnicodeDecodeError, SyntaxError):
-            # 0.11 refused such a helper, so no stored value was signed with it.
-            return ()
-
+    found = repository.helper_imports
     legacy = {}
     for identity, source in repository.source_documents.items():
         if source.language != PYTHON:
             continue
-        available = helpers.get(identity.item, {})
-        pending = list(
-            _helper_targets(
-                source.python_imports, _module_of(source.relative_path), available
-            )
-        )
-        reached: set[tuple[str, ...]] = set()
-        while pending:
-            helper = pending.pop()
-            if helper in reached:
-                continue
-            reached.add(helper)
-            pending.extend(
-                _helper_targets(imports_of(available[helper]), helper, available)
-            )
+        reached = found.closure(identity)
         if not reached:
             continue
+        prefix = f"{identity.item}/"
         digest = hashlib.sha256()
         entries = [(source.relative_path, source.source_hash)] + [
-            (available[module], content_hash(files[available[module]]))
-            for module in sorted(reached)
+            (
+                prefix + module_path(module),
+                content_hash(files[prefix + module_path(module)]),
+            )
+            for module in reached
         ]
         for relative, signature in entries:
             digest.update(relative.encode("utf-8"))
@@ -184,32 +164,6 @@ def _updates(table, found: Mapping[str, set[WeaverItemId]], current):
             f"  ON [t].{signature} = [m].[Old]\n"
             f"WHERE {scopes.predicate_for('[t]')};"
         )
-
-
-def _module_of(relative: str) -> tuple[str, ...]:
-    parts = relative.split("/")[2:]
-    return tuple(parts[:-1] + [parts[-1][:-3]])
-
-
-def _helper_targets(imports, current, available) -> tuple[tuple[str, ...], ...]:
-    found: set[tuple[str, ...]] = set()
-    package = current[:-1]
-    for imported in imports:
-        module = tuple(imported.module.split(".")) if imported.module else ()
-        if imported.level:
-            parents = imported.level - 1
-            if parents > len(package):
-                continue
-            base = package[: len(package) - parents] + module
-        else:
-            base = module
-        if base in available:
-            found.add(base)
-        for name in imported.names:
-            candidate = base + tuple(name.split("."))
-            if candidate in available:
-                found.add(candidate)
-    return tuple(sorted(found))
 
 
 __all__ = ["legacy_python_signatures", "upgrade_legacy_signatures"]

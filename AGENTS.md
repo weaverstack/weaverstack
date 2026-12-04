@@ -618,6 +618,22 @@ impact reaches is refreshed in place; one that a cut holds, or that stands
 directly on a cut object that is rebuilt, is refreshed too, so it reads the
 rebuilt object while impact stops.
 
+A Python document signs its own file only; a `lib/` helper is a runtime
+artefact signed by its own bytes, and no graph node. What a helper changes is
+the code its importers run, so a helper whose Registry row differs from its
+bytes, that has none, that `rebuild` names or that was removed makes every
+installed object running it a root, as though its own file had changed
+(`helper_reach`). Imports are read statically from every file of the item
+(`WeaverRepository.helper_imports`, which the 0.11 signature upgrade reads
+too), followed through other helpers, cycles included. A Python validation
+running a changed helper has its module redeployed, which sets its TestStatus
+Pending. The importer records the helper as its origin, and the dry run says
+`imports lib/dates.py, which changed`. A helper in `no_impact` is still
+deployed, and stops the import paths through it: an object every path reaches
+it by crosses that cut is held, and one reached another way, or changed
+itself, is rebuilt. An importer in `no_impact` is rebuilt, like a changed
+object, and impacts nothing.
+
 Freshness (`stale_through_shortcuts`) compares a pointer with its readers in
 other items only. A reader in the pointer's own item dated before it was kept
 deliberately, because a Build that refreshes a pointer either rebuilds every
@@ -627,8 +643,9 @@ Behind `Warehouse/_weaver` every reader is compared, because the pointer's age
 is all there is.
 
 `rebuild` and `no_impact` match `Schema.Object` names in the selected items as
-Load `--name` does (`weaver.selection.matching_objects`); a pattern naming
-nothing fails before any work. `--build-policy` (`build_bundle.policy`) is the
+Load `--name` does (`weaver.selection.matching_objects`), and a helper by its
+path in its item, `lib/dates.py`, or with the item,
+`Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any work. `--build-policy` (`build_bundle.policy`) is the
 same lists written in a YAML file. They combine with the flags and apply in
 full each time they are given. `resolve` turns them into `BuildDirectives`,
 which the plan's Build envelope freezes, so a bundle-only Build carries its

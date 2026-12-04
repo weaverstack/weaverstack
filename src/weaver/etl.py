@@ -494,6 +494,36 @@ def _lakehouse_artefacts(
     return tuple(artefacts)
 
 
+#: Where a ``lib/`` helper deploys: ``lib/dates.py`` -> ``_/Load/lib/dates.py``.
+HELPER_ROOT = f"{LOAD_ROOT}/lib"
+
+
+def helper_path(identity) -> str | None:
+    """A deployed Python helper's path within its item: ``lib/dates.py``.
+
+    ``None`` for any other identity, a data file under ``lib/`` included.
+    """
+
+    object_id = getattr(identity, "object_id", None)
+    if getattr(identity, "shape", None) != FILE_SHAPE or object_id is None:
+        return None
+    schema = object_id.schema
+    if schema != HELPER_ROOT and not schema.startswith(f"{HELPER_ROOT}/"):
+        return None
+    if not object_id.object.endswith(PYTHON_SUFFIX):
+        return None
+    return f"{schema[len(LOAD_ROOT) + 1 :]}/{object_id.object}"
+
+
+def helper_identity(item: WeaverItemId, path: str) -> WeaverDocumentId:
+    """The runtime artefact a helper at ``path`` within ``item`` deploys as."""
+
+    directory, _, name = f"{LOAD_ROOT}/{path}".rpartition("/")
+    return WeaverDocumentId(
+        item, ObjectId(schema=directory, object=name), shape=FILE_SHAPE
+    )
+
+
 def _file_artefact(
     item: WeaverItemId,
     relative: str,
@@ -700,6 +730,8 @@ __all__ = [
     "RuntimeArtefact",
     "PROCEDURE_TYPE",
     "has_deployable_source",
+    "helper_identity",
+    "helper_path",
     "item_generated_programmables",
     "item_bookmarkable_objects",
     "item_load_artefacts",

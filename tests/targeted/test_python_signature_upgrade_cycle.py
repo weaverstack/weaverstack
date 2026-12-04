@@ -3,12 +3,13 @@
 Before 0.12 a Python document's signature also covered the in-item ``lib/``
 helpers it imported, so one helper edit rebuilt every importer and everything
 beneath it. Each helper is already a runtime artefact signed by its own bytes,
-so a document now signs its own file only.
+so a document now signs its own file only, and a changed helper reaches its
+importers by impact instead.
 
 A catalogue built before then holds the combined values. The claims here are
 about the Build that meets one: an unchanged estate plans no physical work and
 rewrites the rows, a dry run shows nothing changed, and after it a helper edit
-redeploys the helper alone.
+rebuilds its importers by impact, as the combined signature did.
 
 The combined values below are what 0.11 recorded for this exact fixture,
 computed by that release's own code. They are the oracle, so the fixture's text
@@ -144,6 +145,7 @@ CUSTOMER_ID = WeaverDocumentId.parse("Lakehouse/Sales/Tables/DWG.Customer")
 SUMMARY_ID = WeaverDocumentId.parse("Lakehouse/Sales/Tables/DWG.Summary")
 REGION_ID = WeaverDocumentId.parse("Lakehouse/Sales/Tables/DWG.Region")
 DATES_MODULE = "Lakehouse/Sales/file:_/Load/lib/dates.py"
+CHECK_MODULE = "Lakehouse/Sales/file:_/Load/tests/DWG__CustomerCheck.py"
 
 RUNTIME_SOURCES = {
     table.name: ResolvedShortcutSource(
@@ -486,7 +488,9 @@ def test_a_helper_edited_since_the_0_11_build_rebuilds_its_importers_once(tmp_pa
 
 
 @weaver_test()
-def test_after_the_upgrade_a_helper_edit_redeploys_only_the_helper(tmp_path):
+def test_after_the_upgrade_a_helper_edit_rebuilds_its_importers_by_impact(tmp_path):
+    """The helper changed, not the documents: each importer is rebuilt by impact."""
+
     installed = estate(tmp_path / "installed")
     edited = estate(
         tmp_path / "edited", **{f"{ITEM}/lib/dates.py": DATES + "# revised\n"}
@@ -501,14 +505,44 @@ def test_after_the_upgrade_a_helper_edit_redeploys_only_the_helper(tmp_path):
 
     selection = build_metadata(bundle.plan).selection
     assert [str(identity) for identity in selection.impact.changed] == [DATES_MODULE]
-    assert selection.impact.impacted_descendants == ()
-    assert [str(identity) for identity in selection.selected_for_drop] == [DATES_MODULE]
-    assert selected(bundle) == [DATES_MODULE]
+    # Summary and the Test reach dates only through checks.
+    assert {str(identity) for identity in selection.impact.imported} == {
+        str(CUSTOMER_ID),
+        str(SUMMARY_ID),
+        CHECK_MODULE,
+    }
+    assert set(selected(bundle)) == {
+        str(CUSTOMER_ID),
+        str(SUMMARY_ID),
+        CHECK_MODULE,
+        DATES_MODULE,
+    }
+    assert selection.cause(CUSTOMER_ID) == "imports lib/dates.py, which changed"
+    assert selection.cause(SUMMARY_ID) == (
+        "imports lib/dates.py, which changed, through lib/checks.py"
+    )
+
+
+def _test_status(bundle, repository) -> list[dict]:
+    """The TestStatus rows this Build sets Pending before its physical work."""
+
+    from weaver.build_bundle.runtime_tables import runtime_state_establishment
+
+    return [
+        row
+        for established in runtime_state_establishment(
+            repository,
+            items=[item_id(ITEM)],
+            selected_for_build=build_metadata(bundle.plan).selection.selected_for_build,
+        )
+        if established.table == "TestStatus"
+        for row in established.rows
+    ]
 
 
 @weaver_test()
-def test_a_helper_edit_leaves_an_importing_validations_status(tmp_path):
-    """The accepted change: a Python validation is its own file, like a table."""
+def test_a_helper_edit_resets_an_importing_validations_status(tmp_path):
+    """Its module is redeployed, as when 0.11 signed the helper into it."""
 
     installed = estate(tmp_path / "installed")
     edited = estate(
@@ -522,13 +556,38 @@ def test_a_helper_edit_leaves_an_importing_validations_status(tmp_path):
         installed=installed,
     )
 
+    assert CHECK_MODULE in selected(bundle)
+    assert [
+        (row["schema_name"], row["object_name"], row["result"])
+        for row in _test_status(bundle, edited)
+    ] == [("DWG", "CustomerCheck", "pending")]
+
+
+@weaver_test()
+def test_a_cut_on_the_helper_leaves_an_importing_validations_status(tmp_path):
+    from weaver.build_bundle.policy import BuildRequest
+
+    installed = estate(tmp_path / "installed")
+    edited = estate(
+        tmp_path / "edited", **{f"{ITEM}/lib/checks.py": CHECKS + "# revised\n"}
+    )
+
+    bundle = generate_item_build_bundle(
+        edited,
+        bindings=_bindings(),
+        output=Location(str(tmp_path / "bundle")),
+        store=FilesystemStore(),
+        target_inventories=_inventories(installed),
+        catalogue=built_catalogue(installed, _bindings()),
+        catalogue_binding=WarehouseBinding(
+            ItemRef("Weaver_Control"), workspace_name=WORKSPACE
+        ),
+        shortcut_sources=RUNTIME_SOURCES,
+        request=BuildRequest.of(no_impact=[r"lib/checks\.py"]),
+    )
+
     assert selected(bundle) == ["Lakehouse/Sales/file:_/Load/lib/checks.py"]
-    assert not [
-        row
-        for established in build_metadata(bundle.plan).runtime_state_established
-        if established.table == "TestStatus"
-        for row in established.rows
-    ]
+    assert _test_status(bundle, edited) == []
 
 
 @weaver_test()

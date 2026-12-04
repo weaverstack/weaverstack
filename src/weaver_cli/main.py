@@ -571,10 +571,12 @@ def build_parser() -> argparse.ArgumentParser:
             "expression, though unchanged. A name is the full identity, such as "
             "Lakehouse/Sales/Tables/Sales.Order or Warehouse/Reporting/Sales.Order, "
             "or a shorter Tables/Schema.Object, Files/Schema.Object or "
-            "Schema.Object where that names one object. Their data is "
+            "Schema.Object where that names one object. A lib/ helper is named "
+            "by its path, such as lib/dates.py. Their data is "
             "dropped, and their readers are rebuilt too; the next load refills "
-            "them. Naming a Prohibit rebuild object here rebuilds it, after a "
-            "confirmation. Repeat to name more."
+            "them. A helper is deployed again and the objects that import it "
+            "are rebuilt. Naming a Prohibit rebuild object here rebuilds it, "
+            "after a confirmation. Repeat to name more."
         ),
     )
     build.add_argument(
@@ -585,10 +587,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Stop impact at the objects this regular expression names, written as "
             "--rebuild takes them. A changed "
-            "or rebuilt object brings down the installed objects that read it; "
+            "or rebuilt object brings down the installed objects that read it, "
+            "and a changed lib/ helper the objects that import it; "
             "one named here is kept as installed when impact reaches it, and is "
             "rebuilt without bringing down its readers when it changed itself. "
-            "Other paths still impact. Repeat to name more."
+            "A helper named here is still deployed, and the objects importing "
+            "it are kept. Other paths still impact. Repeat to name more."
         ),
     )
     build.add_argument(

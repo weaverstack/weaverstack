@@ -9,8 +9,9 @@ test asks it to.
 What a Build did is then applied to the estate from the facts its plan
 declared, never from what this module expects: each succeeded action's
 ``target_changes`` add or remove physical objects, the runtime-state payloads
-the ``runtime_state`` executor was handed write ``_.LoadStatus`` and
-``_.Bookmark`` rows, certification withdraws and publishes Registry rows as the envelope says, and a materialised mirror leaves
+the ``runtime_state`` executor was handed write ``_.LoadStatus``,
+``_.Bookmark`` and ``_.TestStatus`` rows, certification withdraws and
+publishes Registry rows as the envelope says, and a materialised mirror leaves
 ``_.Mirror``. The next Build reads what this one left.
 
 Data is a label per physical table or folder: ``loaded`` once :meth:`load`
@@ -32,6 +33,7 @@ from weaver.catalogue.tables import (
     MIRROR,
     REGISTRY,
     SUCCEEDED,
+    TEST_STATUS,
 )
 from weaver.catalogue.tables import table as catalogue_table
 from weaver.declaration.model import WeaverItemId
@@ -183,7 +185,7 @@ class Lifecycle:
         present = self.physical.get(CATALOGUE_TARGET, {}).get("tables", set())
         materialised = frozenset(
             table.name
-            for table in (*PROJECTED_TABLES, MIRROR, BOOKMARK, LOAD_STATUS)
+            for table in (*PROJECTED_TABLES, MIRROR, BOOKMARK, LOAD_STATUS, TEST_STATUS)
             if f"_.{table.name}" in present or table == MIRROR
         )
         return Catalogue(
@@ -534,6 +536,36 @@ class Lifecycle:
             }
             self._merge(LOAD_STATUS, {**scope, "result": SUCCEEDED})
             self._merge(BOOKMARK, {**scope, "bookmark_datetime": LOADED_BOOKMARK})
+
+    def tested(self, item: str, schema: str, name: str, result=SUCCEEDED) -> None:
+        """What a test run leaves for one validation: its TestStatus row."""
+
+        item_type, item_name = item.split("/")
+        self._merge(
+            TEST_STATUS,
+            {
+                "item_type": item_type,
+                "item_name": item_name,
+                "schema_name": schema,
+                "object_name": name,
+                "test_type": "test",
+                "result": result,
+            },
+        )
+
+    def test_status(self, item: str, schema: str, name: str) -> str | None:
+        """One validation's TestStatus result, as the catalogue holds it."""
+
+        item_type, item_name = item.split("/")
+        return next(
+            (
+                row.get("result")
+                for row in self.table_rows(TEST_STATUS.name)
+                if (row["item_type"], row["item_name"]) == (item_type, item_name)
+                and (row["schema_name"], row["object_name"]) == (schema, name)
+            ),
+            None,
+        )
 
     def content(self, target: str, area: str, name: str) -> str | None:
         return self.contents.get((target, area, name.casefold()))

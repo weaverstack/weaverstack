@@ -128,13 +128,16 @@ def build(
     ``dry_run`` returns the canonical plan without installation or target writes.
     It reads current target state and retains no deployable bundle.
 
-    A Build rebuilds what changed and every installed object that reads it.
-    ``rebuild`` names objects to drop and rebuild though unchanged, each a
-    regular expression over names in the selected items, written as ``load``
-    takes them: a full identity, or a shorter name that reaches one object;
-    naming a Prohibit rebuild object there is what overrides its protection.
+    A Build rebuilds what changed and every installed object that reads it,
+    or imports a ``lib/`` helper that changed, directly or through another
+    helper. ``rebuild`` names objects to drop and rebuild though unchanged,
+    each a regular expression over names in the selected items, written as
+    ``load`` takes them: a full identity, or a shorter name that reaches one
+    object; a helper is named by its path, ``lib/dates.py``. Naming a Prohibit
+    rebuild object there is what overrides its protection.
     ``no_impact`` names objects impact does not pass: one impact reaches is kept
-    as installed, and one that is itself rebuilt does not impact its readers.
+    as installed, and one that is itself rebuilt does not impact its readers. A
+    helper named there is still deployed, and what imports it is kept.
     ``build_policy`` is a YAML file, or the mapping it holds, with ``rebuild``
     and ``no_impact`` lists. They combine with the keywords, and apply in full
     every time they are given.
@@ -639,7 +642,11 @@ def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
         ("new", selection.impact.new),
         ("changed", selection.impact.changed),
         ("rebuild requested", selection.impact.requested),
-        ("dependency impacts", selection.impact.impacted_descendants),
+        ("helper impacts", selection.impact.imported),
+        (
+            "dependency impacts",
+            set(selection.impact.impacted_descendants) - set(selection.impact.imported),
+        ),
         ("prohibited", selection.prohibited),
         ("Prohibit rebuild overridden", selection.overridden),
         ("impact held", selection.impact.held),

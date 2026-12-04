@@ -50,6 +50,8 @@ NAME_LIMIT = 10
 
 DROPPED_DATA = "dropped_data"
 DROPPED_DEFINITION = "dropped_definition"
+#: Recorded run state, such as load progress and statuses, rather than data.
+DROPPED_STATE = "dropped_state"
 PRUNED = "pruned"
 CREATED = "created"
 UPDATED = "updated"
@@ -64,6 +66,7 @@ KEPT = "kept"
 CONSEQUENCES = {
     DROPPED_DATA: "Drop, data lost",
     DROPPED_DEFINITION: "Drop, definition only",
+    DROPPED_STATE: "Drop, run state",
     PRUNED: "Prune",
     CREATED: "Create",
     UPDATED: "Update",

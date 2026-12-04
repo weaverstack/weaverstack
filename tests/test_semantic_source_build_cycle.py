@@ -544,6 +544,7 @@ def test_declared_source_build_precedes_model_deployment(
     tmp_path, monkeypatch, failed_source
 ):
     from weaver.declaration.model import WeaverDocumentId
+    from weaver.errors import WeaverError
 
     root = source_project(tmp_path)
     (root / str(ITEM) / f"{ITEM.item_name}.tmdl").write_text(
@@ -620,7 +621,17 @@ def test_declared_source_build_precedes_model_deployment(
                         outcomes.extend(execute_each([group]))
                 return outcomes
 
+            execute_script = connection.execute_script
+
+            def faulting_alone(statement):
+                # A ready action with no other on its Warehouse runs alone.
+                if failed_source and statement == source_sql:
+                    injected.append(source_sql)
+                    raise WeaverError("source DDL refused")
+                return execute_script(statement)
+
             connection.execute_each = faulting
+            connection.execute_script = faulting_alone
             return connection
 
         monkeypatch.setattr(session, "sql_executor", source_connection)

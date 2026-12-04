@@ -22,6 +22,8 @@ from weaver.build_bundle.changes import apply_to
 from weaver.build_bundle.effects import (
     DATA_LOST,
     DEFINITION_ONLY,
+    LAST_REJECTS,
+    LAST_STAGING,
     MODEL_DATA,
     REBUILT,
     SCHEMA_WITH_TABLES,
@@ -283,6 +285,49 @@ def test_prune_leaves_out_weaver_machinery_but_not_what_was_written_by_hand():
 
 
 @weaver_test()
+def test_prune_names_what_a_load_left_behind():
+    """Build reconciles a load's rejects and staging away, and says so.
+
+    A name with the same suffix beside no managed object is the user's data.
+    """
+
+    target = bound_target(id="sales")
+    effects = []
+    render_lakehouse_inventory_prune(
+        target,
+        target_inventory(
+            target_id="sales",
+            schemas=("Raw",),
+            tables=(
+                "Raw.Reading_Reject",
+                "Raw.Reading_Staging",
+                "Raw.Old",
+                "Raw.Order_Staging",
+            ),
+            folder_schemas=("Raw",),
+            folders=("Raw.Landing_Reject", "Raw.Inbox_Reject"),
+        ),
+        _Managed(
+            schemas=frozenset({"raw"}),
+            folder_schemas=frozenset({"raw"}),
+            folders=frozenset({"raw.landing"}),
+            tables=frozenset({"raw.reading"}),
+            views=frozenset(),
+            declared_objects=frozenset({"raw.reading"}),
+        ),
+        {},
+        effects=effects,
+    )
+    assert grouped(effects, "sales") == {
+        (PRUNED, "table", LAST_REJECTS): ["Raw.Reading_Reject"],
+        (PRUNED, "table", LAST_STAGING): ["Raw.Reading_Staging"],
+        (PRUNED, "table", DATA_LOST): ["Raw.Old", "Raw.Order_Staging"],
+        (PRUNED, "folder", LAST_REJECTS): ["Raw.Landing_Reject"],
+        (PRUNED, "folder", DATA_LOST): ["Raw.Inbox_Reject"],
+    }
+
+
+@weaver_test()
 def test_left_out_counts_the_project_objects_only(tmp_path):
     """The full estate authors six objects; the catalogue and ``_`` are not its."""
 
@@ -322,9 +367,12 @@ def test_edited_estate_reads_as_the_shared_frame(tmp_path):
     assert "    2 tables, recreated empty for the next load to refill" in lines
     assert "    1 folder, recreated empty for the next load to refill" in lines
     assert "      Raw.CustomerCsv" in lines
-    # Weaver's `_` objects are machinery: never named, counted or summarised.
+    # Weaver's `_` objects are machinery: never named or grouped. One note
+    # counts the generated artefacts, because reinstalling them takes time.
     assert "_.Load" not in output and "_.Bookmark" not in output
-    assert "runtime" not in output and "Weaver" not in output
+    assert "runtime" not in output
+    mentions = [line for line in lines if "Weaver" in line]
+    assert mentions == ["Weaver also installs 7 generated load and test artefacts."]
     assert re.search(r"^  Drop, data lost +4$", output, re.MULTILINE)
     assert lines[-3:] == [
         "Run weaver build without --dry-run to apply this plan, "

@@ -205,14 +205,14 @@ def unbind_frame(plan: UnbindPlan, *, dry_run: bool = True) -> dict:
     """
 
     from ..catalogue.tables import HISTORY_TABLES
-    from ..dry_run import DROPPED_DATA, DROPPED_DEFINITION, KEPT
+    from ..dry_run import DROPPED_DATA, DROPPED_DEFINITION, DROPPED_STATE, KEPT
     from .wipe import REPORT
 
     history = {table.name for table in HISTORY_TABLES}
     counted = [
         *(
             {
-                "consequence": DROPPED_DATA if table in history else DROPPED_DEFINITION,
+                "consequence": DROPPED_DATA if table in history else DROPPED_STATE,
                 "kind": _RUNTIME_KINDS.get(table, "object"),
                 "count": rows,
                 **(
@@ -264,8 +264,14 @@ def unbind_frame(plan: UnbindPlan, *, dry_run: bool = True) -> dict:
             groups.append(
                 {
                     "consequence": DROPPED_DEFINITION,
-                    "text": f"its rows in {plan.catalogue}, with its load progress "
-                    "(the next load starts from scratch), load and test status",
+                    "text": f"its rows in {plan.catalogue}",
+                }
+            )
+            groups.append(
+                {
+                    "consequence": DROPPED_STATE,
+                    "text": "its load progress (the next load starts from "
+                    "scratch), load and test status",
                 }
             )
             groups.append(

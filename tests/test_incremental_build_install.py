@@ -199,7 +199,9 @@ def test_impact_classifies_new_changed_and_unchanged_documents(tmp_path):
         "impacted_descendants",
         "requested",
         "held",
+        "imported",
         "origins",
+        "through",
     }
 
 

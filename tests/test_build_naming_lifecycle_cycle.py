@@ -8,7 +8,8 @@ items.
 
 A name is the full identity (``Lakehouse/Sales/Tables/Sales.Order``), or a
 shorter ``Tables/Schema.Object``, ``Files/Schema.Object`` or ``Schema.Object``
-where that names one object. A shorter name that names more than one, in one
+where that names one object. A ``lib/`` helper is named by its path,
+``lib/helpers.py``, or with its item. A shorter name that names more than one, in one
 item or across items, is refused before any work, so a name never reaches
 further than the person writing it can see. A pattern over full names reaches
 every object it matches.
@@ -137,7 +138,7 @@ NODES = {
     ),
 }
 
-#: A helper module beside the Sales tables, which no name can reach.
+#: A helper module beside the Sales tables, named by its path in the item.
 HELPER = f"{SALES}/lib/helpers.py"
 
 
@@ -259,8 +260,8 @@ CASES = [
         refused=("no object in the selected items matches",),
     ),
     Case(
-        "helper-module-is-not-a-name",
-        no_impact=("lib/helpers.py",),
+        "helper-module-file-name-is-not-a-name",
+        no_impact=("helpers.py",),
         refused=("no object in the selected items matches --no-impact",),
     ),
     Case(
@@ -383,6 +384,12 @@ CASES = [
             ARCHIVE: {"rebuild requested": 1, "Prohibit rebuild overridden": 1},
             REPORTING: {"rebuild requested": 1, "dependency impacts": 1},
         },
+    ),
+    # --- a helper is named by its path, or with its item ------------------------
+    Case("helper-path-cut-on-an-unchanged-helper", no_impact=(r"lib/helpers\.py",)),
+    Case(
+        "helper-full-name-cut-on-an-unchanged-helper",
+        no_impact=(r"Lakehouse/Sales/lib/helpers\.py",),
     ),
     # --- cuts ---------------------------------------------------------------------
     Case(

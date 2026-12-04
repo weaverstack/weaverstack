@@ -16,6 +16,7 @@ from ..declaration.model import (
     parse_installed_identity,
 )
 from ..errors import BuildError
+from ..etl import helper_path
 from .policy import BuildDirectives
 
 
@@ -31,6 +32,12 @@ class Impact:
     may be unchanged. ``origins`` names, for each impacted descendant, the
     nearest root whose impact reached it. ``held`` are installed objects impact reached
     and a ``no_impact`` instruction kept: neither rebuilt nor passed through.
+
+    ``imported`` are installed objects rebuilt because they run a ``lib/``
+    helper that changed, through their own imports or a helper's. Each is a
+    root, as if its own file had changed; its origin is that helper, and
+    ``through`` names the helper it imports itself where that is another one.
+    A held object's origin, where it has one, is the cut that kept it.
     """
 
     new: tuple[WeaverDocumentId, ...]
@@ -38,7 +45,11 @@ class Impact:
     impacted_descendants: tuple[WeaverDocumentId, ...]
     requested: tuple[WeaverDocumentId, ...] = ()
     held: tuple[WeaverDocumentId, ...] = ()
+    imported: tuple[WeaverDocumentId, ...] = ()
     origins: Mapping[WeaverDocumentId, WeaverDocumentId] = field(
+        default_factory=dict, compare=False
+    )
+    through: Mapping[WeaverDocumentId, WeaverDocumentId] = field(
         default_factory=dict, compare=False
     )
 
@@ -55,12 +66,9 @@ class Impact:
             "impacted_descendants": [str(value) for value in self.impacted_descendants],
             "requested": [str(value) for value in self.requested],
             "held": [str(value) for value in self.held],
-            "origins": {
-                str(identity): str(origin)
-                for identity, origin in sorted(
-                    self.origins.items(), key=lambda pair: str(pair[0])
-                )
-            },
+            "imported": [str(value) for value in self.imported],
+            "origins": _mapped(self.origins),
+            "through": _mapped(self.through),
         }
 
     @classmethod
@@ -90,11 +98,26 @@ class Impact:
             held=tuple(
                 parse_installed_identity(value) for value in mapping.get("held", ())
             ),
-            origins={
-                parse_installed_identity(identity): parse_installed_identity(origin)
-                for identity, origin in (mapping.get("origins") or {}).items()
-            },
+            imported=tuple(
+                parse_installed_identity(value) for value in mapping.get("imported", ())
+            ),
+            origins=_parsed(mapping.get("origins")),
+            through=_parsed(mapping.get("through")),
         )
+
+
+def _mapped(values: Mapping) -> dict[str, str]:
+    return {
+        str(identity): str(other)
+        for identity, other in sorted(values.items(), key=lambda pair: str(pair[0]))
+    }
+
+
+def _parsed(mapping) -> dict:
+    return {
+        parse_installed_identity(identity): parse_installed_identity(other)
+        for identity, other in (mapping or {}).items()
+    }
 
 
 @dataclass(frozen=True)
@@ -165,6 +188,8 @@ class BuildSelection:
             reason = directives.label(identity, REBUILD)
         elif identity in self.impact.changed:
             reason = "changed"
+        elif identity in self.impact.imported:
+            reason = self._imports(identity)
         elif identity in self.impact.origins:
             reason = f"impact from {_shown(self.impact.origins[identity], identity)}"
         elif identity in self.impact.impacted:
@@ -176,10 +201,35 @@ class BuildSelection:
             return f"{reason}; impact stops here by {cut}"
         return reason
 
+    def _imports(self, identity) -> str:
+        """Why an object that runs a changed helper is rebuilt."""
+
+        from .policy import REBUILD
+
+        helper = self.impact.origins[identity]
+        if helper in self.impact.changed:
+            how = "which changed"
+        elif helper in self.impact.new:
+            how = "which is new"
+        elif helper in self.impact.requested:
+            how = f"rebuilt by {self.directives.label(helper, REBUILD)}"
+        else:
+            how = "which was removed"
+        reason = f"imports {_shown(helper, identity)}, {how}"
+        through = self.impact.through.get(identity)
+        if through is not None:
+            reason += f", through {_shown(through, identity)}"
+        return reason
+
 
 def _shown(identity, beside) -> str:
     """``identity`` as a person reads it beside ``beside``: short in one item."""
 
+    from ..etl import helper_path
+
+    helper = helper_path(identity)
+    if helper is not None:
+        return helper if identity.item == beside.item else f"{identity.item}/{helper}"
     object_id = getattr(identity, "object_id", None)
     if object_id is not None and identity.item == beside.item:
         return object_id.qualified
@@ -344,6 +394,15 @@ def determine_impact(
     a kept one is reported as impacted, for the caller to keep. A ``no_impact``
     object that changed or was named in ``rebuild`` is rebuilt, and its readers
     are not impacted.
+
+    A ``lib/`` helper is not a graph node; what it changes is the code its
+    importers run. A helper whose Registry row differs from its bytes, that
+    has none, that ``rebuild`` names or that was removed makes every installed
+    object running it, by its own imports or a helper's, a root as though its
+    own file had changed (:func:`helper_reach`). A Python validation running
+    it has its module redeployed, which resets its status. A helper in
+    ``no_impact`` stops the import paths through it, and an object only a
+    cut helper kept from impact is held.
     """
 
     selected_set = set(selected)
@@ -367,7 +426,31 @@ def determine_impact(
     requested = set(rebuild) & selected_set & existing
     no_impact = set(no_impact) & selected_set
     stops = no_impact | (set(kept) - requested)
-    rebuilt = changed | requested
+    items = {identity.item for identity in selected_set}
+    helpers = {identity for identity in selected_set if helper_path(identity)}
+    reach, cut_off = helper_reach(
+        repository,
+        roots={
+            identity
+            for identity in helpers
+            if installed.get(identity) != declared[identity] or identity in requested
+        }
+        | {
+            identity
+            for identity in registered
+            if identity.item in items
+            and identity not in selected_set
+            and helper_path(identity)
+        },
+        cut=no_impact & helpers,
+    )
+    runs = _running(repository, selected_set)
+    imported = {
+        runs[document]: found
+        for document, found in reach.items()
+        if runs.get(document) in existing and runs[document] not in changed | requested
+    }
+    rebuilt = changed | requested | set(imported)
     stale = {
         identity
         for identity in stale_consumers
@@ -377,6 +460,15 @@ def determine_impact(
     # holds it like any other object impact reaches.
     held = (stale & no_impact) - rebuilt
     stale -= held
+    # What only a cut helper keeps from impact is held by that cut.
+    kept_by_cut = {
+        document: found.origin
+        for document, found in cut_off.items()
+        if runs.get(document) == document
+        and document in existing
+        and document not in rebuilt
+    }
+    held |= set(kept_by_cut)
 
     # Selected models deploy even when their effective signatures are equal.
     roots = (
@@ -389,7 +481,9 @@ def determine_impact(
         }
     )
     impacted = set(roots)
-    origins: dict[WeaverDocumentId, WeaverDocumentId] = {}
+    origins: dict[WeaverDocumentId, WeaverDocumentId] = {
+        identity: found.origin for identity, found in imported.items()
+    }
     graph = repository.dependency_graph
     if graph is not None:
         by_text = {str(identity): identity for identity in selected_set}
@@ -419,14 +513,135 @@ def determine_impact(
                 if descendant not in roots:
                     origins.setdefault(descendant, root)
 
+    held -= impacted
+    for identity, origin in kept_by_cut.items():
+        if identity in held:
+            origins[identity] = origin
     return Impact(
         new=_ordered(new),
         changed=_ordered(changed),
         impacted_descendants=_ordered(impacted - changed - requested),
         requested=_ordered(requested),
-        held=_ordered(held - impacted),
+        held=_ordered(held),
+        imported=_ordered(imported),
         origins=origins,
+        through={
+            identity: found.through
+            for identity, found in imported.items()
+            if found.through is not None
+        },
     )
+
+
+@dataclass(frozen=True)
+class HelperReach:
+    """How one Python document reaches a helper: ``origin``, through ``through``.
+
+    ``through`` is the helper the document imports itself, where that is not
+    ``origin``.
+    """
+
+    origin: WeaverDocumentId
+    through: WeaverDocumentId | None = None
+
+
+def helper_reach(
+    repository: WeaverRepository,
+    *,
+    roots: Iterable[WeaverDocumentId],
+    cut: Iterable[WeaverDocumentId] = (),
+) -> tuple[dict[WeaverDocumentId, HelperReach], dict[WeaverDocumentId, HelperReach]]:
+    """Which Python documents run each root helper, and which only a cut stops.
+
+    ``roots`` and ``cut`` are deployed helper identities; a root the
+    repository no longer holds is a removed helper, reached by whoever still
+    imports it. Imports are followed backwards from each root, through every
+    helper of its item, so a document importing a helper that imports a root
+    runs it too. A path ends at a helper in ``cut``: the first result holds
+    the documents some uncut path reaches, the second those that every path
+    reaching them crosses a cut, with that cut as origin.
+
+    A document reached from several roots takes the nearest, by imports
+    between them, then by name.
+    """
+
+    from collections import deque
+
+    from ..declaration.helpers import module_path
+    from ..etl import helper_identity
+
+    cut = set(cut)
+    index = repository.helper_imports
+    best: dict[WeaverDocumentId, tuple[tuple[int, str], HelperReach]] = {}
+    stopped: dict[WeaverDocumentId, tuple[tuple[int, str], HelperReach]] = {}
+    by_item: dict[WeaverItemId, list[WeaverDocumentId]] = {}
+    for root in roots:
+        by_item.setdefault(root.item, []).append(root)
+
+    def module(identity) -> tuple[str, ...]:
+        return tuple(helper_path(identity)[: -len(".py")].split("/"))
+
+    for item in sorted(by_item, key=str):
+        present = set(index.helpers.get(item, {}))
+        removed = [
+            module(root) for root in by_item[item] if module(root) not in present
+        ]
+        importers = index.imported_by(item, removed=removed)
+        for root in sorted(by_item[item], key=str):
+            start = module(root)
+            blocker = root if root in cut else None
+            queue = deque([(start, blocker, 0)])
+            seen = {(start, blocker is None)}
+            while queue:
+                current, blocker, depth = queue.popleft()
+                imported = helper_identity(item, module_path(current))
+                for importer in importers.get(current, ()):
+                    if isinstance(importer, tuple):
+                        helper = helper_identity(item, module_path(importer))
+                        after = blocker or (helper if helper in cut else None)
+                        state = (importer, after is None)
+                        if state not in seen:
+                            seen.add(state)
+                            queue.append((importer, after, depth + 1))
+                        continue
+                    origin = root if blocker is None else blocker
+                    found = HelperReach(
+                        origin, None if imported == origin else imported
+                    )
+                    chosen = best if blocker is None else stopped
+                    key = (depth, str(root))
+                    if importer not in chosen or key < chosen[importer][0]:
+                        chosen[importer] = (key, found)
+    reached = {document: found for document, (_, found) in best.items()}
+    return reached, {
+        document: found
+        for document, (_, found) in stopped.items()
+        if document not in reached
+    }
+
+
+def _running(
+    repository: WeaverRepository, selected: set[WeaverDocumentId]
+) -> dict[WeaverDocumentId, WeaverDocumentId]:
+    """The selected object a Build rebuilds when each Python document's code changes.
+
+    A table or folder is its own; a validation, which Build only deploys, is
+    the module it compiles to.
+    """
+
+    from ..etl import runtime_artefacts
+
+    validations = {
+        artefact.origin: artefact.identity
+        for artefact in runtime_artefacts(repository)
+        if artefact.is_validation and artefact.origin is not None
+    }
+    found = {}
+    for identity in repository.helper_imports.documents:
+        target = validations.get(identity, identity)
+        if target in selected:
+            found[identity] = target
+    return found
 
 
 def relinked_pointers(
@@ -458,7 +673,9 @@ def relinked_pointers(
         return found
     by_text = {str(identity): identity for identity in selected}
     impacted = set(impact.impacted)
-    cut_roots = (set(impact.changed) | set(impact.requested)) & set(no_impact)
+    cut_roots = (
+        set(impact.changed) | set(impact.requested) | set(impact.imported)
+    ) & set(no_impact)
     for root in sorted(cut_roots, key=str):
         if str(root) not in graph:
             continue

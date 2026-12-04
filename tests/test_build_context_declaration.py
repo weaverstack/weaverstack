@@ -382,8 +382,9 @@ def test_build_reports_selection_after_the_bundle_and_before_installation(
     )
     bundle = types.SimpleNamespace(
         plan=types.SimpleNamespace(
-            build_envelope={"selection": selection.to_mapping()}
+            build_envelope={"selection": selection.to_mapping()}, targets=()
         ),
+        effects=(),
         bundle_id="bundle-1",
         location=Location(str(tmp_path / "bundle")),
     )
@@ -722,3 +723,63 @@ def test_a_repository_error_is_reported_before_any_fabric_call(tmp_path, monkeyp
             catalogue="Warehouse/Weaver",
             environment="WeaverEnv",
         )
+
+
+@weaver_test()
+def test_an_item_whose_build_only_prunes_is_not_up_to_date():
+    import types
+
+    from weaver.build_bundle import (
+        BuildSelection,
+        Impact,
+        ItemBinding,
+        ItemBindings,
+        LakehouseBinding,
+    )
+    from weaver.build_bundle.effects import PlannedEffect
+    from weaver.declaration.model import WeaverItemId
+    from weaver.dry_run import KEPT, PRUNED
+    from weaver.operations.build import _pruned_by_item, _selection_lines
+    from weaver.targets import ItemRef
+
+    sales = WeaverItemId.parse("Lakehouse/Sales")
+    stock = WeaverItemId.parse("Lakehouse/Inventory")
+    bundle = types.SimpleNamespace(
+        plan=types.SimpleNamespace(
+            targets=(
+                types.SimpleNamespace(
+                    id="t1", logical_item_type="Lakehouse", logical_item_name="Sales"
+                ),
+                types.SimpleNamespace(
+                    id="t2",
+                    logical_item_type="Lakehouse",
+                    logical_item_name="Inventory",
+                ),
+            )
+        ),
+        effects=(
+            PlannedEffect("t1", PRUNED, "table", "Sales.Old"),
+            PlannedEffect("t1", PRUNED, "view", "Sales.OldView"),
+            PlannedEffect("t2", KEPT, "table", "Inventory.Stock"),
+        ),
+    )
+    bindings = ItemBindings(
+        tuple(
+            ItemBinding(
+                item, LakehouseBinding(ItemRef(f"{i}_LH"), workspace_name="Analytics")
+            )
+            for i, item in enumerate((sales, stock))
+        )
+    )
+
+    pruned = _pruned_by_item(bundle)
+    lines = _selection_lines(
+        BuildSelection(Impact((), (), ()), (), (), ()), bindings, pruned=pruned
+    )
+
+    assert pruned == {sales: 2}
+    assert lines[1:] == (
+        "  Lakehouse/Sales",
+        "    pruned                  2",
+        "  Lakehouse/Inventory       up to date",
+    )

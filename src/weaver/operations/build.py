@@ -422,6 +422,7 @@ def _run_build(
                         bundle.plan.build_envelope["selection"]
                     ),
                     requested_bindings,
+                    pruned=_pruned_by_item(bundle),
                 )
             )
         return BuildResult(
@@ -473,6 +474,7 @@ def _run_build(
                         bundle.plan.build_envelope["selection"]
                     ),
                     requested_bindings,
+                    pruned=_pruned_by_item(bundle),
                 )
             )
         with session.step("Install"):
@@ -516,7 +518,32 @@ def _keep_report(report) -> str:
     return path.as_posix()
 
 
-def _selection_lines(selection, bindings) -> tuple[str, ...]:
+def _pruned_by_item(bundle) -> dict:
+    """How many objects the Build prunes in each item, as its dry run counts them."""
+
+    from ..declaration.model import WeaverItemId
+    from ..dry_run import PRUNED
+
+    items = {
+        target.id: WeaverItemId(target.logical_item_type, target.logical_item_name)
+        for target in bundle.plan.targets
+        if target.logical_item_type
+    }
+    pruned: dict = {}
+    for effect in bundle.effects:
+        item = items.get(effect.target_id)
+        if effect.consequence == PRUNED and item is not None:
+            pruned[item] = pruned.get(item, 0) + 1
+    return pruned
+
+
+def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
+    """What the Build selected and prunes in each item.
+
+    Prune is its own category, as in the dry run: an item is up to date only
+    when the Build neither selects nor prunes anything in it.
+    """
+
     from ..catalogue.builtin import BUILTIN_ITEM
 
     categories = (
@@ -543,6 +570,7 @@ def _selection_lines(selection, bindings) -> tuple[str, ...]:
             (label, sum(identity.item == binding.item for identity in identities))
             for label, identities in categories
         ]
+        counted.append(("pruned", (pruned or {}).get(binding.item, 0)))
         counted = [(label, count) for label, count in counted if count]
         lines.append(f"  {display}" if counted else f"  {display:<{width}}up to date")
         lines.extend(f"    {label:<24}{count}" for label, count in counted)

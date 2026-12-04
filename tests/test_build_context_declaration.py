@@ -761,6 +761,7 @@ def test_a_long_selection_label_keeps_its_count_apart():
     assert len({line.rindex(" ") for line in lines}) == 1
 
 
+@weaver_test()
 def test_an_item_whose_build_only_prunes_is_not_up_to_date():
     import types
 

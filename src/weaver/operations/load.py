@@ -700,6 +700,12 @@ def _mirrored_behind(assessment, workspace) -> tuple:
     )
 
 
+def run_step(dry_run) -> str:
+    """The step a run's dispatch shows. A dry run dispatches nothing."""
+
+    return "Plan the run" if dry_run else "Execute"
+
+
 def load_runner(session, workspace, state, request):
     """The Runner for a load, for the Session that executes it."""
 
@@ -731,7 +737,7 @@ def execute_load(session, *, workspace, runner, started) -> LoadRunReport:
             runner.state, workspace, task_type=TASK_TYPE, session=session
         )
     )
-    with session.step("Execute"):
+    with session.step(run_step(runner.request.dry_run)):
         result = runner.run(
             session=session,
             dispatch=dispatch_primitive,

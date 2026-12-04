@@ -65,6 +65,7 @@ from .effects import (
     SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
     PlannedEffect,
+    leftover_of,
 )
 from .models import (
     PRUNE_FOLDER,
@@ -107,13 +108,20 @@ _RUNTIME_REFERENCES = frozenset(
 
 
 def _pruned(
-    effects: list | None, target, kind: str, name: str, detail: str | None
+    effects: list | None,
+    target,
+    kind: str,
+    name: str,
+    detail: str | None,
+    owners: frozenset[str] = frozenset(),
 ) -> None:
     """Record what prune removes, unless it is Weaver's own machinery.
 
     Weaver's ``_`` schema, its runtime Files tree and the runtime tables an item
     presents are rebuilt by Weaver and mean nothing to a person. Anything else
-    under ``_``, such as a procedure written by hand, is listed.
+    under ``_``, such as a procedure written by hand, is listed. ``owners`` are
+    the managed objects of this kind, beside which a load leaves its rejects and
+    staging.
     """
 
     if effects is None:
@@ -125,6 +133,8 @@ def _pruned(
         or (kind in ("table", "view") and folded in _RUNTIME_REFERENCES)
     )
     if not machinery:
+        if detail == DATA_LOST and kind in ("table", "folder"):
+            detail = leftover_of(name, owners) or detail
         effects.append(PlannedEffect(target.id, PRUNED, kind, name, detail))
 
 
@@ -660,7 +670,7 @@ def render_warehouse_inventory_prune(
                 )
             )
             changes.append(removed(TABLE_KIND, qualified, actions[-1].id))
-            _pruned(effects, target, "table", qualified, DATA_LOST)
+            _pruned(effects, target, "table", qualified, DATA_LOST, managed.tables)
     for qualified in inventory.procedures:
         folded = qualified.casefold()
         if folded not in managed.procedures and folded not in _FIXED_PROCEDURES:
@@ -784,6 +794,7 @@ def render_lakehouse_inventory_prune(
                 "table",
                 qualified,
                 _lost_unless(qualified, inventory.shortcut_tables),
+                managed.tables,
             )
     for schema in inventory.folder_schemas:
         if schema.casefold() not in managed.folder_schemas:
@@ -804,6 +815,7 @@ def render_lakehouse_inventory_prune(
                 "folder",
                 qualified,
                 _lost_unless(qualified, inventory.shortcut_folders),
+                managed.folders,
             )
     for schema in inventory.schemas:
         if schema.casefold() in orphan_schemas:

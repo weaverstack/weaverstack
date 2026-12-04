@@ -98,6 +98,10 @@ class BuildPreview(ReportAlias):
         return self.summary()
 
 
+#: The stage that installs the load and test artefacts Weaver generates.
+RUNTIME_STAGE = "install runtime artefacts"
+
+
 def plan_frame(preview: BuildPreview) -> dict:
     """The shared dry-run structure for a Build preview."""
 
@@ -107,11 +111,33 @@ def plan_frame(preview: BuildPreview) -> dict:
         preview.plan.execution.workspace_name,
         no_op=preview.no_op,
         left_out=preview.left_out,
+        runtime=runtime_installs(preview.plan),
+    )
+
+
+def runtime_installs(plan) -> int:
+    """How many generated load and test artefacts the plan installs.
+
+    They are Weaver's, so they emit no effect, but a Build that reinstalls
+    hundreds of them takes visibly longer than its effects suggest.
+    """
+
+    return sum(
+        1
+        for sequence, _batch, action in plan.actions()
+        if sequence.description == RUNTIME_STAGE
+        and not action.id.startswith("runtime-remove-")
     )
 
 
 def effects_frame(
-    effects, targets, workspace: str | None, *, no_op: bool, left_out: int = 0
+    effects,
+    targets,
+    workspace: str | None,
+    *,
+    no_op: bool,
+    left_out: int = 0,
+    runtime: int = 0,
 ) -> dict:
     """Group the planner's ``effects`` by item into :mod:`weaver.dry_run`'s frame.
 
@@ -162,6 +188,11 @@ def effects_frame(
             }
         )
     notes = []
+    if runtime:
+        notes.append(
+            f"Weaver also installs {runtime} generated load and test "
+            f"{'artefact' if runtime == 1 else 'artefacts'}."
+        )
     if left_out:
         notes.append(
             f"{left_out} {'object' if left_out == 1 else 'objects'} "

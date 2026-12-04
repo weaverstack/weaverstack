@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
+from urllib.parse import unquote
 
 from ..dry_run import DryRunText
 from ..errors import CommandError, ConfigError
@@ -510,8 +511,6 @@ def _existing_targets(opened, base, name: str):
 
 
 def _is_dashboard(opened, base, model) -> bool:
-    from urllib.parse import unquote
-
     from ..semantic_models.definition import decode_parts
 
     definition = opened.semantic_model(model.name, workspace=base).get_definition(
@@ -640,8 +639,9 @@ def export_catalogue_dashboard(
     ``path`` is a local folder or a OneLake ``abfss://`` location; it receives
     ``index.html`` and one file per page, linked to each other, which open
     without Fabric. The data is read from the Dashboard model as it is now. Each
-    page is joined from its data sections here, so no page is limited by the
-    length of one DAX text value. ``name`` defaults to ``catalogue_dashboard:``.
+    page is joined from its data sections here, and a section longer than one
+    DAX text value is read row by row from its deployed expression, so no page
+    is limited by DAX's text length. ``name`` defaults to ``catalogue_dashboard:``.
     """
 
     from ..dashboard_model import page_measures
@@ -677,10 +677,12 @@ def export_catalogue_dashboard(
                     )
                 model = opened.semantic_model(name, workspace=base)
                 renderer = _measure_value(opened, base, model, name, "Renderer")
-            values = {}
+            values, deployed = {}, {}
             for section in dict.fromkeys(s for p in pages for s in p.sections):
                 with opened.step("Read the page data", section):
-                    values[section] = _measure_value(opened, base, model, name, section)
+                    values[section] = _section_value(
+                        opened, base, model, name, section, deployed
+                    )
             store = (
                 opened.transport_store(base)
                 if destination.is_url
@@ -719,6 +721,42 @@ def export_catalogue_dashboard(
     )
 
 
+#: How Power BI refuses a text value longer than DAX holds.
+_TOO_LONG = "exceeds the maximum allowable length"
+
+
+def _section_value(opened, base, model, name: str, section: str, deployed) -> str:
+    """A data section's text, read row by row when it is too long for DAX.
+
+    ``deployed`` caches the deployed model's measure expressions, read once.
+    """
+
+    from ..dashboard_model import measure_expressions, section_in_parts
+    from ..fabric.client import FabricError
+    from ..semantic_models.definition import decode_parts
+
+    try:
+        return _measure_value(opened, base, model, name, section)
+    except FabricError as error:
+        if _TOO_LONG not in str(error):
+            raise
+    if not deployed:
+        definition = opened.semantic_model(name, workspace=base).get_definition(
+            format="TMDL"
+        )
+        table, _ = _FINGERPRINT
+        for path, data in decode_parts(definition).items():
+            if unquote(path) == f"definition/tables/{table}.tmdl":
+                deployed.update(measure_expressions(data.decode("utf-8")))
+    if section not in deployed:
+        raise CommandError(
+            f"Catalogue Dashboard {name} has no measure {section}. Deploy it again "
+            "with weaver catalogue-dashboard."
+        )
+    with opened.substep("Read the data row by row", section):
+        return section_in_parts(deployed[section], model.query_dax)
+
+
 def _measure_value(opened, base, model, name: str, measure: str) -> str:
     """One measure's text, or a refusal naming a model that is no Dashboard."""
 
@@ -727,7 +765,9 @@ def _measure_value(opened, base, model, name: str, measure: str) -> str:
     quoted = measure.replace("]", "]]")
     try:
         rows = model.query_dax(f'EVALUATE ROW("v", [{quoted}])')
-    except FabricError:
+    except FabricError as error:
+        if _TOO_LONG in str(error):
+            raise
         if not _is_dashboard(
             opened,
             base,

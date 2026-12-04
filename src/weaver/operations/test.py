@@ -16,7 +16,7 @@ from ..catalogue.state import READABLE_TABLES
 from ..catalogue.tables import LOAD_STATUS, TEST_STATUS
 from ..declaration.model import WeaverItemId
 from ..errors import CommandError
-from ..selection import matching, name_patterns
+from ..selection import known_names, matching, name_patterns
 from ..targets import lakehouse_names
 from ..test_report import (
     FAILED,
@@ -509,8 +509,9 @@ def execute_source_test(
     concurrency=None,
 ) -> ValidationRunReport:
     from ..test_file import source_validation_nodes
+    from .load import run_step
 
-    with session.step("Execute"):
+    with session.step(run_step(dry_run)):
         nodes = source_validation_nodes(
             session,
             workspace=workspace,
@@ -533,13 +534,18 @@ def _named(validations, names: Sequence[str]):
     patterns = name_patterns(names, error=CommandError)
     if not patterns:
         return validations
-    known = ", ".join(sorted(each.qualified for each in validations)) or "none"
     return matching(
         patterns,
         validations,
         name=lambda validation: validation.qualified,
         unmatched=lambda text: CommandError(
-            f"no validation to run matches '{text}'. Validations: {known}"
+            f"no validation to run matches '{text}'. "
+            + known_names(
+                text,
+                (each.qualified for each in validations),
+                listing="the JSON of a test dry run",
+                where="in the project",
+            )
         ),
     )
 
@@ -556,7 +562,7 @@ def execute_test(session, *, workspace, runner, started) -> ValidationRunReport:
     """Execute a planned test run and record what it found, where ``session`` runs."""
 
     from ..run.runner import Lanes
-    from .load import open_run_records
+    from .load import open_run_records, run_step
 
     record = (
         None
@@ -565,7 +571,7 @@ def execute_test(session, *, workspace, runner, started) -> ValidationRunReport:
             runner.state, workspace, task_type=TASK_TYPE, session=session
         )
     )
-    with session.step("Execute"):
+    with session.step(run_step(runner.request.dry_run)):
         result = runner.run(
             session=session,
             # Return diagnostics only for validations selected by name.

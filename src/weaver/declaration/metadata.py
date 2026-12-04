@@ -75,6 +75,23 @@ STABILITY_ROWS = "Stability row threshold"
 #: tolerance refuses any rejected row whatever is declared.
 REJECT_THRESHOLD = "Reject percentage threshold"
 
+#: What a failure of this object (an error, or a refusal at any threshold) does
+#: to the rest of the run. ``continue``: its dependants run on its last
+#: published state. ``block``: everything beneath it is left out of the run, and
+#: independent branches continue. ``stop``: no new work starts anywhere in the
+#: run. Undeclared, the object takes the run's own choice: ``continue`` when the
+#: run is fault tolerant, ``stop`` otherwise. A run without fault tolerance
+#: stops on any failure, whatever is declared.
+FAULT_TOLERANCE = "Fault tolerance"
+FAULT_TOLERANCE_CONTINUE = "continue"
+FAULT_TOLERANCE_BLOCK = "block"
+FAULT_TOLERANCE_STOP = "stop"
+FAULT_TOLERANCE_VALUES = (
+    FAULT_TOLERANCE_CONTINUE,
+    FAULT_TOLERANCE_BLOCK,
+    FAULT_TOLERANCE_STOP,
+)
+
 #: Whether Weaver installs a load for this table. True unless declared otherwise.
 #:
 #: A table declaring ``false`` is one something other than a load populates.
@@ -127,7 +144,8 @@ _DATA_OBJECT_KEYS = (
 _VALIDATION_KEYS = DOCUMENT_KEYS | DEPENDENCY_KEYS
 
 _KIND_KEYS = {
-    FOLDER: _DATA_OBJECT_KEYS | {"File key", "Incremental", REJECT_THRESHOLD},
+    FOLDER: _DATA_OBJECT_KEYS
+    | {"File key", "Incremental", REJECT_THRESHOLD, FAULT_TOLERANCE},
     TABLE: _DATA_OBJECT_KEYS
     | {
         "Schema",
@@ -140,12 +158,14 @@ _KIND_KEYS = {
         "Delta minReaderVersion",
         "Delta minWriterVersion",
         "Comparison columns",
+        "Comparison exclusions",
         "Incremental",
         HAS_LOAD_PROCEDURE,
         DELETE_THRESHOLD,
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
         REJECT_THRESHOLD,
+        FAULT_TOLERANCE,
     },
     # A view's keys are logical: it stores no rows, so they describe the shape of
     # the result rather than constraining storage. They are declared so the model
@@ -185,7 +205,7 @@ _RETIRED_KEYS = {
 # Multiple independent columns are a YAML list. A column set, meaning one key or
 # one comparison tuple, is comma-separated.
 _LIST_KEYS = {"Not null"}
-_SET_KEYS = {"Primary key", "Comparison columns"}
+_SET_KEYS = {"Primary key", "Comparison columns", "Comparison exclusions"}
 
 _REFERENCE = re.compile(r"^\$([^\[\]$]+?)(?:\[([^\[\]$]+)\])?$")
 
@@ -450,6 +470,9 @@ class WeaverDocument:
     declared_not_null: tuple[str, ...] = ()
     identity: str | None = None
     declared_comparison_columns: tuple[str, ...] = ()
+    #: Columns left out of change detection. They are still written whenever a
+    #: row is written; only a change confined to them does not count as one.
+    declared_comparison_exclusions: tuple[str, ...] = ()
     delete_threshold: int = DEFAULT_DELETE_THRESHOLD
     update_threshold: int = DEFAULT_UPDATE_THRESHOLD
     stability_rows: int = DEFAULT_STABILITY_ROWS
@@ -457,6 +480,9 @@ class WeaverDocument:
     is_incremental: bool = False
     #: See :data:`REJECT_THRESHOLD`.
     reject_threshold: int = DEFAULT_REJECT_THRESHOLD
+    #: ``continue``, ``block`` or ``stop``, or ``None`` to take the run's
+    #: choice; see :data:`FAULT_TOLERANCE`.
+    fault_tolerance: str | None = None
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
@@ -564,8 +590,11 @@ class WeaverDocument:
     def comparison_columns(self) -> tuple[str, ...]:
         """Columns whose change drives an upsert.
 
-        Defaults to every declared non-key column. Naming a narrower set makes
-        the comparison cheaper when a watermark column already implies change.
+        Defaults to every declared non-key column, less any Comparison
+        exclusions. Naming a narrower set makes the comparison cheaper when a
+        watermark column already implies change. Empty for a table whose columns
+        Weaver learns at build, where the load applies the same rule to the
+        target's columns.
         """
 
         if self.declared_comparison_columns:
@@ -573,7 +602,9 @@ class WeaverDocument:
         return tuple(
             column.name
             for column in self.schema
-            if column.name not in self.primary_key and not column.is_audit
+            if column.name not in self.primary_key
+            and column.name not in self.declared_comparison_exclusions
+            and not column.is_audit
         )
 
 
@@ -703,6 +734,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
     has_load_procedure = _parse_flag_with_default(
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
+    fault_tolerance = _parse_fault_tolerance(loaded)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -728,6 +760,9 @@ def parse_document(text: str, *, language: str) -> SesDocument:
     comparison = _parse_column_set(
         loaded.get("Comparison columns"), "Comparison columns"
     )
+    exclusions = _parse_column_set(
+        loaded.get("Comparison exclusions"), "Comparison exclusions"
+    )
     column_notes = _parse_column_notes(loaded.get("Column notes"))
 
     _validate_columns(
@@ -739,6 +774,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         declared_not_null=declared_not_null,
         identity=identity,
         comparison=comparison,
+        exclusions=exclusions,
         notes=column_notes,
     )
 
@@ -747,6 +783,17 @@ def parse_document(text: str, *, language: str) -> SesDocument:
             raise MetadataError(
                 "Comparison columns require a Primary key. Declare Primary key or "
                 "remove Comparison columns"
+            )
+        if exclusions and not primary_key:
+            raise MetadataError(
+                "Comparison exclusions require a Primary key. Declare Primary key "
+                "or remove Comparison exclusions"
+            )
+        if comparison and exclusions:
+            raise MetadataError(
+                "Comparison columns and Comparison exclusions are both declared. "
+                "Keep Comparison columns to name every compared column, or "
+                "Comparison exclusions to compare every other non-key column"
             )
         # A Python table's authored module is its load, so there is no separate
         # artefact to decline. Declaring a table only something else populates
@@ -779,12 +826,14 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         declared_not_null=declared_not_null,
         identity=identity,
         declared_comparison_columns=comparison,
+        declared_comparison_exclusions=exclusions,
         delete_threshold=delete_threshold,
         update_threshold=update_threshold,
         stability_rows=stability_rows,
         file_keys=file_keys,
         is_incremental=is_incremental,
         reject_threshold=reject_threshold,
+        fault_tolerance=fault_tolerance,
         has_load_procedure=has_load_procedure,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
@@ -1176,6 +1225,17 @@ def _parse_flag_with_default(raw: dict[str, Any], key: str, *, default: bool) ->
     return _parse_bool(raw[key], key)
 
 
+def _parse_fault_tolerance(raw: dict[str, Any]) -> str | None:
+    if FAULT_TOLERANCE not in raw:
+        return None
+    value = raw[FAULT_TOLERANCE]
+    if not isinstance(value, str) or value not in FAULT_TOLERANCE_VALUES:
+        raise MetadataError(
+            f"{FAULT_TOLERANCE} must be continue, block or stop, got {value!r}"
+        )
+    return value
+
+
 def _parse_column_set(value: Any, key: str) -> tuple[str, ...]:
     """A column set is comma-separated: one key, one comparison tuple."""
 
@@ -1418,6 +1478,7 @@ def _validate_columns(
     declared_not_null: tuple[str, ...],
     identity: str | None,
     comparison: tuple[str, ...],
+    exclusions: tuple[str, ...],
     notes: dict[str, MetadataText],
 ) -> None:
     redundant = [column for column in declared_not_null if column in primary_key]
@@ -1427,12 +1488,16 @@ def _validate_columns(
             + ", ".join(redundant)
         )
 
-    overlapping = [column for column in comparison if column in primary_key]
-    if overlapping:
-        raise MetadataError(
-            "Comparison columns must not include Primary key columns; remove: "
-            + ", ".join(overlapping)
-        )
+    for key, columns in (
+        ("Comparison columns", comparison),
+        ("Comparison exclusions", exclusions),
+    ):
+        overlapping = [column for column in columns if column in primary_key]
+        if overlapping:
+            raise MetadataError(
+                f"{key} must not include Primary key columns; remove: "
+                + ", ".join(overlapping)
+            )
 
     colliding = [
         column.name
@@ -1473,6 +1538,17 @@ def _validate_columns(
             f"Primary key must not name Identity column {identity!r}. Key on the "
             "business column that identifies a row across loads."
         )
+    # The engine assigns the identity on insert, so it never takes part in
+    # change detection and naming it there would mean nothing.
+    for key, columns in (
+        ("Comparison columns", comparison),
+        ("Comparison exclusions", exclusions),
+    ):
+        if identity is not None and identity in columns:
+            raise MetadataError(
+                f"{key} must not name Identity column {identity!r}. Change "
+                f"detection never compares it; remove it from {key}."
+            )
 
     if not declared_columns:
         # A SQL object takes its shape from its query; checked at build instead.
@@ -1501,6 +1577,7 @@ def _validate_columns(
         ("Foreign keys", foreign_key_columns),
         ("Not null", declared_not_null),
         ("Comparison columns", comparison),
+        ("Comparison exclusions", exclusions),
         ("Column notes", tuple(notes)),
     ):
         missing = [column for column in columns if column not in known]

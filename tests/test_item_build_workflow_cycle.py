@@ -342,6 +342,50 @@ def test_inventory_does_not_claim_objects_presented_by_a_schema_shortcut(tmp_pat
 
 
 @weaver_test()
+def test_inventory_records_which_tables_and_folders_are_shortcuts(tmp_path):
+    """A mirrored Lakehouse holds shortcuts, and pruning one loses no data."""
+
+    from weaver.fabric.shortcuts import Shortcut
+
+    workspace = given_workspace(catalogue="Warehouse/Control")
+    inner = given_resolver(
+        workspace=workspace,
+        lakehouses=("Weaver", "Raw_Dev"),
+        root=tmp_path,
+    )
+
+    class Resolver:
+        def __getattr__(self, name):
+            return getattr(inner, name)
+
+        def onelake_shortcuts(self, _item):
+            return (
+                Shortcut(path="Tables/Source", name="Customer"),
+                Shortcut(path="Files/Raw", name="Orders"),
+            )
+
+    store = FilesystemStore()
+    tables = inner.tables_root(ItemRef("Raw_Dev"))
+    files = inner.files_root(ItemRef("Raw_Dev"))
+    for relative in ("Source/Customer", "Source/Product"):
+        store.make_directory(tables.join(*relative.split("/")))
+    for relative in ("Raw/Orders", "Raw/Lines"):
+        store.make_directory(files.join(*relative.split("/")))
+
+    inventory = read_lakehouse_inventory(
+        _bindings().entries[0].to_bound_target(),
+        resolver=Resolver(),
+        store=store,
+    )
+
+    assert inventory.tables == ("Source.Customer", "Source.Product")
+    assert inventory.shortcut_tables == ("Source.Customer",)
+    assert inventory.folders == ("Raw.Lines", "Raw.Orders")
+    assert inventory.shortcut_folders == ("Raw.Orders",)
+    assert type(inventory).from_mapping(inventory.to_mapping()) == inventory
+
+
+@weaver_test()
 def test_inventory_does_not_recheck_directories_returned_by_a_parent_listing(tmp_path):
     workspace = given_workspace(catalogue="Warehouse/Control")
     resolver = given_resolver(

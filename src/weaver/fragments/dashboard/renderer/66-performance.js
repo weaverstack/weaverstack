@@ -58,6 +58,12 @@ function runObjectRows(m) {
   return m.runObjects;
 }
 
+/* The carried object records of one run, under the page's Task filter and the
+   items chosen. */
+function runRecords(m, workflow, task, keep) {
+  return runObjectRows(m).filter(function (r) { return r.workflow === workflow && (task === "all" || r.task === task) && (!keep || keep(r.item)); });
+}
+
 var WINDOW_LABEL = { day: "last 24 hours", week: "last 7 days", month: "last 30 days" };
 var UNKNOWN = "Not recorded";
 
@@ -412,11 +418,17 @@ function performancePage(body, m) {
     drawPerformanceCard(side, performanceCard(m, s.card, s.window), function () { pick(null); });
   }
   function pick(choice) { s.card = choice; card(); saveState(); }
-  var host = el("div", { "class": "wd-overview-main" });
+  var ids = [];
+  /* Choosing the latest run follows whichever run is latest from then on. */
+  function choose(id) { s.run = id; s.follow = id === ids[0]; render(); saveState(); }
+  /* One selector, refilled on each draw, so arrow keys keep stepping through runs. */
+  var runSelect = el("select", { "class": "wd-select", "aria-label": "Workflow", onchange: function () { choose(this.value); } });
+  var host = el("div", { "class": "wd-overview-main" }), runPick = el("span", { "class": "wd-run-pick", hidden: "hidden" }, [runSelect]);
   var deadlines = [el("option", { value: "", selected: s.deadline === "" ? "selected" : null, text: "No deadline" })];
   for (var h = 0; h < 24; h++) deadlines.push(el("option", { value: String(h), selected: s.deadline === String(h) ? "selected" : null, text: (h < 10 ? "0" : "") + h + ":00 " + zone }));
   body.appendChild(el("div", { "class": "wd-toolbar" }, [
     shown.chooser,
+    runPick,
     segmented("Window", ["day", "week", "month"], s.window, function (v) { s.window = v; render(); saveState(); }, function (v) { return { day: "Last 24 hours", week: "Last 7 days", month: "Last 30 days" }[v]; }),
     segmented("Task", ["all", "load", "test"], s.task, function (v) { s.task = v; render(); saveState(); }, function (v) { return { all: "All", load: "Load", test: "Test" }[v]; }),
     segmented("Axis", ["fit", "day"], s.axis, function (v) { s.axis = v; render(); saveState(); }, function (v) { return v === "fit" ? "Fit runs" : "24 hours"; }),
@@ -436,11 +448,16 @@ function performancePage(body, m) {
     var from = m.at - WINDOW_DAYS[s.window] * DAY;
     // A run shows when it touched an item chosen.
     var views = runsOf(m).filter(function (r) { return r.completed >= from && (shown.all || Array.from(r.items).some(chosenItem)); }).map(function (r) { return runView(r, s.task); }).filter(Boolean);
-    if (!views.some(function (v) { return v.run.id === s.run; })) s.run = views.length ? views[0].run.id : null;
+    ids = views.map(function (v) { return v.run.id; });
+    followRun(s, "run", ids);
+    runPick.hidden = !views.length;
+    refillWorkflowSelect(runSelect, views.map(function (v) {
+      return { id: v.run.id, started: v.started, elapsed: v.elapsed, records: v.run.records, failed: v.run.failed };
+    }), s.run);
     var elapsed = views.map(function (v) { return v.elapsed; }), latest = views[0] || null;
     var longest = views.reduce(function (a, v) { return !a || v.elapsed > a.elapsed ? v : a; }, null);
     var typical = median(elapsed), failedRuns = views.filter(function (v) { return v.run.failed > 0; }).length;
-    var chart = runChart(views, s, m, function (id) { s.run = id; render(); saveState(); });
+    var chart = runChart(views, s, m, choose);
     var late = chart.deadline === null ? null : views.filter(function (v) { return chart.shown.indexOf(v) >= 0 && chart.endOffset(v) > chart.deadline; }).length;
     host.appendChild(el("div", { "class": "wd-tiles" }, [
       tile("Runs", views.length, failedRuns ? failedRuns + " with failed records" : "none with failed records", failedRuns ? "bad" : "none"),
@@ -466,7 +483,7 @@ function performancePage(body, m) {
       { key: "records", title: "Records", value: function (v) { return v.run.records; }, render: function (v) { return fmt(v.run.records); }, numeric: true },
       { key: "failed", title: "Failed", value: function (v) { return v.run.failed; }, render: function (v) { return v.run.failed ? chip("Failed", fmt(v.run.failed)) : "0"; }, numeric: true }
     ];
-    host.appendChild(section("Runs · " + fmt(views.length), [dataTable(runColumns, views, { limit: 200, sort: "started", onRow: function (v) { s.run = v.run.id; render(); saveState(); }, emptyText: "No workflow ran in this window." })]));
+    host.appendChild(section("Runs · " + fmt(views.length), [dataTable(runColumns, views, { limit: 200, sort: "started", onRow: function (v) { choose(v.run.id); }, emptyText: "No workflow ran in this window." })]));
 
     var picked = views.filter(function (v) { return v.run.id === s.run; })[0] || null;
     if (picked) host.appendChild(runObjects(picked));
@@ -515,9 +532,9 @@ function performancePage(body, m) {
   }
   function runObjects(v) {
     var title = "Objects in the run of " + stamp(v.started).slice(0, 16);
-    var carried = runObjectRows(m).filter(function (r) { return r.workflow === v.run.id; });
-    if (!carried.length) return section(title, [empty("Objects are listed for the 8 latest runs. Select a newer run, or find this one in the Gantt.")]);
-    var rows = carried.filter(function (r) { return (s.task === "all" || r.task === s.task) && chosenItem(r.item); });
+    var carried = runRecords(m, v.run.id, "all");
+    if (!carried.length) return section(title, [empty("Objects are listed for the 8 latest runs. Choose a newer run in Workflow, or find this one in the Gantt.")]);
+    var rows = runRecords(m, v.run.id, s.task, chosenItem);
     var columns = [
       { key: "label", title: "Object", value: function (r) { return r.label; }, render: function (r) { return objectCell(r.node, r.label, r.task); } },
       { key: "item", title: "Item", value: function (r) { return shownItem(r.item); } },

@@ -56,12 +56,16 @@ def _wired(monkeypatch, plan: WipePlan, *, result: WipeResult | None = None):
     monkeypatch.setattr(cli, "_resolve_workspace", lambda _args: WORKSPACE)
     planned: list = []
     executed: list = []
+    enumerated: list = []
 
     def plan_wipe(targets, **kwargs):
         planned.append((tuple(targets), kwargs))
         return plan
 
     def wipe(*_args, **kwargs):
+        if kwargs.get("dry_run"):
+            enumerated.append(kwargs)
+            return WipeResult(workspace=WORKSPACE.workspace, plan=plan, dry_run=True)
         executed.append(kwargs)
         return result if result is not None else _result(plan)
 
@@ -149,7 +153,7 @@ def test_the_plan_shown_is_the_plan_executed(monkeypatch, capsys):
 
     assert len(planned) == 1
     assert [passed["plan"] for passed in executed] == [plan]
-    assert "Wipe on Analytics" in capsys.readouterr().out
+    assert "Wipe plan — Workspace Analytics" in capsys.readouterr().out
 
 
 @weaver_test()
@@ -188,7 +192,7 @@ def test_a_non_interactive_wipe_without_yes_refuses_before_mutation(
     # The plan is resolved and rendered; nothing is emptied.
     assert len(planned) == 1 and executed == []
     printed = capsys.readouterr()
-    assert "Wipe on Analytics" in printed.out
+    assert "Wipe plan — Workspace Analytics" in printed.out
     assert "Confirmation required" in printed.err
 
 
@@ -223,8 +227,30 @@ def test_a_dry_run_shows_the_estate_and_changes_nothing(monkeypatch, capsys):
 
     assert len(planned) == 1 and executed == []
     printed = capsys.readouterr().out
-    assert "Wipe on Analytics" in printed
-    assert "Nothing was changed." in printed
+    assert printed.startswith("Wipe plan (dry run) — Workspace Analytics\n")
+    assert "Warehouse/Weaver (catalogue, emptied last)" in printed
+    assert printed.rstrip().endswith("Nothing was changed.\n--json gives every action.")
+
+
+@weaver_test()
+def test_a_dry_run_enumerates_the_plan_it_showed(monkeypatch, capsys):
+    """The counts come from a dry-run wipe of the same plan."""
+
+    plan = _plan("Lakehouse/Landing", "Warehouse/Weaver")
+    _cli, _planned, executed = _wired(monkeypatch, plan)
+    seen = []
+    monkeypatch.setattr(
+        "weaver.wipe",
+        lambda **kwargs: (
+            seen.append(kwargs)
+            or WipeResult(workspace="Analytics", plan=kwargs["plan"], dry_run=True)
+        ),
+    )
+
+    assert main(["wipe", "--dry-run"]) == 0
+
+    ((passed),) = seen
+    assert passed["plan"] is plan and passed["dry_run"] is True
 
 
 @weaver_test()
@@ -254,7 +280,17 @@ def test_a_dry_run_emits_the_plan_as_json(monkeypatch, capsys):
 
     main(["wipe", "--dry-run", "--json"])
 
+    # The plan alone: a machine reading it is not handed a second inventory.
     payload = json.loads(capsys.readouterr().out)
+    assert set(payload) == {
+        "workspace",
+        "targets",
+        "catalogue",
+        "catalogue_action",
+        "unbound",
+        "preserve_data_source",
+        "left",
+    }
     assert payload["catalogue_action"] == REMOVE
     assert payload["targets"][-1]["catalogue"] is True
 
@@ -293,7 +329,7 @@ def test_an_authorised_wipe_still_shows_what_it_is_emptying(monkeypatch, capsys)
     assert main(["wipe", "--yes"]) == 0
 
     printed = capsys.readouterr().out
-    assert "Wipe on Analytics" in printed
+    assert "Wipe plan — Workspace Analytics" in printed
     assert "Lakehouse/Landing" in printed.partition("Wipe complete")[0]
     assert len(executed) == 1
 
@@ -307,7 +343,7 @@ def test_a_json_wipe_prints_one_document(monkeypatch, capsys):
     assert main(["wipe", "--yes", "--json"]) == 0
 
     printed = capsys.readouterr().out
-    assert "Wipe on Analytics" not in printed
+    assert "Wipe plan — Workspace Analytics" not in printed
     payload = json.loads(printed)
     assert payload["plan"]["targets"][0]["target"] == "Lakehouse/Landing"
 

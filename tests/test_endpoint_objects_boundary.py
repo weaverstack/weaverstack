@@ -179,3 +179,85 @@ def test_the_wait_outlasts_its_own_limit_so_its_failure_names_the_tables():
     driver = physical_driver(EndpointObjectsExecutor(), {}, required_capabilities=())
 
     assert driver.timeout > endpoint_objects.TIMEOUT
+
+
+class _Lakehouse:
+    """A resolver whose Lakehouse tables root is a local directory."""
+
+    def __init__(self, root, *failures):
+        self.root = root
+        self.inner = _Resolver(*failures)
+        self.refreshed = self.inner.refreshed
+
+    def start_sql_endpoint_refresh(self, item, *, tables=None):
+        return self.inner.start_sql_endpoint_refresh(item, tables=tables)
+
+    def tables_root(self, item):
+        from weaver.locations import Location
+
+        return Location(str(self.root / item.name / "Tables"))
+
+
+def _built(root, *tables):
+    for schema, name in tables:
+        (root / "Input_Dev" / "Tables" / schema / name / "_delta_log").mkdir(
+            parents=True
+        )
+
+
+@weaver_test()
+def test_a_reported_table_with_no_delta_log_fails_at_once(tmp_path, monkeypatch):
+    """A table its Lakehouse never built will never be listed."""
+
+    from weaver.store import FilesystemStore
+
+    _built(tmp_path, ("Sales", "Customer"))
+    resolver = _Lakehouse(tmp_path, {"Sales.Order": NOT_FOUND})
+    context = InstallationContext(
+        resolver=resolver, store=FilesystemStore(), target=None, sql=_Endpoint()
+    )
+    monkeypatch.setattr(endpoint_objects, "REFRESH_INTERVAL", 0.0)
+
+    with pytest.raises(InstallError) as raised:
+        EndpointObjectsExecutor().execute(None, PAYLOAD, context)
+
+    message = str(raised.value)
+    assert "  Input_Dev.Sales.Order\n" in message
+    assert "Customer" not in message
+    assert message.endswith("Build the Lakehouse item that declares them, then retry.")
+
+
+@weaver_test()
+def test_a_reported_table_that_exists_keeps_the_wait(tmp_path, monkeypatch):
+    """A built table Fabric has not synced yet, such as a new shortcut, waits."""
+
+    from weaver.store import FilesystemStore
+
+    _built(tmp_path, ("Sales", "Customer"), ("Sales", "Order"))
+    resolver = _Lakehouse(tmp_path, {"Sales.Order": NOT_FOUND})
+    context = InstallationContext(
+        resolver=resolver, store=FilesystemStore(), target=None, sql=_Endpoint()
+    )
+    monkeypatch.setattr(endpoint_objects, "REFRESH_INTERVAL", 0.0)
+
+    waiting = EndpointObjectsExecutor().execute(None, PAYLOAD, context)
+
+    assert isinstance(waiting, Waiting)
+
+
+@weaver_test()
+def test_a_table_built_in_another_case_keeps_the_wait(tmp_path, monkeypatch):
+    """OneLake keeps the case a table was created with; the endpoint ignores it."""
+
+    from weaver.store import FilesystemStore
+
+    _built(tmp_path, ("Sales", "Customer"), ("sales", "order"))
+    resolver = _Lakehouse(tmp_path, {"Sales.Order": NOT_FOUND})
+    context = InstallationContext(
+        resolver=resolver, store=FilesystemStore(), target=None, sql=_Endpoint()
+    )
+    monkeypatch.setattr(endpoint_objects, "REFRESH_INTERVAL", 0.0)
+
+    waiting = EndpointObjectsExecutor().execute(None, PAYLOAD, context)
+
+    assert isinstance(waiting, Waiting)

@@ -126,6 +126,38 @@ class InstallationScopes:
         return ", ".join(str(scope) for scope in self.scopes)
 
 
+@dataclass(frozen=True)
+class TargetScopes:
+    """Physical targets addressed by one statement, for ``_.Log``.
+
+    Log rows record the physical target a unit of work ran in, not a logical
+    item. Within one catalogue a target is local to its workspace, so its type
+    and name identify it. Empty targets are rejected like empty scopes.
+    """
+
+    targets: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "targets", tuple(dict.fromkeys(self.targets)))
+
+    def __bool__(self) -> bool:
+        return bool(self.targets)
+
+    @property
+    def predicate(self) -> str:
+        if not self.targets:
+            raise BuildError(
+                "cannot render a target predicate without targets; "
+                "it would address the whole catalogue"
+            )
+        terms = [
+            f"({identifier(public_column_name('target_type'))} = {literal(kind)}"
+            f" AND {identifier(public_column_name('target_name'))} = {literal(name)})"
+            for kind, name in self.targets
+        ]
+        return terms[0] if len(terms) == 1 else f"({' OR '.join(terms)})"
+
+
 def column_set(columns: Iterable[str]) -> str | None:
     """Join columns without sorting; key order is significant.
 
@@ -467,7 +499,7 @@ def _keep_relation(table: Table, rows: Sequence[Row], identity: Sequence[str]) -
 def render_delete_scope(
     table: Table,
     *,
-    scope: InstallationScope | InstallationScopes,
+    scope: InstallationScope | InstallationScopes | TargetScopes,
 ) -> str:
     """Delete whole installations during explicit target decommissioning.
 

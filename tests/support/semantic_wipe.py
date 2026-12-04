@@ -2,17 +2,19 @@
 
 from weaver.catalogue.connection import CatalogueConnection
 from weaver.catalogue.reader import read_table
-from weaver.catalogue.tables import INSTALLATION
+from weaver.catalogue.tables import INSTALLATION, RUNTIME_TABLES
 
 
 def catalogue_answers(rows):
+    # The Installation rows given, in a catalogue that holds every runtime table.
     shape = [
         {
-            "TABLE_NAME": INSTALLATION.name,
-            "COLUMN_NAME": INSTALLATION.public_name_of(name),
+            "TABLE_NAME": table.name,
+            "COLUMN_NAME": table.public_name_of(name),
             "IS_NULLABLE": "NO",
         }
-        for name in INSTALLATION.physical_columns
+        for table in (INSTALLATION, *RUNTIME_TABLES)
+        for name in table.physical_columns
     ]
     asked = []
 

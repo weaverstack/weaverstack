@@ -1228,7 +1228,8 @@ def _comparison_columns(contract: LoadContract, columns) -> tuple[str, ...]:
 
     if contract.comparison_columns:
         return contract.comparison_columns
-    return tuple(column for column in columns if column not in contract.primary_key)
+    left_out = {*contract.primary_key, *contract.comparison_exclusions}
+    return tuple(column for column in columns if column not in left_out)
 
 
 def _business_columns(

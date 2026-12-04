@@ -25,7 +25,7 @@ from weaver.declaration import parse_item_repository
 from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.errors import CommandError, LoadError
 from weaver.load_plan import ENDPOINT_REFRESH, ONELAKE_PUBLICATION, LoadDag
-from weaver.load_report import BLOCKED, FAILED, PENDING, SUCCEEDED, LoadResult
+from weaver.load_report import FAILED, PENDING, PRUNED, SUCCEEDED, LoadResult
 from weaver.locations import Location
 from weaver.run import Runner, RunRequest, RunState
 from weaver.workspaces import ExecutionSettings, RunConcurrency
@@ -358,8 +358,8 @@ def test_expanded_runner_retains_failure_blocking_and_fault_tolerance(
     }
     assert statuses == {
         "Source": FAILED,
-        "Child": SUCCEEDED if fault_tolerant else BLOCKED,
-        "Final": SUCCEEDED if fault_tolerant else BLOCKED,
+        "Child": SUCCEEDED if fault_tolerant else PRUNED,
+        "Final": SUCCEEDED if fault_tolerant else PRUNED,
         "Other": SUCCEEDED if fault_tolerant else PENDING,
     }
     assert calls == (
@@ -376,7 +376,8 @@ def test_expanded_runner_retains_failure_blocking_and_fault_tolerance(
     assert "INSERT INTO [_].[Log]" in recorded
     assert "source failed" in recorded
     for node in report.nodes:
-        assert node.node_id in recorded
+        # A pruned node records nothing.
+        assert (node.node_id in recorded) is (node.status != PRUNED)
 
 
 @weaver_test()

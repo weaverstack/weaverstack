@@ -41,7 +41,8 @@ class WipeReport:
         return f"{self.target}: {verb} {self.count} from {self.location}"
 
 
-#: Fabric owns the default ``dbo`` schema. Wipe empties it but does not remove it.
+#: Fabric owns the default ``dbo`` schema and Weaver does not manage it, so a
+#: wipe leaves it and everything in it untouched.
 KEPT_SCHEMAS = ("dbo",)
 
 

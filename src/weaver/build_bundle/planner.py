@@ -47,6 +47,17 @@ from .dependencies import (
 )
 from .documents import lakehouse_build_stages, warehouse_build_stages
 from .drops import lakehouse_drop_stages, warehouse_drop_stages
+from .effects import (
+    CONTENT_KEPT,
+    MIRROR_COPY,
+    MODEL_DATA,
+    REBUILT,
+    REMOVED,
+    REPLACED_BY_SHORTCUT,
+    SOURCE_KEPT,
+    PlannedEffect,
+    pointer_replaced,
+)
 from .endpoints import lakehouse_endpoint_refresh_stage, narrow_endpoint_refreshes
 from .execution import BundleExecution, ExecutionIdentity, select_spark_home
 from .executors.sql_endpoint_refresh import (
@@ -204,6 +215,18 @@ def generate_item_build_bundle(
         else []
     )
     omitted: list[OmittedNode] = []
+    from .materialisation import protected_mirrors
+
+    effects: list[PlannedEffect] = list(
+        prohibited_effects(
+            selection,
+            target_by_item=target_by_item,
+            inventories=inventories,
+            materialised=protected_mirrors(
+                repository, selected_for_build, catalogue.mirrors
+            ),
+        )
+    )
 
     # Decertify everything rebuilt, including pointers refreshed in place.
     # Deleting the Registry row also lets publication record a new build_datetime.
@@ -236,7 +259,6 @@ def generate_item_build_bundle(
         selected_for_build=selected_for_build,
         catalogue=catalogue,
     )
-    from .materialisation import protected_mirrors
 
     established_state = runtime_state_establishment(
         repository,
@@ -292,6 +314,7 @@ def generate_item_build_bundle(
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
+            effects.extend(planned.effects)
         stages.extend(merge_layer_stages(layer_stages))
 
     _refuse_selected_omissions(omitted)
@@ -434,12 +457,13 @@ def generate_item_build_bundle(
         ),
     )
     plan = replace(plan, bundle_id=compute_bundle_id(plan))
-    return write_bundle(
+    bundle = write_bundle(
         output,
         plan=plan,
         payloads=payloads,
         store=store,
     )
+    return replace(bundle, effects=tuple(effects))
 
 
 REFRESH_EXECUTORS = frozenset({START_EXECUTOR, START_TABLES_EXECUTOR, AWAIT_EXECUTOR})
@@ -603,6 +627,8 @@ class PlannedItem:
     omitted: tuple[OmittedNode, ...]
     #: Shortcut destinations represented by ``omitted``.
     uncertified: frozenset
+    #: What the item's stages do to the objects a person reads about.
+    effects: tuple[PlannedEffect, ...] = ()
 
 
 def plan_item_build(
@@ -654,7 +680,7 @@ def plan_item_build(
                 for report, contribution in repository.reports.items()
             ):
                 stages += (semantic_readback_stage(repository, item, target),)
-        return PlannedItem(stages, (), frozenset())
+        return PlannedItem(stages, (), frozenset(), deployment_effects(stages, target))
     if item.item_type == "Report":
         from .reports import report_stages
 
@@ -663,7 +689,7 @@ def plan_item_build(
             if WeaverDocumentId.report_root(item) in selected_for_build
             else ()
         )
-        return PlannedItem(stages, (), frozenset())
+        return PlannedItem(stages, (), frozenset(), deployment_effects(stages, target))
     if item.item_type == LAKEHOUSE:
         return _plan_lakehouse_item(**arguments)
     if item.item_type == WAREHOUSE:
@@ -819,12 +845,240 @@ def _plan_item(
     stages.extend(
         item_runtime_removals(removed, item=item, target=target, registered=registered)
     )
+    effects = (
+        *(() if prune is None else prune.effects),
+        *authored_effects(
+            repository,
+            item=item,
+            target=target,
+            inventory=inventory,
+            dropped=selected_for_drop
+            - _retained_pointers(selected_shortcuts, registered),
+            built=selected_for_build - selected_shortcuts,
+            pointed=(selected_for_build & selected_shortcuts)
+            - set(shortcuts.omitted_destinations),
+            registered=registered,
+            mirrored=mirrored,
+            materialised=preserved,
+            schemas=schemas,
+        ),
+    )
     return PlannedItem(
         stages=tuple(stages),
         omitted=shortcuts.omitted,
         uncertified=frozenset(shortcuts.omitted_destinations)
         & frozenset(selected_for_build),
+        effects=effects,
     )
+
+
+#: Physical kinds that hold data of their own.
+_CONTENT = frozenset({"table", "folder"})
+#: An authored document's kind as the inventory names it.
+_DOCUMENT_KINDS = {"Table": "table", "View": "view", "Folder": "folder"}
+
+
+def authored_effects(
+    repository,
+    *,
+    item,
+    target,
+    inventory,
+    dropped,
+    built,
+    pointed,
+    registered,
+    mirrored,
+    materialised,
+    schemas,
+) -> tuple[PlannedEffect, ...]:
+    """What one item's Build does to each object its project declares.
+
+    ``dropped`` are the objects a managed drop removes, ``built`` the documents
+    the Build creates, ``pointed`` the shortcuts it creates or repoints, and
+    ``materialised`` the Prohibit rebuild mirrors it copies in. An object
+    dropped and built again is one effect, decided by what it held: an owned
+    table or folder loses its data, while a shortcut or borrowed view replaced
+    by an owned object keeps its source and leaves the new object empty.
+
+    The catalogue item and Weaver's runtime artefacts emit nothing.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+    from ..dry_run import (
+        CREATED,
+        DROPPED_DATA,
+        DROPPED_DEFINITION,
+        MATERIALISED,
+        UPDATED,
+    )
+    from ..etl import ETL_SCHEMA
+
+    if item == BUILTIN_ITEM:
+        return ()
+    effects: list[PlannedEffect] = []
+    mirrored = set(mirrored)
+    declarations = {
+        declaration.destination: declaration
+        for declaration in repository.shortcuts
+        if declaration.owner == item
+    }
+
+    def effect(consequence, kind, name, detail=None, **flags):
+        effects.append(
+            PlannedEffect(target.id, consequence, kind, name, detail, **flags)
+        )
+
+    def protected(identity) -> bool:
+        source = repository.source_documents.get(identity)
+        return source is not None and bool(source.document.prohibit_rebuild)
+
+    def shortcut_kind(declaration) -> str:
+        if declaration.is_view:
+            return "view"
+        if declaration.is_schema:
+            return "schema_shortcut"
+        return "folder_shortcut" if declaration.is_files else "table_shortcut"
+
+    def shortcut_name(declaration) -> str:
+        return (
+            declaration.name
+            if declaration.is_schema
+            else declaration.destination.object_id.qualified
+        )
+
+    for identity in sorted((dropped | built | pointed) - set(materialised), key=str):
+        object_id = getattr(identity, "object_id", None)
+        if identity.item != item or (
+            object_id is not None and object_id.schema == ETL_SCHEMA
+        ):
+            continue
+        if identity in pointed:
+            declaration = declarations.get(identity)
+            if declaration is None or declaration.destination_identity is not None:
+                continue  # A runtime reference into ``_``.
+            if declaration.schema == ETL_SCHEMA:
+                continue
+            kind, name = shortcut_kind(declaration), shortcut_name(declaration)
+        else:
+            source = repository.source_documents.get(identity)
+            kind = _DOCUMENT_KINDS.get(getattr(source, "kind", None))
+            if kind is None:
+                continue
+            name = identity.object_id.qualified
+        installed = inventory.physical_type(identity)
+        guarded = protected(identity)
+        if identity not in dropped:
+            if installed is None:
+                effect(CREATED, kind, name)
+            else:
+                effect(UPDATED, kind, name, CONTENT_KEPT if kind in _CONTENT else None)
+            continue
+        # Dropped first: what it held decides what is lost.
+        pointer = installed_as_pointer(registered, mirrored, identity)
+        if identity in pointed:
+            if pointer or installed not in _CONTENT:
+                effect(UPDATED, kind, name)
+            else:
+                effect(
+                    DROPPED_DATA,
+                    installed,
+                    name,
+                    REPLACED_BY_SHORTCUT,
+                    protected=guarded,
+                )
+        elif identity in built:
+            if pointer and kind in _CONTENT:
+                detail = pointer_replaced(kind, warehouse=target.kind == "warehouse")
+                effect(UPDATED, kind, name, detail, needs_load=True)
+            elif installed == kind and kind in _CONTENT:
+                effect(
+                    DROPPED_DATA,
+                    kind,
+                    name,
+                    REBUILT,
+                    protected=guarded,
+                    needs_load=True,
+                )
+            elif installed == kind or pointer:
+                effect(UPDATED, kind, name)
+            else:
+                # Its kind changes: the old object goes and a new one is made.
+                if installed in _CONTENT:
+                    effect(DROPPED_DATA, installed, name, REMOVED, protected=guarded)
+                else:
+                    effect(DROPPED_DEFINITION, installed, name)
+                effect(CREATED, kind, name)
+        elif pointer:
+            effect(DROPPED_DEFINITION, f"{installed}_shortcut", name, SOURCE_KEPT)
+        elif installed in _CONTENT:
+            effect(DROPPED_DATA, installed, name, REMOVED, protected=guarded)
+        else:
+            effect(DROPPED_DEFINITION, installed, name)
+    for identity in sorted(materialised, key=str):
+        if identity.item == item:
+            effect(
+                MATERIALISED,
+                "folder" if identity.is_files else "table",
+                identity.object_id.qualified,
+                MIRROR_COPY,
+                protected=True,
+            )
+    if schemas is not None:
+        for change in schemas.changes.get(target.id, ()):
+            if change.name.casefold() not in (ETL_SCHEMA, "dbo"):
+                effect(CREATED, "schema", change.name)
+    return tuple(effects)
+
+
+def deployment_effects(stages, target) -> tuple[PlannedEffect, ...]:
+    """A Power BI item whose definition the Build deploys."""
+
+    from ..dry_run import UPDATED
+
+    kinds = {
+        action.kind
+        for stage in stages
+        for batch in stage.batches
+        for action in batch.actions
+    }
+    if "semantic_model" in kinds:
+        return (
+            PlannedEffect(
+                target.id, UPDATED, "semantic_model", target.item_name, MODEL_DATA
+            ),
+        )
+    if "report_definition" in kinds:
+        return (PlannedEffect(target.id, UPDATED, "report", target.item_name),)
+    return ()
+
+
+def prohibited_effects(
+    selection, *, target_by_item, inventories, materialised
+) -> tuple[PlannedEffect, ...]:
+    """The Prohibit rebuild objects a Build keeps as they are."""
+
+    from ..dry_run import KEPT, PROHIBIT_REBUILD
+
+    effects = []
+    for identity in selection.prohibited:
+        target = target_by_item.get(identity.item)
+        if target is None or identity in materialised:
+            continue
+        kind = inventories[identity.item].physical_type(identity) or (
+            "folder" if identity.is_files else "table"
+        )
+        effects.append(
+            PlannedEffect(
+                target.id,
+                KEPT,
+                kind,
+                identity.object_id.qualified,
+                PROHIBIT_REBUILD,
+                protected=True,
+            )
+        )
+    return tuple(effects)
 
 
 def pointers_whose_name_is_reused(
@@ -928,15 +1182,22 @@ def _semantic_bundle_without_catalogue(
     from .semantic import semantic_readback_stage, semantic_stage
 
     stages: list[PlannedStage] = []
+    effects: list[PlannedEffect] = []
     for item, target in target_by_item.items():
         if item.item_type == "Report":
             from .reports import report_stages
 
             if WeaverDocumentId.report_root(item) in selected_for_build:
-                stages.extend(report_stages(repository, item, target))
+                deployed = report_stages(repository, item, target)
+                stages.extend(deployed)
+                effects.extend(deployment_effects(deployed, target))
         elif WeaverDocumentId.parse(str(item)) in selected_for_build:
-            stages.append(semantic_stage(repository, item, target))
-            stages.append(semantic_readback_stage(repository, item, target))
+            deployed = (
+                semantic_stage(repository, item, target),
+                semantic_readback_stage(repository, item, target),
+            )
+            stages.extend(deployed)
+            effects.extend(deployment_effects(deployed, target))
     targets = tuple(target_by_item.values())
     sequences, payloads, target_changes, required = enumerate_stages(
         stages, targets=targets, completion_target_id=targets[0].id
@@ -974,7 +1235,8 @@ def _semantic_bundle_without_catalogue(
         required_completion=required,
     )
     plan = replace(plan, bundle_id=compute_bundle_id(plan))
-    return write_bundle(output, plan=plan, payloads=payloads, store=store)
+    bundle = write_bundle(output, plan=plan, payloads=payloads, store=store)
+    return replace(bundle, effects=tuple(effects))
 
 
 def _catalogue_target(binding: WarehouseBinding, targets):

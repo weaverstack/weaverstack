@@ -124,6 +124,9 @@ class ConsoleSession(Session):
         self._progress = progress
         #: Width and lock for the transient progress line.
         self._painted = 0
+        #: Whether the last permanent line was a frame, so a report set below
+        #: one needs a blank line to stand apart from the steps above it.
+        self._after_frame = False
         self._progress_lock = threading.Lock()
         self._ticker = None
         self._ticking = False
@@ -226,10 +229,12 @@ class ConsoleSession(Session):
             if event == "started":
                 if frame.kind == TASK:
                     print(f"\n{frame.name}\n", file=stream)
+                    self._after_frame = False
                 elif frame.concurrent:
                     print(
                         f"{_styled('→', DIM, stream)} {self._label(frame)}", file=stream
                     )
+                    self._after_frame = True
             else:
                 if event == "failed":
                     mark = "✗"
@@ -247,6 +252,7 @@ class ConsoleSession(Session):
                     f"{_styled(duration, DIM, stream)}",
                     file=stream,
                 )
+                self._after_frame = frame.kind != TASK
                 if frame.kind == TASK:
                     print(file=stream)
             self._paint(stream)
@@ -381,9 +387,12 @@ class ConsoleSession(Session):
             return
         with self._progress_lock:
             self._erase(stream)
+            if self._after_frame:
+                print(file=stream)
             for line in lines:
                 print(line, file=stream)
             print(file=stream)
+            self._after_frame = False
             self._paint(stream)
 
     def stop_presenting(self) -> None:

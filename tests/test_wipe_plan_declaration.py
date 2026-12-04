@@ -33,9 +33,15 @@ from weaver.sessions.testing import TestSession
 
 
 def _session() -> TestSession:
-    """A recording Session with a store, which a Lakehouse wipe asks for."""
+    """A recording Session with a store, which a Lakehouse wipe asks for.
 
-    return TestSession(store=object())
+    A dry run counts what it would remove through the store; the fake sweep's
+    locations do not exist, so it counts nothing.
+    """
+
+    from weaver.store import FilesystemStore
+
+    return TestSession(store=FilesystemStore())
 
 
 def _cli_module():
@@ -470,10 +476,11 @@ def test_a_recorded_report_is_left_as_is_and_its_claim_goes_with_the_catalogue(
     plan = _plan()
     assert _names(plan) == ["Lakehouse/Landing_Dev", "Warehouse/Weaver"]
     assert [str(target) for target in plan.left] == ["Report/Executive_Dev"]
-    lines = [" ".join(line.split()) for line in plan.describe().splitlines()]
-    assert lines[lines.index("Left as is") + 1] == (
-        "Report/Executive → Report/Executive_Dev"
-    )
+    lines = plan.describe().splitlines()
+    assert lines[lines.index("Report/Executive → Executive_Dev") + 1 :][:2] == [
+        "  Keep",
+        "    the Report, which holds no data, as it is",
+    ]
     assert plan.to_mapping()["left"] == [
         {
             "target": "Report/Executive_Dev",
@@ -528,8 +535,8 @@ def test_a_configured_wipe_follows_installations_the_configuration_binds(
         "Warehouse/Weaver",
     ]
     described = plan.describe()
-    assert "Lakehouse/Landing → Lakehouse/DEV_Landing" in described
-    assert "Warehouse/Curated → Warehouse/DEV_Curated" in described
+    assert "Lakehouse/Landing → DEV_Landing" in described
+    assert "Warehouse/Curated → DEV_Curated" in described
 
 
 @weaver_test()
@@ -565,7 +572,7 @@ def test_a_wipe_names_an_item_once_where_it_is_installed_under_its_own_name(
 
     described = plan_wipe(workspace_config=configuration, session=_session()).describe()
 
-    assert "  Lakehouse/Landing\n" in described + "\n"
+    assert "\nLakehouse/Landing\n" in described
     assert "→" not in described
 
 
@@ -993,25 +1000,26 @@ def _described(plan) -> list[str]:
 def test_the_preflight_names_items_and_no_objects_inside_them():
     described = _described(_plan("Lakehouse/Landing", "Warehouse/Curated"))
 
-    assert "Wipe on Analytics" in described
+    assert "Wipe plan — Workspace Analytics" in described
     assert "Lakehouse/Landing" in described
-    assert "Warehouse/Weaver emptied last" in described
+    assert "Warehouse/Weaver (catalogue, emptied last)" in described
     for inventory in ("Tables/", "Files/", "abfss://", "dbo.", "shortcut:"):
         assert all(inventory not in line for line in described)
 
 
 @weaver_test()
 def test_the_preflight_marks_which_item_is_the_catalogue():
-    assert "Warehouse/Weaver catalogue" in _described(_plan("Lakehouse/Landing"))
+    assert "Warehouse/Weaver (catalogue, emptied last)" in _described(
+        _plan("Lakehouse/Landing")
+    )
 
 
 @weaver_test()
 def test_the_preflight_says_where_claims_are_unbound():
     described = _described(_plan("Lakehouse/Landing", unbind=True))
 
-    assert (
-        "Warehouse/Weaver preserved; claims for Lakehouse/Landing unbound" in described
-    )
+    at = described.index("Warehouse/Weaver (catalogue, kept)")
+    assert described[at + 2].startswith("Lakehouse/Landing's rows in Warehouse/Weaver")
 
 
 # --- the description is what execution does -----------------------------------
@@ -1061,7 +1069,7 @@ def test_the_description_never_calls_an_emptied_catalogue_preserved(case):
     described = plan.describe()
 
     if plan.empties_the_catalogue:
-        assert "preserved" not in described
+        assert "(catalogue, kept)" not in described
     if plan.catalogue is not None and not plan.empties_the_catalogue:
         assert "emptied last" not in described
 
@@ -1075,7 +1083,7 @@ def test_the_description_never_calls_an_emptied_catalogue_preserved(case):
 def test_the_description_claims_a_claim_only_where_one_is_deleted(case):
     plan = _for(case)
 
-    assert ("unbound" in plan.describe()) is bool(plan.unbound)
+    assert ("(catalogue, kept)" in plan.describe()) is bool(plan.unbound)
 
 
 @pytest.mark.parametrize(
@@ -1099,5 +1107,5 @@ def test_the_items_executed_are_the_items_described(case, monkeypatch):
     for target in emptied:
         assert target in described
     # A catalogue the description calls preserved is not among them.
-    if plan.catalogue is not None and "preserved" in described:
+    if plan.catalogue is not None and "(catalogue, kept)" in described:
         assert plan.catalogue not in emptied

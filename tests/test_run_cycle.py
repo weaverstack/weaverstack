@@ -8,10 +8,10 @@ from support.weaver_test import weaver_test
 from weaver.run import Runner, RunRequest, RunState
 from weaver.run.graph import RunGraph, RunNode
 from weaver.run.result import (
-    BLOCKED,
     FAILED,
     INVALID,
     PENDING,
+    PRUNED,
     RUN_FAILED,
     RUN_PARTIALLY_SUCCEEDED,
     RUN_SUCCEEDED,
@@ -202,8 +202,8 @@ def test_a_reported_failure_stops_what_depends_on_it():
     )
 
     assert result.by_node["a"].status == FAILED
-    assert result.by_node["b"].status == BLOCKED
-    assert dispatch.seen == ["a"], "the blocked node was never dispatched"
+    assert result.by_node["b"].status == PRUNED
+    assert dispatch.seen == ["a"], "the pruned node was never dispatched"
 
 
 @weaver_test()
@@ -283,7 +283,7 @@ def test_fault_tolerance_runs_a_descendant_after_its_upstream_settles_failed():
 
 
 @weaver_test()
-def test_fault_tolerance_keeps_structurally_unresolved_descendants_blocked():
+def test_fault_tolerance_prunes_structurally_unresolved_descendants():
     dispatch = controlled({})
 
     result = runner(
@@ -293,7 +293,7 @@ def test_fault_tolerance_keeps_structurally_unresolved_descendants_blocked():
     ).run(dispatch=dispatch)
 
     assert result.by_node["a"].status == INVALID
-    assert result.by_node["b"].status == BLOCKED
+    assert result.by_node["b"].status == PRUNED
     assert dispatch.seen == ["c"]
 
 
@@ -434,15 +434,19 @@ def test_rejects_are_neither_success_nor_failure():
 
 @weaver_test()
 def test_every_planned_node_reaches_the_sink_once_and_in_order():
+    """Except a pruned one: the run records nothing for it."""
+
     seen = []
     dispatch = controlled({"a": Outcome(status=FAILED)})
     made = runner(nodes=[node("a"), node("b"), node("c")], edges=[("a", "b")])
 
     result = made.run(dispatch=dispatch, on_node=seen.append)
 
-    # Graph order, not scheduling order: a blocked node is reported where it was
-    # planned, so the record follows the plan.
-    assert [one.node_id for one in seen] == list(result.order)
+    # Graph order, not scheduling order: the record follows the plan.
+    assert result.by_node["b"].status == PRUNED
+    assert [one.node_id for one in seen] == [
+        node_id for node_id in result.order if node_id != "b"
+    ]
     assert len(seen) == len({one.node_id for one in seen})
 
 

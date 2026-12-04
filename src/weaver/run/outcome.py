@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..errors import WeaverError, reported_executor
-from .resolution import ENDPOINT_REFRESH
+from .resolution import ENDPOINT_REFRESH, PYTHON_FOLDER
 from .result import (
     DISPATCH_EXCEPTION,
     ENDPOINT_REFRESH_FAILURE,
@@ -152,8 +152,7 @@ def _messages(node, result) -> tuple:
         return (
             warning(
                 PRIMITIVE_REJECTS,
-                f"{node.node_id} rejected {result.rows_rejected} row(s): "
-                f"{result.error_message}",
+                _tolerated(node, result),
                 source=node.primitive_kind,
             ),
         )
@@ -166,6 +165,29 @@ def _messages(node, result) -> tuple:
             f"{node.node_id} reported failure: {reported}",
             source=node.primitive_kind,
         ),
+    )
+
+
+def _tolerated(node, result) -> str:
+    """What a load that kept its accepted rows rejected, in its own unit.
+
+    Composed from the counts rather than the primitive's message, which every
+    engine words as its ``_.Log`` row and which repeats the count.
+    """
+
+    rejected = result.rows_rejected
+    staged = getattr(result, "rows_read", 0) or 0
+    unit = "staged file" if node.primitive_kind == PYTHON_FOLDER else "row"
+
+    def counted(count: int) -> str:
+        return f"{count} {unit}{'' if count == 1 else 's'}"
+
+    if staged < rejected:
+        return f"{node.node_id} rejected {counted(rejected)} and loaded the rest"
+    if staged == rejected:
+        return f"{node.node_id} rejected all {counted(staged)}"
+    return (
+        f"{node.node_id} rejected {rejected} of {counted(staged)} and loaded the rest"
     )
 
 

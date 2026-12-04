@@ -378,7 +378,7 @@ def test_a_supplied_plan_is_not_resolved_again(monkeypatch):
     )
     seen = {}
 
-    def check(supplied, *, session=None):
+    def check(supplied, *, session=None, read_rows=True):
         seen["plan"] = supplied
         raise CommandError("stop before the wipe")
 
@@ -388,6 +388,40 @@ def test_a_supplied_plan_is_not_resolved_again(monkeypatch):
         weaver.mirror(plan=plan, session=_open())
 
     assert seen["plan"] is plan
+
+
+@weaver_test()
+def test_a_dry_run_of_a_remote_mirror_reads_no_rows(monkeypatch):
+    """A dry run shows the plan; downloading every copied row is for the copy."""
+
+    import weaver.operations.mirror as module
+
+    plan = _plan(monkeypatch, _workspace(mirror="Production/Warehouse/Weaver"))
+    assert plan.remote
+    seen = {}
+
+    def check(supplied, *, session=None, read_rows=True):
+        seen["read_rows"] = read_rows
+        raise CommandError("checked")
+
+    monkeypatch.setattr(module, "check_mirror", check)
+    with pytest.raises(CommandError, match="checked"):
+        weaver.mirror(plan=plan, dry_run=True, session=_open())
+    assert seen["read_rows"] is False
+    with pytest.raises(CommandError, match="checked"):
+        weaver.mirror(plan=plan, session=_open())
+    assert seen["read_rows"] is True
+
+
+@weaver_test()
+def test_a_remote_mirror_checked_without_its_rows_is_not_mirrored(monkeypatch):
+    from weaver.operations.mirror import ResolvedMirror
+
+    plan = _plan(monkeypatch, _workspace(mirror="Production/Warehouse/Weaver"))
+    unread = ResolvedMirror(plan=plan, items=())
+
+    with pytest.raises(CommandError, match="without reading its rows"):
+        weaver.mirror(plan=unread, session=_never())
 
 
 @weaver_test()
@@ -591,11 +625,24 @@ def test_the_scope_names_the_catalogue_and_every_item_target(monkeypatch):
 
     assert resolved.wiped == ("Warehouse/Weaver_Dev", "Warehouse/Model_Dev")
     assert resolved.describe() == (
-        "Workspace              Analytics\n"
-        "Source catalogue       Warehouse/Weaver\n"
-        "Destination catalogue  Warehouse/Weaver_Dev\n"
-        "Targets\n"
-        "  Warehouse/Model → Warehouse/Model_Dev"
+        "Mirror plan — Workspace Analytics\n"
+        "\n"
+        "Warehouse/Weaver_Dev (catalogue)\n"
+        "  Drop, data lost\n"
+        "    everything in it, emptied first, with its load and test history\n"
+        "  Create\n"
+        "    every item's rows, copied from Warehouse/Weaver, with their load "
+        "progress, load and test status\n"
+        "  Keep\n"
+        "    Warehouse/Weaver, only read; its load and test history is not copied\n"
+        "\n"
+        "Warehouse/Model → Model_Dev\n"
+        "  Drop, data lost\n"
+        "    everything in Model_Dev, emptied first\n"
+        "  Create\n"
+        "    its procedures and functions, copied from Model\n"
+        "  Keep\n"
+        "    Warehouse/Model, which is only read"
     )
 
 

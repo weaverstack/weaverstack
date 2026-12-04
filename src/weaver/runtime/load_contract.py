@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..declaration.metadata import (
     AUDIT_DELETE,
     AUDIT_INSERT,
     AUDIT_UPDATE,
     DEFAULT_DELETE_THRESHOLD,
+    DEFAULT_REJECT_THRESHOLD,
     DEFAULT_STABILITY_ROWS,
     DEFAULT_UPDATE_THRESHOLD,
     FOLDER,
@@ -34,6 +36,10 @@ class LoadContract:
     #: Declared non-null columns, excluding the separately validated primary key.
     not_null_columns: tuple[str, ...] = ()
     comparison_columns: tuple[str, ...] = ()
+    #: Declared Comparison exclusions. Already applied to ``comparison_columns``
+    #: when the schema is declared; the load applies them to the target's own
+    #: columns when it is not.
+    comparison_exclusions: tuple[str, ...] = ()
     identity_column: str | None = None
     incremental: bool = False
     #: Load the target only when it is empty.
@@ -41,6 +47,8 @@ class LoadContract:
     delete_threshold: int = DEFAULT_DELETE_THRESHOLD
     update_threshold: int = DEFAULT_UPDATE_THRESHOLD
     stability_rows: int = DEFAULT_STABILITY_ROWS
+    #: The largest percentage of staged rows a load may reject and still publish.
+    reject_threshold: int = DEFAULT_REJECT_THRESHOLD
 
     @property
     def qualified(self) -> str:
@@ -93,6 +101,23 @@ class LoadContract:
                 )
         return None
 
+    def rejects_refused(self, *, staged: int, rejected: int) -> str:
+        """Why a run without fault tolerance refuses these rejected rows."""
+
+        return rejects_refused(staged=staged, rejected=rejected, unit="rows")
+
+    def rejects_tolerated(self, *, staged: int, rejected: int) -> str:
+        """What a load that published the rest of its rows left out."""
+
+        return rejects_tolerated(staged=staged, rejected=rejected, unit="rows")
+
+    def rejects_breach(self, *, staged: int, rejected: int) -> str | None:
+        """Why this many rejected rows refuse the load, or ``None``."""
+
+        return rejects_breach(
+            staged=staged, rejected=rejected, limit=self.reject_threshold, unit="rows"
+        )
+
     @classmethod
     def from_document(cls, document: SesDocument) -> "LoadContract":
         if document.kind != TABLE:
@@ -105,12 +130,14 @@ class LoadContract:
             unique_keys=document.unique_keys,
             not_null_columns=document.declared_not_null,
             comparison_columns=document.comparison_columns,
+            comparison_exclusions=document.declared_comparison_exclusions,
             identity_column=document.identity,
             incremental=document.is_incremental,
             static=document.static,
             delete_threshold=document.delete_threshold,
             update_threshold=document.update_threshold,
             stability_rows=document.stability_rows,
+            reject_threshold=document.reject_threshold,
         )
 
 
@@ -121,6 +148,9 @@ class FolderLoadContract:
     incremental: bool = False
     #: Load the folder only when it is absent.
     static: bool = False
+    #: The largest percentage of staged files a load may reject and still
+    #: publish.
+    reject_threshold: int = DEFAULT_REJECT_THRESHOLD
 
     @property
     def qualified(self) -> str:
@@ -129,6 +159,26 @@ class FolderLoadContract:
     @property
     def replaces_wholesale(self) -> bool:
         return not self.incremental
+
+    def rejects_refused(self, *, staged: int, rejected: int) -> str:
+        """Why a run without fault tolerance refuses these rejected files."""
+
+        return rejects_refused(staged=staged, rejected=rejected, unit="staged files")
+
+    def rejects_tolerated(self, *, staged: int, rejected: int) -> str:
+        """What a load that published the rest of its files left out."""
+
+        return rejects_tolerated(staged=staged, rejected=rejected, unit="staged files")
+
+    def rejects_breach(self, *, staged: int, rejected: int) -> str | None:
+        """Why this many rejected files refuse the load, or ``None``."""
+
+        return rejects_breach(
+            staged=staged,
+            rejected=rejected,
+            limit=self.reject_threshold,
+            unit="staged files",
+        )
 
     @classmethod
     def from_document(cls, document: SesDocument) -> "FolderLoadContract":
@@ -141,7 +191,56 @@ class FolderLoadContract:
             file_keys=document.file_keys,
             incremental=document.is_incremental,
             static=document.static,
+            reject_threshold=document.reject_threshold,
         )
+
+
+def rejects_refused(*, staged: int, rejected: int, unit: str) -> str:
+    """Why a load run without fault tolerance refused its rejects.
+
+    Worded as the Warehouse procedure words it, so the refusal reads the same
+    from either engine.
+    """
+
+    return (
+        f"{rejected} of {staged} {unit} were rejected; without fault tolerance "
+        "any reject refuses the load"
+    )
+
+
+def rejects_tolerated(*, staged: int, rejected: int, unit: str) -> str:
+    """What a load that published the rest left out.
+
+    Worded as the Warehouse procedure words it, so ``_.Log`` reads the same
+    from either engine.
+    """
+
+    return f"{rejected} of {staged} {unit} were rejected and left out"
+
+
+def rejects_breach(*, staged: int, rejected: int, limit: int, unit: str) -> str | None:
+    """Whether rejects exceed ``limit`` percent of what was staged.
+
+    Applies to every load, however small, and nothing waives it. Worded as the
+    Warehouse procedure words it, so the refusal reads the same from either
+    engine.
+    """
+
+    if not rejected or rejected * 100 <= limit * staged:
+        return None
+    # Rejects counted against nothing staged are all of it.
+    if staged <= 0:
+        percentage = Decimal("100.0")
+    else:
+        # Exact and rounded half up, as the procedure's decimal(18, 1) cast
+        # rounds: a float rounds 1 in 16 (6.25%) down to 6.2.
+        percentage = (Decimal(rejected * 100) / Decimal(staged)).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP
+        )
+    return (
+        f"{rejected} of {staged} {unit} were rejected, {percentage}%, "
+        f"over the {limit}% reject threshold"
+    )
 
 
 def module_metadata_text(module) -> str:
@@ -214,4 +313,7 @@ __all__ = [
     "module_metadata_text",
     "normalise_read_result",
     "null_column_reason",
+    "rejects_breach",
+    "rejects_refused",
+    "rejects_tolerated",
 ]

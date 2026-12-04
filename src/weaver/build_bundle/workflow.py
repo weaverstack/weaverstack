@@ -87,10 +87,18 @@ class BuildState:
     shortcut_sources: Mapping[str, ResolvedShortcutSource] = field(default_factory=dict)
     semantic_sources: Mapping[str, dict] = field(default_factory=dict)
     semantic_expressions: Mapping[str, dict] = field(default_factory=dict)
+    #: ``_.BuildPolicy`` rows recorded under the id of the Build's policy.
+    applied_policy: tuple[Mapping[str, object], ...] = ()
 
     def to_mapping(self) -> dict[str, object]:
+        from ..catalogue.state import _encode_json_value
+
         return {
             "format_version": 1,
+            "applied_policy": [
+                {key: _encode_json_value(value) for key, value in row.items()}
+                for row in self.applied_policy
+            ],
             "catalogue": self.catalogue.to_mapping(),
             "semantic_sources": dict(self.semantic_sources),
             "semantic_expressions": dict(self.semantic_expressions),
@@ -117,6 +125,9 @@ class BuildState:
                 f"unsupported build state format_version {version!r}; expected 1"
             )
         return cls(
+            applied_policy=tuple(
+                dict(row) for row in mapping.get("applied_policy", ())
+            ),
             catalogue=Catalogue.from_mapping(mapping["catalogue"]),
             semantic_sources=mapping.get("semantic_sources", {}),
             semantic_expressions=mapping.get("semantic_expressions", {}),
@@ -246,8 +257,12 @@ def read_build_state(
     sql_by_item=None,
     shortcuts=(),
     repository=None,
+    policy=None,
 ) -> BuildState:
-    """Read the catalogue and selected target state for build planning."""
+    """Read the catalogue and selected target state for build planning.
+
+    ``policy`` is the Build's build policy, whose recorded entries are read.
+    """
 
     workspace = workspace if workspace is not None else session.workspace
     if workspace is None:
@@ -330,6 +345,14 @@ def read_build_state(
                 source["logical_items"] = sorted(str(item) for item in aliases)
     # Without a catalogue nothing is installed, so every selected model deploys.
     catalogue = Catalogue({})
+    applied_policy = ()
+    if catalogued and policy is not None:
+        from ..catalogue.tables import BUILD_POLICY
+        from .policy import read_applied
+
+        # A catalogue older than the record has applied nothing.
+        if connection.columns_of(BUILD_POLICY) is not None:
+            applied_policy = tuple(read_applied(connection, policy))
     if catalogued:
         with session.step("Read catalogue"):
             catalogue = _read_catalogue(
@@ -438,6 +461,7 @@ def read_build_state(
         shortcut_sources=sources,
         semantic_sources=semantic_sources,
         semantic_expressions=semantic_expressions,
+        applied_policy=applied_policy,
     )
 
 
@@ -756,8 +780,13 @@ def build_repository_bundle(
     source_store: Store,
     output: Location,
     warn=None,
+    request=None,
 ) -> BuildBundle:
-    """Build a bundle without target access or mutation."""
+    """Build a bundle without target access or mutation.
+
+    ``request`` holds what the Build was asked to rebuild and where its impact
+    stops; see :mod:`weaver.build_bundle.policy`.
+    """
 
     return Builder(
         repository=repository,
@@ -767,6 +796,7 @@ def build_repository_bundle(
         execution=execution,
         source_store=source_store,
         warn=warn,
+        request=request,
     ).build(output=output)
 
 

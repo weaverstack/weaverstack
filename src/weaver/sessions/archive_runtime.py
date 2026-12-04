@@ -179,6 +179,7 @@ def execute_mutation(
     invocation_id=None,
     timeout=600,
     build_datetime=None,
+    workflow_id=None,
     executors=None,
     observer=None,
 ):
@@ -209,6 +210,10 @@ def execute_mutation(
         from datetime import datetime, timezone
 
         build_datetime = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    if workflow_id is None:
+        from ..run import new_workflow_id
+
+        workflow_id = getattr(session, "workflow_id", None) or new_workflow_id()
     executors = default_executors() if executors is None else executors
     contracts = {contract.executor for contract in plan.driver_contracts}
     if any(
@@ -235,6 +240,7 @@ def execute_mutation(
             create_direct_delta_table=bindings.direct_delta_table_creator(),
             targets=resolved,
             build_datetime=build_datetime,
+            workflow_id=workflow_id,
         )
         for key, target in resolved.items()
     }
@@ -335,6 +341,7 @@ def run_mutation(root, spark, output, archive_sha256, *, workers):
                 workers=request["workers"],
                 limits=request["limits"],
                 build_datetime=request["build_datetime"],
+                workflow_id=request.get("workflow_id"),
                 observer=observe,
             )
     finally:

@@ -108,6 +108,10 @@ def build(
     bundle_only: bool = False,
     bundle_path: str | Path | None = None,
     concurrency: int | None = None,
+    rebuild: str | Sequence[str] | None = None,
+    no_impact: str | Sequence[str] | None = None,
+    build_policy=None,
+    confirm=None,
     session=None,
 ) -> BuildResult:
     """Build a source.
@@ -124,6 +128,21 @@ def build(
     ``dry_run`` returns the canonical plan without installation or target writes.
     It reads current target state and retains no deployable bundle.
 
+    A Build rebuilds what changed and every installed object that reads it.
+    ``rebuild`` names objects to drop and rebuild though unchanged, each a
+    regular expression over ``Schema.Object`` names in the selected items;
+    naming a Prohibit rebuild object there is what overrides its protection.
+    ``no_impact`` names objects impact does not pass: one impact reaches is kept
+    as installed, and one that is itself rebuilt does not impact its readers.
+    ``build_policy`` is a YAML file, or the mapping it holds, with an ``id`` and
+    ``rebuild`` and ``no_impact`` lists; the catalogue records each entry once
+    applied, so the same policy applies once however often it is passed.
+
+    ``confirm`` is asked, with the Prohibit rebuild objects ``rebuild``
+    overrides, before anything is installed or a bundle is written; a false
+    answer cancels the Build. Without it the Build proceeds. A dry run never
+    asks.
+
     A supplied ``session`` is reused and left open. Otherwise this operation
     creates and closes one.
     """
@@ -135,6 +154,11 @@ def build(
         raise CommandError("dry_run and bundle_only cannot be combined")
     if bundle_path is not None and not bundle_only:
         raise CommandError("bundle_path requires bundle_only=True")
+    from ..build_bundle.policy import BuildRequest
+
+    request = BuildRequest.of(
+        rebuild=rebuild, no_impact=no_impact, build_policy=build_policy
+    )
 
     resolved_workspace = operation_workspace(
         "build",
@@ -196,6 +220,7 @@ def build(
                 },
             )
         validate_build_request(repository, bindings, catalogue_binding=control)
+        _check_request(request, repository, bindings, catalogued=control is not None)
         preflight = _preflight(resolved_workspace, bindings, session=session)
         with use_or_create_session(session, workspace=resolved_workspace) as opened:
             # Fabric requires a Lakehouse attachment before Spark starts, and
@@ -213,6 +238,8 @@ def build(
                 bundle_path=bundle_path,
                 source=source_location.value,
                 concurrency=concurrency,
+                request=request,
+                confirm=confirm,
             )
             opened.report(_build_context_lines(resolved_workspace, selected))
             with opened.task("Build", resolved_workspace.workspace) as frame:
@@ -231,6 +258,43 @@ def build(
                 result = _run_build(resolved_workspace, session=opened, **arguments)
                 frame.failed = not result.succeeded
                 return result
+
+
+def _check_request(request, repository, bindings, *, catalogued: bool) -> None:
+    """Refuse instructions this Build cannot act on, before anything is read.
+
+    Command-line names must each match an object in the selected items. A
+    policy's entries are matched once the catalogue says which it has applied.
+    """
+
+    if request.empty:
+        return
+    from ..build_bundle.policy import FLAGS, match, policy_candidates
+
+    if not catalogued:
+        raise CommandError(
+            "--rebuild, --no-impact and --build-policy need a Weaver catalogue. "
+            "A Build without one deploys every selected semantic model"
+        )
+    candidates = policy_candidates(repository, bindings.by_item)
+    if not candidates:
+        raise CommandError(
+            "--rebuild, --no-impact and --build-policy name Lakehouse and Warehouse "
+            "objects, and the selected items hold none. Build Power BI items "
+            "without them"
+        )
+    for kind, flag in FLAGS.items():
+        for text in getattr(request, kind):
+            match(text, candidates, described=flag)
+
+
+def _confirm_overrides(selection, confirm) -> None:
+    """Ask before a Build drops the data of Prohibit rebuild objects."""
+
+    if confirm is None or not selection.overridden:
+        return
+    if not confirm(tuple(str(identity) for identity in selection.overridden)):
+        raise CommandError("Cancelled. Nothing was changed.")
 
 
 def _spark_home(bindings) -> str | None:
@@ -379,6 +443,8 @@ def _run_build(
     present_selection=True,
     concurrency: int | None = None,
     dry_run: bool = False,
+    request=None,
+    confirm=None,
 ) -> BuildResult:
     from ..build_bundle import (
         build_repository_bundle,
@@ -400,9 +466,11 @@ def _run_build(
         workspace=workspace,
         shortcuts=repository.shortcuts,
         repository=repository,
+        policy=None if request is None else request.policy,
     )
     requested_bindings = requested_bindings or bindings
     if bundle_only:
+        existed = bundle_path is not None and Path(bundle_path).exists()
         output = _bundle_output(bundle_path)
         with session.step("Prepare bundle"):
             bundle = build_repository_bundle(
@@ -414,7 +482,21 @@ def _run_build(
                 execution=execution,
                 output=output,
                 warn=session.warn,
+                request=request,
             )
+        try:
+            _confirm_overrides(
+                BuildSelection.from_mapping(bundle.plan.build_envelope["selection"]),
+                confirm,
+            )
+        except CommandError:
+            # A declined bundle is not left behind to be installed later.
+            import shutil
+
+            shutil.rmtree(output.value, ignore_errors=True)
+            if existed:
+                Path(output.value).mkdir()
+            raise
         if present_selection:
             session.report(
                 _selection_lines(
@@ -447,6 +529,7 @@ def _run_build(
                 execution=execution,
                 output=Location((Path(temporary) / "bundle").as_posix()),
                 warn=session.warn,
+                request=request,
             )
         if dry_run:
             from ..build_bundle.preview import preview_build
@@ -466,6 +549,10 @@ def _run_build(
                     bundle, repository=repository, bindings=bindings, state=state
                 ),
             )
+        _confirm_overrides(
+            BuildSelection.from_mapping(bundle.plan.build_envelope["selection"]),
+            confirm,
+        )
         if present_selection:
             session.report(
                 _selection_lines(
@@ -477,6 +564,11 @@ def _run_build(
             )
         with session.step("Install"):
             options = {} if concurrency is None else {"concurrency": concurrency}
+            # Records the Build writes, such as an applied build policy, carry
+            # the workflow it runs in.
+            workflow_id = getattr(session, "workflow_id", None)
+            if workflow_id is not None:
+                options["workflow_id"] = workflow_id
             report = execute_bundle(bundle, session, **options)
         _present_semantic_outcomes(report, session)
         result = BuildResult(
@@ -522,8 +614,11 @@ def _selection_lines(selection, bindings) -> tuple[str, ...]:
     categories = (
         ("new", selection.impact.new),
         ("changed", selection.impact.changed),
+        ("rebuild requested", selection.impact.requested),
         ("dependency impacts", selection.impact.impacted_descendants),
         ("prohibited", selection.prohibited),
+        ("Prohibit rebuild overridden", selection.overridden),
+        ("impact held", selection.impact.held),
         ("selected for build", selection.selected_for_build),
         ("selected for removal", selection.selected_for_drop),
     )

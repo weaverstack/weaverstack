@@ -32,6 +32,7 @@ from .tables import (
     BOOKMARK_SENTINEL,
     BORROWED_TABLES,
     BUILD_DATETIME,
+    BUILD_POLICY,
     CURRENT_STATE_TABLES,
     FOLDER_DICTIONARY,
     INSTALLATION,
@@ -657,6 +658,7 @@ INTRODUCED_TABLES = frozenset(
         SEMANTIC_MODEL_TEST.name,
         *(table.name for table in SEMANTIC_TABLES),
         *(table.name for table in LINEAGE_TABLES),
+        BUILD_POLICY.name,
     }
 )
 

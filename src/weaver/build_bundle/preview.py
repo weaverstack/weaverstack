@@ -23,6 +23,16 @@ class BuildPreview(ReportAlias):
     #: Authored objects the plan leaves as they are, or does not select.
     left_out: int = 0
 
+    @property
+    def directives(self):
+        """What the Build was asked to rebuild and where impact stops, resolved."""
+
+        from .policy import BuildDirectives
+
+        envelope = thaw_value(self.plan.build_envelope or {})
+        selection = envelope.get("selection", {}) if isinstance(envelope, dict) else {}
+        return BuildDirectives.from_mapping(selection.get("directives"))
+
     def to_mapping(self) -> dict:
         envelope = thaw_value(self.plan.build_envelope or {})
         assert isinstance(envelope, dict)
@@ -80,6 +90,8 @@ class BuildPreview(ReportAlias):
             "runtime_state": envelope.get("runtime_state", []),
             "runtime_state_established": envelope.get("runtime_state_established", []),
             "omitted_nodes": envelope.get("omitted_nodes", []),
+            "effects": [effect.to_mapping() for effect in self.effects],
+            "directives": self.directives.to_mapping()["directives"],
             "execution_runtime_checked": False,
         }
 
@@ -112,6 +124,7 @@ def plan_frame(preview: BuildPreview) -> dict:
         no_op=preview.no_op,
         left_out=preview.left_out,
         runtime=runtime_installs(preview.plan),
+        policy=policy_notes(preview.directives),
     )
 
 
@@ -138,6 +151,7 @@ def effects_frame(
     no_op: bool,
     left_out: int = 0,
     runtime: int = 0,
+    policy=(),
 ) -> dict:
     """Group the planner's ``effects`` by item into :mod:`weaver.dry_run`'s frame.
 
@@ -163,12 +177,7 @@ def effects_frame(
             ordered = sorted(
                 members, key=lambda e: (not e.protected, e.name.casefold())
             )
-            names = [
-                f"{e.name} ({PROHIBIT_REBUILD})"
-                if e.protected and detail not in (PROHIBIT_REBUILD, MIRROR_COPY)
-                else e.name
-                for e in ordered
-            ]
+            names = [_named(e, detail) for e in ordered]
             totals[consequence] = totals.get(consequence, 0) + len(names)
             rendered.append(
                 {
@@ -187,7 +196,7 @@ def effects_frame(
                 "groups": rendered,
             }
         )
-    notes = []
+    notes = list(policy)
     if runtime:
         notes.append(
             f"Weaver also installs {runtime} generated load and test "
@@ -213,6 +222,51 @@ def effects_frame(
         "notes": notes,
         "next": next_action,
     }
+
+
+def _named(effect: PlannedEffect, detail: str | None) -> str:
+    """An effect's name with its marks: Prohibit rebuild, and why it was reached."""
+
+    marks = []
+    if effect.protected and detail not in (PROHIBIT_REBUILD, MIRROR_COPY):
+        marks.append(PROHIBIT_REBUILD)
+    if effect.reason:
+        marks.append(effect.reason)
+    return f"{effect.name} ({'; '.join(marks)})" if marks else effect.name
+
+
+def policy_notes(directives) -> list[str]:
+    """One line for each build policy entry: applied before, or what it does now."""
+
+    from .policy import FLAGS
+
+    lines = []
+    for directive in directives.directives:
+        if directive.policy is None:
+            continue
+        entry = (
+            f"Build policy {directive.policy}: {directive.kind} '{directive.pattern}'"
+        )
+        if not directive.pending:
+            when = (
+                directive.applied.strftime("%Y-%m-%d %H:%M UTC")
+                if directive.applied is not None
+                else "an earlier Build"
+            )
+            lines.append(f"{entry} already applied on {when}; nothing to do.")
+            continue
+        names = ", ".join(
+            identity.object_id.qualified
+            if getattr(identity, "object_id", None) is not None
+            else str(identity)
+            for identity in directive.objects
+        )
+        action = "rebuilds" if directive.kind == "rebuild" else "stops impact at"
+        lines.append(
+            f"{entry} {action} {names}; recorded as applied once its work "
+            f"succeeds. ({FLAGS[directive.kind]} has the same effect and is not recorded.)"
+        )
+    return lines
 
 
 def _schema(identity) -> str | None:
@@ -376,6 +430,9 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
     envelope = thaw_value(plan.build_envelope)
     assert isinstance(envelope, dict)
     selection = envelope["selection"]
+    from .incremental import BuildSelection
+
+    decided = BuildSelection.from_mapping(selection)
     candidates = {
         str(i): i for i in certifiable_identities(repository, bindings.by_item)
     }
@@ -396,6 +453,16 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
             "prohibited",
             set(selection["prohibited"]),
             "Prohibit Rebuild retains the existing object",
+        ),
+        (
+            "held",
+            set(selection["impact"].get("held", ())),
+            "A no-impact instruction keeps it; impact stops here",
+        ),
+        (
+            "requested",
+            set(selection["impact"].get("requested", ())),
+            "Named to rebuild though unchanged",
         ),
         (
             "new",
@@ -474,6 +541,7 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
                     "identity": identity,
                     "classification": classification,
                     "reason": reason,
+                    "cause": decided.cause(logical),
                     "target_id": bindings.by_item[logical.item].to_bound_target().id,
                     "physical_name": physical_name,
                     "physical_area": area,

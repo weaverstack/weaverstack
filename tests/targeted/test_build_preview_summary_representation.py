@@ -366,7 +366,8 @@ def test_edited_estate_reads_as_the_shared_frame(tmp_path):
     assert "  Drop, data lost" in lines
     assert "    2 tables, recreated empty for the next load to refill" in lines
     assert "    1 folder, recreated empty for the next load to refill" in lines
-    assert "      Raw.CustomerCsv" in lines
+    # Each object says why the Build reached it.
+    assert "      Raw.CustomerCsv (changed)" in lines
     # Weaver's `_` objects are machinery: never named or grouped. One note
     # counts the generated artefacts, because reinstalling them takes time.
     assert "_.Load" not in output and "_.Bookmark" not in output

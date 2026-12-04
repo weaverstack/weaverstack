@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 
+import pytest
 from support.weaver_test import weaver_test
 
 from weaver.catalogue.tables import (
@@ -485,3 +486,18 @@ def test_a_catalogue_that_was_never_a_mirror_deletes_no_mirror_rows():
     result = plan_claim_deletion(catalogue, lakehouses=("Sales_Dev",))
 
     assert not any("[_].[Mirror]" in statement for statement in result.statements)
+
+
+@weaver_test()
+@pytest.mark.parametrize("prune_log", [False, True])
+def test_an_unbind_keeps_the_build_policies_the_catalogue_applied(prune_log):
+    """A policy applies once per catalogue, so an item bound again later does
+    not rebuild under a policy it already ran. Wipe UNBIND shares this plan."""
+
+    catalogue = _Catalogue(ROWS, _runtime_rows())
+    result = plan_claim_deletion(
+        catalogue, lakehouses=("Sales_Dev",), prune_log=prune_log
+    )
+
+    assert not any("[BuildPolicy]" in statement for statement in result.statements)
+    assert "BuildPolicy" not in result.runtime

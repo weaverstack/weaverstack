@@ -28,6 +28,7 @@ from weaver.catalogue.tables import (
     BOOKMARK,
     BOOKMARK_SENTINEL,
     BORROWED_TABLES,
+    BUILD_RECORD_TABLES,
     CATALOGUE_TABLES,
     CURRENT_STATE_TABLES,
     HISTORY_TABLES,
@@ -104,7 +105,10 @@ def test_the_runtime_tables_are_one_of_the_two_kinds_and_no_other():
     assert set(HISTORY_TABLES) | set(CURRENT_STATE_TABLES) == set(RUNTIME_TABLES)
     assert not set(HISTORY_TABLES) & set(CURRENT_STATE_TABLES)
     assert not set(RUNTIME_TABLES) & set(PROJECTED_TABLES)
-    assert set(CATALOGUE_TABLES) == set(PROJECTED_TABLES) | set(RUNTIME_TABLES)
+    assert set(CATALOGUE_TABLES) == (
+        set(PROJECTED_TABLES) | set(RUNTIME_TABLES) | set(BUILD_RECORD_TABLES)
+    )
+    assert not set(BUILD_RECORD_TABLES) & (set(RUNTIME_TABLES) | set(PROJECTED_TABLES))
 
 
 @weaver_test()

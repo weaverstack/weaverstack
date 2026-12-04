@@ -561,6 +561,52 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Directory to write a bundle created with --bundle-only.",
     )
+    build.add_argument(
+        "--rebuild",
+        dest="rebuild",
+        action="append",
+        metavar="NAME",
+        help=(
+            "Drop and rebuild the objects whose whole name matches this regular "
+            "expression, though unchanged: Tables/Schema.Object or "
+            "Files/Schema.Object in a Lakehouse, Schema.Object in a Warehouse, or "
+            "a bare Schema.Object where it names one object. Their data is "
+            "dropped, and their readers are rebuilt too; the next load refills "
+            "them. Naming a Prohibit rebuild object here rebuilds it, after a "
+            "confirmation. Repeat to name more."
+        ),
+    )
+    build.add_argument(
+        "--no-impact",
+        dest="no_impact",
+        action="append",
+        metavar="NAME",
+        help=(
+            "Stop impact at the objects this regular expression names. A changed "
+            "or rebuilt object brings down the installed objects that read it; "
+            "one named here is kept as installed when impact reaches it, and is "
+            "rebuilt without bringing down its readers when it changed itself. "
+            "Other paths still impact. Repeat to name more."
+        ),
+    )
+    build.add_argument(
+        "--build-policy",
+        dest="build_policy",
+        metavar="FILE",
+        help=(
+            "YAML file with an id and rebuild and no_impact lists of names, "
+            "applied once per catalogue: the catalogue records each entry once "
+            "its work succeeds, and a later Build given the same file skips it."
+        ),
+    )
+    build.add_argument(
+        "--yes",
+        action="store_true",
+        help=(
+            "Rebuild the Prohibit rebuild objects --rebuild or a build policy "
+            "names, without asking."
+        ),
+    )
     _add_concurrency_arg(build)
     build.add_argument("--json", action="store_true", help="Emit the result as JSON.")
     add_non_interactive(build)
@@ -2610,6 +2656,10 @@ def _build_once(args: argparse.Namespace) -> int:
                 bundle_only=args.bundle_only,
                 bundle_path=args.bundle_path,
                 concurrency=args.concurrency,
+                rebuild=getattr(args, "rebuild", None),
+                no_impact=getattr(args, "no_impact", None),
+                build_policy=getattr(args, "build_policy", None),
+                confirm=lambda objects: _confirm_overrides(args, objects),
                 session=opened,
                 **_command_context(workspace),
             )
@@ -2626,6 +2676,26 @@ def _build_once(args: argparse.Namespace) -> int:
             print()
             print(_indented(block), file=sys.stderr)
     return 0 if result.succeeded else 1
+
+
+def _confirm_overrides(args: argparse.Namespace, objects) -> bool:
+    """Ask before a Build drops the data of the Prohibit rebuild objects named."""
+
+    if authorised(args):
+        return True
+    names = ", ".join(objects)
+    count = len(objects)
+    noun = "object" if count == 1 else "objects"
+    if args.json or not can_prompt(args):
+        raise CommandError(
+            f"Confirmation required to rebuild {count} Prohibit rebuild {noun}, "
+            f"dropping their data: {names}. Pass --yes to proceed, or --dry-run "
+            "to preview."
+        )
+    print(f"--rebuild drops and rebuilds {count} Prohibit rebuild {noun}:")
+    for name in objects:
+        print(f"  {name}")
+    return confirm(args, "Drop their data and rebuild them? [y/N] ")
 
 
 def failure_blocks(errors) -> list[str]:

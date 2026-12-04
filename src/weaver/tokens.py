@@ -27,4 +27,31 @@ def substitute_build_datetime(text: str, build_datetime: str | None) -> str:
     return BUILD_DATETIME.sub(build_datetime.replace("\\", "\\\\"), text)
 
 
-__all__ = ["BUILD_DATETIME", "BUILD_DATETIME_TOKEN", "substitute_build_datetime"]
+#: The workflow an installation runs in, for the rows that record it.
+WORKFLOW_ID = re.compile(r"\{\{workflow_id\}\}")
+
+#: The payload spelling of the installing workflow's ID.
+WORKFLOW_ID_TOKEN = "{{workflow_id}}"
+
+
+def substitute_workflow_id(text: str, workflow_id: str | None) -> str:
+    """Resolve ``{{workflow_id}}`` to the installing workflow's ID."""
+
+    if not WORKFLOW_ID.search(text):
+        return text
+    if not workflow_id:
+        raise InstallError(
+            "the installation has no workflow ID required by a statement "
+            "containing {{workflow_id}}"
+        )
+    return WORKFLOW_ID.sub(workflow_id.replace("\\", "\\\\").replace("'", "''"), text)
+
+
+__all__ = [
+    "BUILD_DATETIME",
+    "BUILD_DATETIME_TOKEN",
+    "WORKFLOW_ID",
+    "WORKFLOW_ID_TOKEN",
+    "substitute_build_datetime",
+    "substitute_workflow_id",
+]

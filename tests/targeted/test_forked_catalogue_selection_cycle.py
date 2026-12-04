@@ -329,13 +329,15 @@ def test_a_pointer_the_mirror_did_not_recreate_is_new(tmp_path):
 
 
 @weaver_test()
-def test_a_pointer_re_dated_by_a_build_takes_the_mirrors_behind_it(tmp_path):
-    """The second half of that path, and why recreating the pointer matters.
+def test_a_pointer_re_dated_by_a_build_leaves_the_mirrors_behind_it(tmp_path):
+    """The second half of that path: recreating the pointer settles it.
 
     The estate a build of the previous test leaves: the pointer carries that
     build's instant and every mirrored object behind it still carries the
-    fork's. ``Sales.Region`` reads neither the pointer nor the surface, so it
-    stays put.
+    fork's. A Build that refreshes a pointer rebuilds every reader in its item
+    that impact reaches, or publishes nothing, so a reader in the pointer's
+    item dated before it was kept on purpose. The mirrored objects stay
+    borrowed.
     """
 
     repository = _estate(tmp_path / "repo")
@@ -344,8 +346,8 @@ def test_a_pointer_re_dated_by_a_build_takes_the_mirrors_behind_it(tmp_path):
 
     selection = _selection(repository, rebuilt)
 
-    assert _object("Order") in selection.selected_for_build
-    assert _object("OrderReport") in selection.selected_for_build
+    assert _object("Order") not in selection.selected_for_build
+    assert _object("OrderReport") not in selection.selected_for_build
     assert _object("Region") not in selection.selected_for_build
 
 

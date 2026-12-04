@@ -30,7 +30,7 @@ from .installed import (
 )
 from .joined_dag import owner_of
 from .load_report import DAG_CYCLE, DEPENDENCY_EXTERNAL, LoadMessage, info
-from .selection import known_names, name_patterns
+from .selection import known_names, matching_objects, name_patterns
 from .targets import PhysicalObjectRef, PhysicalTargetRef
 
 if TYPE_CHECKING:
@@ -369,23 +369,17 @@ class _Planner:
         Folder and table of one ``Schema.Object`` are told apart only by area.
         """
 
-        precise = [node for node in available if pattern.fullmatch(node.load_key)]
-        bare = [
-            node
-            for node in available
-            if node not in precise and pattern.fullmatch(node.load_name or "")
-        ]
-        areas: dict[tuple, set[str]] = {}
-        for node in bare:
-            key = (node.item, (node.load_name or "").casefold())
-            areas.setdefault(key, set()).add(node.load_key)
-        for keys in areas.values():
-            if len(keys) > 1:
-                raise LoadError(
-                    f"{text!r} names more than one installed loadable object: "
-                    f"{', '.join(sorted(keys))}. Choose an area-qualified name"
-                )
-        matched = precise + bare
+        matched = matching_objects(
+            pattern,
+            available,
+            key=lambda node: node.load_key,
+            bare=lambda node: node.load_name,
+            item=lambda node: node.item,
+            ambiguous=lambda keys: LoadError(
+                f"{text!r} names more than one installed loadable object: "
+                f"{', '.join(keys)}. Choose an area-qualified name"
+            ),
+        )
         if not matched:
             known = known_names(
                 text,

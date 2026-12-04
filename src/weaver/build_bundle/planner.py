@@ -102,7 +102,17 @@ def generate_item_build_bundle(
     execution: ExecutionIdentity | None = None,
     shortcut_sources: Mapping[str, object] | None = None,
     warn=None,
+    request=None,
+    applied_policy=(),
 ) -> BuildBundle:
+    """Plan a Build of ``bindings`` as a sealed bundle.
+
+    ``request`` holds the Build's ``rebuild`` and ``no_impact`` instructions and
+    its build policy, and ``applied_policy`` the ``_.BuildPolicy`` rows already
+    recorded under that policy's id. Both resolve against the selected items
+    here, and the plan freezes the result.
+    """
+
     if catalogue_binding is None:
         from .workflow import require_catalogue_for
 
@@ -172,8 +182,22 @@ def generate_item_build_bundle(
     )
     repository = bind_reports(repository, target_by_item, catalogue)
     registered = _registered_in(catalogue, by_item)
+    from .policy import resolve
+
+    directives = resolve(
+        request, repository=repository, by_item=by_item, applied=applied_policy
+    )
+    if catalogue_binding is None and directives.directives:
+        raise BuildError(
+            "--rebuild, --no-impact and a build policy need a Weaver catalogue. "
+            "A Build without one deploys every selected semantic model"
+        )
     selection = select_items(
-        repository, catalogue, by_item=by_item, inventories=inventories
+        repository,
+        catalogue,
+        by_item=by_item,
+        inventories=inventories,
+        directives=directives,
     )
     selected_for_drop = set(selection.selected_for_drop)
     selected_for_build = set(selection.selected_for_build)
@@ -233,6 +257,9 @@ def generate_item_build_bundle(
                 repository, selected_for_build, catalogue.mirrors
             ),
         )
+    )
+    effects.extend(
+        held_effects(selection, target_by_item=target_by_item, inventories=inventories)
     )
 
     # Decertify everything rebuilt, including pointers refreshed in place.
@@ -376,6 +403,14 @@ def generate_item_build_bundle(
             stage.declaring(requires=(previous,), provides=(catalogue_step_key(index),))
         )
         previous = catalogue_step_key(index)
+    stages.extend(
+        policy_record_stages(
+            repository,
+            selection.directives,
+            catalogue_target=catalogue_target,
+            published=previous,
+        )
+    )
 
     sequences, payloads, target_changes, required = enumerate_stages(
         narrow_endpoint_refreshes(stages),
@@ -470,7 +505,10 @@ def generate_item_build_bundle(
         payloads=payloads,
         store=store,
     )
-    return replace(bundle, effects=tuple(effects))
+    return replace(
+        bundle,
+        effects=with_causes(effects, selection, target_by_item=target_by_item),
+    )
 
 
 REFRESH_EXECUTORS = frozenset({START_EXECUTOR, START_TABLES_EXECUTOR, AWAIT_EXECUTOR})
@@ -516,7 +554,12 @@ def _refuse_selected_omissions(omitted: list[OmittedNode]) -> None:
 
 
 def select_items(
-    repository: WeaverRepository, catalogue, *, by_item: Mapping, inventories
+    repository: WeaverRepository,
+    catalogue,
+    *,
+    by_item: Mapping,
+    inventories,
+    directives=None,
 ) -> BuildSelection:
     """Select what a Build of ``by_item`` creates, drops and rebuilds."""
 
@@ -533,6 +576,7 @@ def select_items(
         stale_consumers=stale_consumers,
         inventories=inventories,
         mirrored=catalogue.mirrors,
+        directives=directives,
     )
 
 
@@ -1083,9 +1127,131 @@ def prohibited_effects(
                 identity.object_id.qualified,
                 PROHIBIT_REBUILD,
                 protected=True,
+                reason=selection.cause(identity),
             )
         )
     return tuple(effects)
+
+
+def held_effects(
+    selection, *, target_by_item, inventories
+) -> tuple[PlannedEffect, ...]:
+    """The objects a ``no_impact`` instruction keeps as they are."""
+
+    from ..dry_run import KEPT
+    from .effects import HELD
+
+    rebuilt = set(selection.selected_for_build)
+    effects = []
+    for identity in selection.impact.held:
+        target = target_by_item.get(identity.item)
+        if target is None or identity in rebuilt:
+            continue
+        kind = inventories[identity.item].physical_type(identity) or (
+            "folder" if identity.is_files else "table"
+        )
+        effects.append(
+            PlannedEffect(
+                target.id,
+                KEPT,
+                kind,
+                identity.object_id.qualified,
+                HELD,
+                reason=selection.cause(identity),
+            )
+        )
+    return tuple(effects)
+
+
+def with_causes(effects, selection, *, target_by_item) -> tuple[PlannedEffect, ...]:
+    """``effects`` with each one's cause, where the selection gave one.
+
+    An effect names its object as a person reads it; this finds the object
+    again by target, area and name to ask the selection why.
+    """
+
+    from dataclasses import replace as replaced
+
+    by_name = {}
+    for identity in (
+        *selection.impact.impacted,
+        *selection.impact.held,
+        *selection.impact.new,
+    ):
+        target = target_by_item.get(identity.item)
+        object_id = getattr(identity, "object_id", None)
+        if target is None or object_id is None:
+            continue
+        files = bool(getattr(identity, "is_files", False))
+        by_name[(target.id, files, object_id.qualified.casefold())] = identity
+    found = []
+    for effect in effects:
+        files = effect.kind in ("folder", "folder_shortcut")
+        identity = by_name.get((effect.target_id, files, effect.name.casefold()))
+        if effect.reason is None and identity is not None:
+            effect = replaced(effect, reason=selection.cause(identity))
+        found.append(effect)
+    return tuple(found)
+
+
+def policy_record_stages(
+    repository, directives, *, catalogue_target, published
+) -> tuple[PlannedStage, ...]:
+    """Record each build policy entry this Build applies, once its work succeeds.
+
+    A ``rebuild`` entry is recorded when every object it names has been
+    rebuilt, whatever else fails, so a rerun after a partial failure does not
+    drop them again. A ``no_impact`` entry is recorded only after publication:
+    until then the changes it cut are still uncertified, and a rerun has to
+    hold them again.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+    from ..catalogue.runtime_state import RuntimeStateEstablishment
+    from ..catalogue.tables import BUILD_POLICY
+    from .dependencies import object_key
+    from .policy import REBUILD, record_rows
+    from .runtime_tables import render_runtime_state_reconciliation
+
+    record_table = next(
+        (
+            identity
+            for identity in repository.source_documents
+            if identity.item == BUILTIN_ITEM
+            and getattr(identity, "object_id", None) is not None
+            and identity.object_id.object == BUILD_POLICY.name
+        ),
+        None,
+    )
+    after_table = () if record_table is None else (object_key(record_table),)
+    stages = []
+    for number, directive in enumerate(directives.recorded, start=1):
+        rows = record_rows(directive, signature=directives.policy_signature)
+        if not rows:
+            continue
+        slug = f"build-policy-{number:03d}"
+        stage = render_runtime_state_reconciliation(
+            (),
+            catalogue_target=catalogue_target,
+            establishment=(RuntimeStateEstablishment(BUILD_POLICY.name, rows),),
+            slug=slug,
+            description=(
+                f"record {directive.kind} '{directive.pattern}' of build policy "
+                f"{directive.policy}"
+            ),
+            index=2,
+        )
+        if directive.kind == REBUILD:
+            requires = (
+                UPGRADED,
+                DECERTIFIED,
+                *after_table,
+                *(object_key(identity) for identity in directive.objects),
+            )
+        else:
+            requires = (published, *after_table)
+        stages.append(stage.declaring(requires=requires))
+    return tuple(stages)
 
 
 def pointers_whose_name_is_reused(

@@ -193,7 +193,14 @@ def test_impact_classifies_new_changed_and_unchanged_documents(tmp_path):
     assert [str(value) for value in impact.changed] == [
         "Lakehouse/Raw/Tables/Sales.Customer"
     ]
-    assert set(impact.to_mapping()) == {"new", "changed", "impacted_descendants"}
+    assert set(impact.to_mapping()) == {
+        "new",
+        "changed",
+        "impacted_descendants",
+        "requested",
+        "held",
+        "origins",
+    }
 
 
 @weaver_test()

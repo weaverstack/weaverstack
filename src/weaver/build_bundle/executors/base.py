@@ -59,6 +59,8 @@ class InstallationContext:
     targets: Mapping[str, ResolvedTarget] = field(default_factory=dict)
     #: One publication instant for every Registry row in this installation.
     build_datetime: str | None = None
+    #: The workflow this installation runs in, for the rows that record it.
+    workflow_id: str | None = None
     semantic_model: Any = None
     report_item: Any = None
 

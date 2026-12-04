@@ -58,6 +58,43 @@ def matching(
     return tuple(candidates[index] for index in sorted(chosen))
 
 
+def matching_objects(
+    pattern: re.Pattern,
+    candidates: Sequence[T],
+    *,
+    key: Callable[[T], str],
+    bare: Callable[[T], str | None],
+    item: Callable[[T], object],
+    ambiguous: Callable[[list[str]], Exception],
+) -> list[T]:
+    """The objects one pattern selects, by whole name.
+
+    A pattern matches ``key``, the area-qualified name (``Tables/Sales.Customer``
+    in a Lakehouse, ``Sales.Customer`` in a Warehouse), or ``bare``, the
+    ``Schema.Object`` spelling, where that names one object in its item: a
+    Lakehouse Folder and table of one ``Schema.Object`` are told apart only by
+    area, and ``ambiguous(keys)`` is raised for them. An empty list means the
+    pattern matched nothing; the caller says so in its own terms.
+    """
+
+    precise = [
+        candidate for candidate in candidates if pattern.fullmatch(key(candidate))
+    ]
+    loose = [
+        candidate
+        for candidate in candidates
+        if candidate not in precise and pattern.fullmatch(bare(candidate) or "")
+    ]
+    areas: dict[tuple, set[str]] = {}
+    for candidate in loose:
+        written = (bare(candidate) or "").casefold()
+        areas.setdefault((item(candidate), written), set()).add(key(candidate))
+    for keys in areas.values():
+        if len(keys) > 1:
+            raise ambiguous(sorted(keys))
+    return precise + loose
+
+
 #: Installed names an error lists in full; a longer list names the closest.
 LISTED = 10
 #: The most close names an error suggests.
@@ -91,4 +128,4 @@ def known_names(
     return f"{lead}{len(known)} are {where}; {listing} lists them"
 
 
-__all__ = ["known_names", "matching", "name_patterns"]
+__all__ = ["known_names", "matching", "matching_objects", "name_patterns"]

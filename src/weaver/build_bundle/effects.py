@@ -30,6 +30,8 @@ SCHEMA_WITH_VIEWS = "with the views in it"
 AREA_WITH_FOLDERS = "with every folder in it, data lost"
 LAST_REJECTS = "the last load's rejects"
 LAST_STAGING = "the last load's staging"
+#: A ``no_impact`` instruction kept the object as installed.
+HELD = "kept as installed; impact stops here"
 
 #: What a load leaves beside its object, by suffix: Build reconciles it away.
 LOAD_LEFTOVERS = {"_reject": LAST_REJECTS, "_staging": LAST_STAGING}
@@ -69,7 +71,9 @@ class PlannedEffect:
     :mod:`weaver.dry_run` consequence and ``kind`` one of its nouns. ``name`` is
     the physical name a person recognises, such as ``DWG.Customer``.
     ``protected`` marks a Prohibit rebuild object, and ``needs_load`` an object
-    the Build leaves empty for the next load to fill.
+    the Build leaves empty for the next load to fill. ``reason`` says why the
+    Build reached the object: ``changed``, ``--rebuild``, ``impact from
+    Sales.Order`` or the instruction that kept it.
     """
 
     target_id: str
@@ -79,10 +83,23 @@ class PlannedEffect:
     detail: str | None = None
     protected: bool = False
     needs_load: bool = False
+    reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.consequence not in CONSEQUENCES:
             raise ValueError(f"unknown dry-run consequence {self.consequence!r}")
+
+    def to_mapping(self) -> dict:
+        return {
+            "target_id": self.target_id,
+            "consequence": self.consequence,
+            "kind": self.kind,
+            "name": self.name,
+            "detail": self.detail,
+            "protected": self.protected,
+            "needs_load": self.needs_load,
+            "reason": self.reason,
+        }
 
 
 __all__ = ["PlannedEffect"]

@@ -24,6 +24,7 @@ from ..errors import CatalogueStateError
 from .builtin import BUILTIN_ITEM
 from .tables import (
     AUDIT_COLUMN_NAMES,
+    BUILD_RECORD_TABLES,
     CATALOGUE_SCHEMA,
     CATALOGUE_TABLES,
     CURRENT_STATE_TABLES,
@@ -37,8 +38,10 @@ from .tables import (
 )
 from .tsql import identifier, literal
 
-#: Current installed state, excluding history owned by the source installation.
-FORKED_TABLES = PROJECTED_TABLES + CURRENT_STATE_TABLES
+#: Current installed state and the Build policy record, excluding history
+#: owned by the source installation. The record comes with the state it
+#: describes: a policy the source applied is applied here too.
+FORKED_TABLES = PROJECTED_TABLES + CURRENT_STATE_TABLES + BUILD_RECORD_TABLES
 
 #: Forked only when the source holds them. A catalogue built by an older Weaver
 #: does not, and its items gain the rows on their next build.

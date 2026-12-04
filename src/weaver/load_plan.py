@@ -28,7 +28,7 @@ from .installed import (
     InstalledNode,
     refuse_uncertified_models,
 )
-from .joined_dag import owner_of
+from .joined_dag import Owned, owner_of
 from .load_report import DAG_CYCLE, DEPENDENCY_EXTERNAL, LoadMessage, info
 from .selection import known_names, matching_objects, name_patterns
 from .targets import PhysicalObjectRef, PhysicalTargetRef
@@ -364,17 +364,21 @@ class _Planner:
     ) -> list[InstalledNode]:
         """The loadables one pattern selects.
 
-        A pattern matches the full identity, the area-qualified ``load_key`` or
-        the bare ``Schema.Object``; a shorter spelling may name only one object
-        (:func:`weaver.selection.matching_objects`).
+        A pattern matches the full identity, the area-qualified ``load_key``,
+        the bare ``Schema.Object`` or, in a run over several catalogues, the
+        identity without its catalogue label; a shorter spelling may name only
+        one object (:func:`weaver.selection.matching_objects`).
         """
 
         matched = matching_objects(
             pattern,
             available,
             full=lambda node: str(node.identity),
-            key=lambda node: node.load_key,
-            bare=lambda node: node.load_name,
+            shorter=lambda node: (
+                node.load_key,
+                node.load_name,
+                _local_name(node.identity),
+            ),
             ambiguous=lambda names: LoadError(
                 f"{text!r} names more than one installed loadable object: "
                 f"{', '.join(names)}. Choose one of these names, or write a pattern "
@@ -780,6 +784,12 @@ def _endpoint_table(read: InstalledNode | None) -> tuple[str, str] | None:
     ):
         return None
     return (identity.object_id.schema, identity.object_id.object)
+
+
+def _local_name(identity) -> str | None:
+    """An identity owned by one of several catalogues, without the catalogue label."""
+
+    return str(identity.value) if isinstance(identity, Owned) else None
 
 
 __all__ = [

@@ -63,20 +63,24 @@ def matching_objects(
     candidates: Sequence[T],
     *,
     full: Callable[[T], str],
-    key: Callable[[T], str],
-    bare: Callable[[T], str | None],
+    shorter: Callable[[T], Iterable[str | None]],
     ambiguous: Callable[[list[str]], Exception],
 ) -> list[T]:
-    """The objects one pattern selects, by whole name.
+    r"""The objects one pattern selects, by whole name.
 
-    A pattern matches one of three spellings, each whole: ``full``, the identity
-    with its item (``Lakehouse/Sales/Tables/Sales.Customer``); ``key``, the name
-    within the item (``Tables/Sales.Customer`` in a Lakehouse, ``Sales.Customer``
-    in a Warehouse); or ``bare``, ``Schema.Object``. A shorter spelling may name
-    only one object. One that names a Lakehouse table and Folder of one
-    ``Schema.Object``, or one object name in two items, raises
-    ``ambiguous(full names)``, so a short name never reaches further than the
-    person writing it can see. An empty list means the pattern matched nothing;
+    Every object answers to its ``full`` name, the identity with its item
+    (``Lakehouse/Sales/Tables/Sales.Customer``), and to each of its ``shorter``
+    spellings, such as ``Tables/Sales.Customer`` and ``Sales.Customer``. A
+    pattern selects an object when it matches any of them whole.
+
+    A shorter spelling the pattern matches must name one object, unless the
+    pattern also matches the full name of every object answering to it. So
+    ``Sales.Customer``, ``(Tables/)?Sales\.Customer`` and
+    ``Sales\.Customer|Lakehouse/Sales/Tables/Sales\.Customer`` are all refused
+    where a Lakehouse table and Folder share that name, while
+    ``.*/Sales\.Customer`` reaches both. A refusal raises
+    ``ambiguous(names)``, each object named by its shortest spelling that no
+    other object answers to. An empty list means the pattern matched nothing;
     the caller says so in its own terms.
     """
 
@@ -85,34 +89,49 @@ def matching_objects(
         for index, candidate in enumerate(candidates)
         if pattern.fullmatch(full(candidate))
     }
-    spellings: dict[str, list[int]] = {}
-    for index, candidate in enumerate(candidates):
-        if index in named:
+    selected = set(named)
+    unclear: set[int] = set()
+    for indexes, spellings in _answering(candidates, shorter).values():
+        if not any(pattern.fullmatch(spelling) for spelling in spellings):
             continue
-        for spelling in (key(candidate), bare(candidate)):
-            if spelling and pattern.fullmatch(spelling):
-                spellings.setdefault(spelling.casefold(), []).append(index)
-                break
-    for indexes in spellings.values():
-        if len(indexes) > 1:
-            raise ambiguous(
-                sorted(_shortest(candidates, indexes, full=full, key=key, bare=bare))
-            )
-        named.update(indexes)
-    return [candidates[index] for index in sorted(named)]
+        selected |= indexes
+        if len(indexes) > 1 and not indexes <= named:
+            unclear |= indexes
+    if unclear:
+        raise ambiguous(
+            sorted(_shortest(candidates, sorted(unclear), full=full, shorter=shorter))
+        )
+    return [candidates[index] for index in sorted(selected)]
 
 
-def _shortest(candidates, indexes, *, full, key, bare) -> list[str]:
-    """Each candidate's key where no other object answers to it, else its full name."""
+def _answering(candidates, shorter) -> dict[str, tuple[set[int], set[str]]]:
+    """Each shorter spelling, ignoring case: who answers to it, and as written."""
 
-    answering: dict[str, int] = {}
-    for candidate in candidates:
-        for spelling in {key(candidate).casefold(), (bare(candidate) or "").casefold()}:
-            answering[spelling] = answering.get(spelling, 0) + 1
+    answering: dict[str, tuple[set[int], set[str]]] = {}
+    for index, candidate in enumerate(candidates):
+        for spelling in shorter(candidate):
+            if spelling:
+                indexes, written = answering.setdefault(
+                    spelling.casefold(), (set(), set())
+                )
+                indexes.add(index)
+                written.add(spelling)
+    return answering
+
+
+def _shortest(candidates, indexes, *, full, shorter) -> list[str]:
+    """Each candidate's first shorter spelling no other object answers to, else its full name."""
+
+    answering = _answering(candidates, shorter)
     return [
-        key(candidates[index])
-        if answering[key(candidates[index]).casefold()] == 1
-        else full(candidates[index])
+        next(
+            (
+                spelling
+                for spelling in shorter(candidates[index])
+                if spelling and len(answering[spelling.casefold()][0]) == 1
+            ),
+            full(candidates[index]),
+        )
         for index in indexes
     ]
 

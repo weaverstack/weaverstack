@@ -315,8 +315,7 @@ def match(
         pattern,
         candidates,
         full=str,
-        key=object_key,
-        bare=lambda identity: identity.object_id.qualified,
+        shorter=lambda identity: (object_key(identity), identity.object_id.qualified),
         ambiguous=lambda names: BuildError(
             f"{described} '{text}' names more than one object: {', '.join(names)}. "
             "Choose one of these names, or write a pattern over full names"

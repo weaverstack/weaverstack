@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING, Mapping
 
 from ..errors import DiscoveryError, IdentityError
@@ -14,6 +15,7 @@ from .metadata import ObjectId
 if TYPE_CHECKING:
     from ..powerbi import PowerBIProject, ReportContribution
     from ..semantic_models.source import SemanticContribution
+    from .helpers import HelperImports
     from .programmable import Programmable
     from .schemas import SchemaSes
     from .source import SourceDocument
@@ -849,3 +851,11 @@ class WeaverRepository:
             if str(item.identity) == identity:
                 return item
         raise DiscoveryError(f"{identity!r} is not an item in repository {self.name!r}")
+
+    @cached_property
+    def helper_imports(self) -> "HelperImports":
+        """Which ``lib/`` helpers each Python file imports, read once."""
+
+        from .helpers import HelperImports
+
+        return HelperImports.of(self)

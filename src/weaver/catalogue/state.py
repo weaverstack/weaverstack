@@ -442,6 +442,21 @@ class Catalogue:
 
     # --- transformations ------------------------------------------------------
 
+    def with_rows(self, rows) -> "Catalogue":
+        """The same catalogue read, holding ``rows``: Registry is derived again."""
+
+        return Catalogue(
+            rows=rows,
+            materialised=self.materialised,
+            load_history=self._load_history,
+            writer=self._writer,
+            session=self._session,
+            owns_session=self._owns_session,
+            schema_additions=self.schema_additions,
+            schema_removals=self.schema_removals,
+            installation_upgrade=self.installation_upgrade,
+        )
+
     def update_using(self, plan) -> "Catalogue":
         """Apply a plan's declared current-state effects without parsing its DML.
 

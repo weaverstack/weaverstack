@@ -121,6 +121,9 @@ RETIRED = (
     # The remote carrier is staged in the plan's Spark-home Lakehouse.
     "ArchiveStaging",
     "select_staging",
+    # A Python document signs its own file; each lib/ helper signs itself.
+    "build_signature",
+    "_with_build_signatures",
 )
 
 

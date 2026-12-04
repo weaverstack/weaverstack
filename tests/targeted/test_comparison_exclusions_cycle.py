@@ -194,7 +194,7 @@ def test_changing_exclusions_changes_the_signature_build_compares():
         source = f"/*\n{header}*/\nselect 1\n".replace("string", "varchar(50)")
         return read_source_document(
             "Sales.Customer.sql", source.encode("utf-8"), WAREHOUSE
-        ).effective_signature
+        ).source_hash
 
     assert signature(HEADER) != signature(EXCLUDED)
     assert signature(EXCLUDED) != signature(

@@ -165,10 +165,6 @@ class SourceDocument:
     document: SesDocument
     #: Owning item type supplied by the source reader for isolated parsing.
     item_type: str
-    #: The signature build compares with the installed Registry row.  For a
-    #: Python document this also covers every in-item ``lib/`` module reachable
-    #: through static imports; for every other document it is ``source_hash``.
-    build_signature: str | None = None
     class_name: str | None = None
     imported_modules: tuple[str, ...] = ()
     python_imports: tuple[PythonImport, ...] = ()
@@ -201,10 +197,6 @@ class SourceDocument:
         return self.document.is_validation
 
     @property
-    def effective_signature(self) -> str:
-        return self.build_signature or self.source_hash
-
-    @property
     def implementation_version(self) -> int:
         """Version of the implementation that materialises this declaration."""
 
@@ -221,12 +213,14 @@ class SourceDocument:
         Direct structures use implementation version 1. A keyed table uses
         :data:`~weaver.declaration.ddl.KEYED_TABLE_VERSION` so a change to its
         Weaver-owned shape rebuilds the table when authored source is unchanged.
+        A Python document's source is its own file: each ``lib/`` module it
+        imports is a runtime artefact signed by its own bytes.
 
         Read by the desired catalogue and by incremental selection, which compare
         the two ends of the same value.
         """
 
-        return salted_signature(self.effective_signature, self.implementation_version)
+        return salted_signature(self.source_hash, self.implementation_version)
 
     @property
     def node_id(self) -> str:

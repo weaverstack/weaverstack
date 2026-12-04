@@ -306,7 +306,7 @@ def item_validation_artefacts(
             RuntimeArtefact(
                 identity=validation_artefact_id(item, kind, identity.object_id),
                 object_type=object_type,
-                source_signature=source.effective_signature,
+                source_signature=source.source_hash,
                 payload=None if generated is None else generated.payload,
                 role=role,
                 implementation_version=template_version,
@@ -361,7 +361,7 @@ def item_generated_programmables(
                 generated_programmable(
                     load_procedure_id(item, identity.object_id),
                     text=generated.payload.decode("utf-8"),
-                    source_signature=source.effective_signature,
+                    source_signature=source.source_hash,
                     implementation_version=generated.template_version,
                     role=ROLE_LOAD,
                     origin=identity,
@@ -377,7 +377,7 @@ def item_generated_programmables(
             generated_programmable(
                 validation_procedure_id(item, kind, identity.object_id),
                 text=generated.payload.decode("utf-8"),
-                source_signature=source.effective_signature,
+                source_signature=source.source_hash,
                 implementation_version=template_version,
                 role=VALIDATION_ROLE[kind],
                 origin=identity,
@@ -449,7 +449,7 @@ def _lakehouse_artefacts(
                     # All compiled tables use the same importable module path.
                     _deployed_module_relative(relative, identity.object_id),
                     payload=None if generated is None else generated.payload,
-                    source_signature=source.effective_signature,
+                    source_signature=source.source_hash,
                     implementation_version=template_version,
                     origin=identity,
                     source_path=source.relative_path,

@@ -228,7 +228,7 @@ def test_a_shortcut_signature_is_its_declaration_and_not_its_targets_content(tmp
 
     registry = _registry_row(projection, "Sales", "PortableCustomer")
     assert registry["signature"] == declaration.signature
-    assert registry["signature"] != source.effective_signature
+    assert registry["signature"] != source.source_hash
     assert projection.for_table(SHORTCUT)[0]["signature"] == declaration.signature
 
 

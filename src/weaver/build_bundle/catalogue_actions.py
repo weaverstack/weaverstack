@@ -140,7 +140,13 @@ def _stage(
     )
 
 
-def render_catalogue_upgrade(catalogue, *, catalogue_target):
+def render_catalogue_upgrade(catalogue, *, catalogue_target, signatures=()):
+    """Bring the catalogue's shape, and any older rows, to this version's form.
+
+    ``signatures`` rewrites older signatures, from
+    :func:`~weaver.build_bundle.legacy_signatures.upgrade_legacy_signatures`.
+    """
+
     from ..catalogue.state import INTRODUCED_COLUMNS
     from ..catalogue.tables import CATALOGUE_TABLES, SEMANTIC_TABLES
     from ..errors import BuildError
@@ -206,10 +212,11 @@ def render_catalogue_upgrade(catalogue, *, catalogue_target):
             f"IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID({literal(target)}) AND name IN ({obsolete}))\n"
             f"EXEC({literal(body)});"
         )
+    statements.extend(signatures)
     return _stage(
         index=0,
         slug="upgrade-catalogue",
-        description="Upgrade catalogue identity and semantic keys",
+        description="Upgrade catalogue identity, semantic keys and signatures",
         kind=PUBLISH_CATALOGUE,
         statements=statements,
         catalogue_target=catalogue_target,

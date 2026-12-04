@@ -177,7 +177,7 @@ def _test_graph(request, state) -> RunGraph:
     from ..errors import ValidationError
     from ..installed import refuse_uncertified_models
     from ..joined_dag import Owned, local, owner_of
-    from ..selection import matching, name_patterns
+    from ..selection import known_names, matching, name_patterns
     from ..test_execution import primitive_kind
     from ..test_plan import ValidationEstate, validation_order
 
@@ -201,14 +201,17 @@ def _test_graph(request, state) -> RunGraph:
         )
     patterns = name_patterns(request.names, error=ValidationError)
     if patterns:
-        known = ", ".join(sorted(each.qualified for _, each in candidates)) or "none"
         candidates = matching(
             patterns,
             candidates,
             name=lambda pair: pair[1].qualified,
             unmatched=lambda text: ValidationError(
                 f"no installed validation in the requested items matches '{text}'. "
-                f"Installed: {known}"
+                + known_names(
+                    text,
+                    (each.qualified for _, each in candidates),
+                    listing="the JSON of a test dry run",
+                )
             ),
         )
     if request.selected is not None:

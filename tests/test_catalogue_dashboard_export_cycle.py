@@ -116,3 +116,85 @@ def test_the_result_reports_plain_data(tmp_path):
     assert report["name"] == "Estate Dashboard" and report["workspace"] == "Demo"
     assert report["path"] == Location(str(tmp_path / "out")).value
     assert {"page", "title", "file", "characters"} <= set(report["pages"][0])
+
+
+class Overflowing(Answering):
+    """A deployed Dashboard whose Metadata data is longer than one DAX text."""
+
+    def get_definition(self, format="TMSL"):
+        from weaver.semantic_models.definition import encode_parts
+
+        if format == "TMSL":
+            return super().get_definition(format)
+        self.calls.append(("get_definition", format))
+        tmdl = (
+            "table 'Dashboard measures'\n\n"
+            "\tmeasure 'Metadata data' =\n"
+            "\t\t\tVAR _t = UNICHAR(57347)\n"
+            "\t\t\tRETURN\n"
+            '\t\t\t\t_t & "columns" & CONCATENATEX(_columns, [@column], "")\n'
+            "\t\tdisplayFolder: Data\n\n"
+            "\tmeasure 'Renderer' = 1\n"
+        )
+        return encode_parts(
+            {
+                "definition.pbism": b"{}",
+                "definition/tables/Dashboard%20measures.tmdl": tmdl.encode(),
+            }
+        )
+
+    def query_dax(self, query):
+        from weaver.fabric.client import FabricError
+
+        if query == 'EVALUATE ROW("v", [Metadata data])':
+            self.queries.append(query)
+            raise FabricError(
+                "DAX failed: Calculation error in measure 'Dashboard measures'"
+                "[Metadata data]: Function 'PLACEHOLDER' encountered a Text that "
+                "exceeds the maximum allowable length."
+            )
+        if query.startswith("DEFINE"):
+            self.queries.append(query)
+            if "EVALUATE ROW(" in query:
+                return [{"[p0]": "\ue003columns"}]
+            return [{"[v]": "\ue002a<b"}, {"[v]": "\ue002c"}]
+        return super().query_dax(query)
+
+
+@weaver_test()
+def test_a_section_longer_than_one_dax_text_is_read_row_by_row(tmp_path):
+    session, _model, _report = dashboard_session()
+    model = Overflowing()
+    session.answer_semantic_model("Demo", "Estate Dashboard", model)
+
+    weaver.export_catalogue_dashboard(tmp_path / "out", session=session)
+
+    html = (tmp_path / "out" / "entities.html").read_text(encoding="utf-8")
+    page = next(p for p in page_measures() if p.page == "entities")
+    values = [
+        "\ue003columns\ue002a<b\ue002c"
+        if s == "Metadata data"
+        else model.query_dax(f'EVALUATE ROW("v", [{s}])')[0]["[v]"]
+        for s in page.sections
+    ]
+    assert page_text(page.page, values, RENDERER) in html
+    # The deployed expression is read once, then the section by its rows.
+    assert model.calls.count(("get_definition", "TMDL")) == 1
+    defined = [q for q in model.queries if q.startswith("DEFINE")]
+    assert len(defined) == 2
+    assert all("VAR _t = UNICHAR(57347)" in q for q in defined)
+
+
+@weaver_test()
+def test_any_other_dax_failure_is_raised_as_it_is(tmp_path):
+    from weaver.fabric.client import FabricError
+
+    session, model = exporting()
+
+    def failing(query):
+        raise FabricError("DAX failed: the model is being refreshed")
+
+    model.query_dax = failing
+
+    with pytest.raises(FabricError, match="being refreshed"):
+        weaver.export_catalogue_dashboard(tmp_path / "out", session=session)

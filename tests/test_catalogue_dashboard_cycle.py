@@ -118,6 +118,8 @@ MEASURES = {
     },
     "Pages": {"Renderer", *PAGES.values()},
 }
+#: Each data section's length, measured without joining it.
+MEASURES["Sizes"] = {f"{section} size" for section in MEASURES["Data"]}
 
 
 def project(tmp_path):
@@ -806,14 +808,52 @@ def test_the_filters_pane_narrows_every_catalogue_read_before_a_page_is_built(mo
 
 @weaver_test()
 def test_a_page_is_measured_from_its_sections_before_it_is_joined():
-    """Joining text past DAX's limit fails, so the size never needs the whole page."""
+    """Text past DAX's limit fails before it can be measured, so a page is sized
+    from its sections' size measures, and the engine may evaluate both branches
+    of an IF on a measure, so the sections are joined only over a table that
+    holds a row when the page fits."""
 
     from weaver.dashboard_model import PAGE_BUDGET, page_expression
 
     expression = page_expression("overview", "[Catalogue data] & [Lineage data]")
-    assert "VAR _s0 = [Catalogue data]" in expression
-    assert "VAR _s1 = [Lineage data]" in expression
-    assert "LEN(_s0) + LEN(_s1) + LEN([Renderer])" in expression
+    assert (
+        'VAR _size = LEN(UNICHAR(57347) & "page" & UNICHAR(57345) & "name" & '
+        'UNICHAR(57346) & "overview") + [Catalogue data size] + [Lineage data size] '
+        "+ LEN([Renderer])"
+    ) in expression
+    assert f"VAR _fits = FILTER({{1}}, _size <= {PAGE_BUDGET})" in expression
     small, joined = expression.split(f"IF(_size > {PAGE_BUDGET}, ")[1].split(", ", 1)
     assert small == "_small"
-    assert joined.startswith("SUBSTITUTE(") and "_s0 & _s1" in joined
+    assert joined.startswith("CONCATENATEX(_fits, SUBSTITUTE(")
+    assert '"overview" & [Catalogue data] & [Lineage data], "<"' in joined
+    # A section is read nowhere else, so nothing outside _fits evaluates it.
+    assert expression.count("[Catalogue data]") == 1
+    assert expression.count("[Lineage data]") == 1
+
+
+@weaver_test()
+@pytest.mark.parametrize("mode", (DIRECT_LAKE, IMPORT))
+def test_every_data_section_is_sized_row_by_row_without_joining_it(mode):
+    """A section such as a large estate's column dictionary can exceed what one
+    DAX text holds; its size measure adds its rows' lengths instead."""
+
+    from weaver.dashboard_model import (
+        measure_expressions,
+        rows_part,
+        section_parts,
+        size_measure,
+    )
+
+    found = measure_expressions(model_text(dashboard_sources(2), mode))
+    for section in MEASURES["Data"]:
+        size = found[size_measure(section)]
+        parts = section_parts(size).parts
+        assert len(parts) == 1 and not rows_part(parts[0])
+        # Every joined table of the section is summed, none is joined.
+        joined = sum(
+            1 for part in section_parts(found[section]).parts if rows_part(part)
+        )
+        assert joined and parts[0].count("SUMX(") >= joined
+        assert section_parts(size).variables == section_parts(found[section]).variables
+    metadata = found[size_measure("Metadata data")]
+    assert "SUMX(_columns, LEN(_r & [@item]" in metadata

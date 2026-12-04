@@ -462,29 +462,327 @@ def page_text(page: str, sections: Sequence[str], renderer: str) -> str:
     return PAGE_OPENING + data + PAGE_CLOSING + renderer
 
 
+def size_measure(section: str) -> str:
+    """The measure holding a data section's length, measured without joining it."""
+
+    return f"{section} size"
+
+
 def page_expression(name: str, data: str) -> str:
     """A page measure: its data, or a small page saying it is too large.
 
-    The size is the sum of the sections' lengths, and the page is joined only
-    when it fits: joining text past DAX's limit fails before it can be measured.
+    Text past DAX's limit fails before it can be measured, so the size is the
+    sum of the sections' size measures. The engine may evaluate both branches
+    of an ``IF`` whose condition is a measure, so the sections are joined over
+    a table that holds a row only when the page fits, and are never evaluated
+    otherwise.
     """
 
     f, r, t, less = (f"UNICHAR({n})" for n in (57345, 57346, 57347, 57344))
     head = f'{t} & "page" & {f} & "name" & {r} & "{name}"'
     parts = [part.strip() for part in _split_top(data, "&")]
-    sections = [f"VAR _s{i} = {part}" for i, part in enumerate(parts)]
-    size = " + ".join(f"LEN(_s{i})" for i in range(len(parts)))
-    joined = " & ".join(f"_s{i}" for i in range(len(parts)))
+    if not all(part.startswith("[") and part.endswith("]") for part in parts):
+        raise AssertionError(f"page {name} joins something other than measures")
+    size = " + ".join(f"[{size_measure(part[1:-1])}]" for part in parts)
+    joined = " & ".join(parts)
     return "\n".join(
         (
-            *sections,
             f"VAR _size = LEN({head}) + {size} + LEN([Renderer])",
             f'VAR _small = {head} & {t} & "toolarge" & {f} & "size" & {f} & "budget" & {r} & _size & {f} & "{PAGE_BUDGET}"',
+            f"VAR _fits = FILTER({{1}}, _size <= {PAGE_BUDGET})",
             "RETURN",
             '    "<div id=""wd-app"" class=""wd""></div><script type=""text/plain"" id=""wd-data"">"',
-            f'        & IF(_size > {PAGE_BUDGET}, _small, SUBSTITUTE({head} & {joined}, "<", {less}))',
+            f"        & IF(_size > {PAGE_BUDGET}, _small, "
+            f'CONCATENATEX(_fits, SUBSTITUTE({head} & {joined}, "<", {less}), ""))',
             '        & "</script>" & [Renderer]',
         )
+    )
+
+
+#: Power BI's executeQueries returns at most this many rows of one query.
+QUERY_ROWS = 100_000
+
+
+def _depths(text: str) -> list[int | None]:
+    """Each character's bracket depth, or None inside a string, name or comment."""
+
+    out: list[int | None] = [None] * len(text)
+    depth, i = 0, 0
+    while i < len(text):
+        c = text[i]
+        if c in "\"'[":
+            close = {'"': '"', "'": "'", "[": "]"}[c]
+            i += 1
+            while i < len(text):
+                if text[i] == close:
+                    if close != "]" and text[i + 1 : i + 2] == close:
+                        i += 2
+                        continue
+                    break
+                i += 1
+            i += 1
+            continue
+        if text.startswith("//", i) or text.startswith("--", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        if c in ")}":
+            depth -= 1
+        out[i] = depth
+        if c in "({":
+            depth += 1
+        i += 1
+    return out
+
+
+def _without_comments(text: str) -> str:
+    out, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c in "\"'[":
+            close = {'"': '"', "'": "'", "[": "]"}[c]
+            end = i + 1
+            while end < len(text):
+                if text[end] == close:
+                    if close != "]" and text[end + 1 : end + 2] == close:
+                        end += 2
+                        continue
+                    break
+                end += 1
+            out.append(text[i : end + 1])
+            i = end + 1
+        elif text.startswith("//", i) or text.startswith("--", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+@dataclass(frozen=True)
+class SectionParts:
+    """A data measure as its variables and the parts its result joins."""
+
+    #: The measure's ``VAR`` declarations, or empty.
+    variables: str
+    #: The operands of the result's top-level ``&``, in order.
+    parts: tuple[str, ...]
+
+
+def section_parts(expression: str) -> SectionParts:
+    """Split a data measure at its final ``RETURN`` and its result's ``&``."""
+
+    expression = _without_comments(expression)
+    depths = _depths(expression)
+    returns = [
+        found.start()
+        for found in re.finditer(r"\bRETURN\b", expression)
+        if depths[found.start()] == 0
+    ]
+    variables, result = "", expression
+    if returns:
+        variables = expression[: returns[-1]].strip()
+        result = expression[returns[-1] + len("RETURN") :]
+    depths = _depths(result)
+    parts, begun = [], 0
+    for i, c in enumerate(result):
+        if (
+            c == "&"
+            and depths[i] == 0
+            and result[i - 1 : i] != "&"
+            and result[i + 1 : i + 2] != "&"
+        ):
+            parts.append(result[begun:i].strip())
+            begun = i + 1
+    parts.append(result[begun:].strip())
+    return SectionParts(variables, tuple(part for part in parts if part))
+
+
+@dataclass(frozen=True)
+class RowsPart:
+    """A part that joins a table's rows: one ``CONCATENATEX`` call."""
+
+    table: str
+    row: str
+    delimiter: str
+    #: Each ordering expression and its direction.
+    order: tuple[tuple[str, str], ...] = ()
+
+
+def rows_part(part: str) -> RowsPart | None:
+    """The ``CONCATENATEX`` call ``part`` is, or None when it is anything else."""
+
+    found = re.match(r"CONCATENATEX\s*\(", part)
+    if not found:
+        return None
+    arguments, end = _arguments(part, found.end() - 1)
+    if part[end:].strip() or len(arguments) < 2:
+        return None
+    table, row, *rest = arguments
+    delimiter, *ordering = rest or ['""']
+    order: list[tuple[str, str]] = []
+    for argument in ordering:
+        if argument.upper() in ("ASC", "DESC") and order:
+            order[-1] = (order[-1][0], argument.upper())
+        else:
+            order.append((argument, "ASC"))
+    return RowsPart(table, row, delimiter, tuple(order))
+
+
+def _runs(parts: Sequence[str]) -> list[str | RowsPart]:
+    """Parts as joined rows, with each run of other parts joined into one."""
+
+    runs: list[str | RowsPart] = []
+    for part in parts:
+        rows = rows_part(part)
+        if rows is not None:
+            runs.append(rows)
+        elif runs and isinstance(runs[-1], str):
+            runs[-1] += " & " + part
+        else:
+            runs.append(part)
+    return runs
+
+
+def size_expression(expression: str) -> str:
+    """A data measure's length, measured row by row and never joined.
+
+    A ``CONCATENATEX`` part is the sum of its rows' and delimiters' lengths;
+    any other part is short, and measured by its own length.
+    """
+
+    split = section_parts(expression)
+    sizes = []
+    for rows in _runs(split.parts):
+        if isinstance(rows, str):
+            sizes.append(f"LEN({rows})")
+        elif rows.delimiter == '""':
+            sizes.append(f"SUMX({rows.table}, LEN({rows.row}))")
+        else:
+            sizes.append(
+                f"SUMX({rows.table}, LEN({rows.row}) + LEN({rows.delimiter})) "
+                f"- LEN({rows.delimiter})"
+            )
+    total = " + ".join([*sizes, "0"])
+    return f"{split.variables}\nRETURN\n    {total}" if split.variables else total
+
+
+def _with_size_measures(text: str, sections: Sequence[str]) -> str:
+    """Add a hidden size measure after each data section's measure."""
+
+    lines, out, i = text.split("\n"), [], 0
+    wanted = set(sections)
+    while i < len(lines):
+        line = lines[i]
+        found = re.match(r"^(\s*)measure '((?:[^']|'')+)' = ```\s*$", line)
+        name = found.group(2).replace("''", "'") if found else None
+        if name not in wanted:
+            out.append(line)
+            i += 1
+            continue
+        indent = found.group(1)
+        end = i + 1
+        while lines[end].strip() != "```":
+            end += 1
+        body = "\n".join(each.strip() for each in lines[i + 1 : end])
+        # The measure's properties run to the blank line that ends it.
+        while end + 1 < len(lines) and lines[end + 1].strip():
+            end += 1
+        out.extend(lines[i : end + 1])
+        out.append("")
+        out.append(f"{indent}/// The length of [{name}], measured without joining it.")
+        quoted = size_measure(name).replace("'", "''")
+        out.append(f"{indent}measure '{quoted}' = ```")
+        out.extend(indent * 2 + each for each in size_expression(body).split("\n"))
+        out.append(indent * 2 + "```")
+        out.append(indent * 2 + "displayFolder: Sizes")
+        out.append(indent * 2 + "isHidden")
+        i = end + 1
+    return "\n".join(out)
+
+
+def measure_expressions(tmdl: str) -> dict[str, str]:
+    """Each measure's expression in a table's TMDL.
+
+    The expression may be fenced in backticks, as the fragment writes it, or
+    indented beneath the measure, as Fabric returns it.
+    """
+
+    lines, found, i = tmdl.split("\n"), {}, 0
+    pattern = re.compile(r"^(\s*)measure\s+('(?:[^']|'')+'|[^\s=]+)\s*=\s*(.*)$")
+    while i < len(lines):
+        match = pattern.match(lines[i])
+        i += 1
+        if not match:
+            continue
+        indent, name, rest = len(match.group(1)), match.group(2), match.group(3)
+        name = name[1:-1].replace("''", "'") if name.startswith("'") else name
+        body: list[str] = []
+        if rest.strip() == "```":
+            while i < len(lines) and lines[i].strip() != "```":
+                body.append(lines[i])
+                i += 1
+            i += 1
+        elif rest.strip():
+            body.append(rest)
+        else:
+            # Expression lines sit deeper than the measure's properties.
+            depth = None
+            while i < len(lines):
+                line = lines[i]
+                if line.strip():
+                    own = len(line) - len(line.lstrip())
+                    depth = own if depth is None else depth
+                    if own <= indent or own < depth:
+                        break
+                body.append(line)
+                i += 1
+        found[name] = "\n".join(each.strip() for each in body).strip()
+    return found
+
+
+def section_in_parts(expression: str, query) -> str:
+    """A data measure's text, read part by part and row by row.
+
+    ``query`` runs one DAX query and returns its rows. Each ``CONCATENATEX``
+    part is read as its rows, in its order, and every other part in one row,
+    each query declaring the measure's variables. No text read is longer than
+    a row, so the result is the text the measure joins whatever its length.
+    """
+
+    split = section_parts(expression)
+    define = f"DEFINE\n{split.variables}\n" if split.variables else ""
+    runs = _runs(split.parts)
+    texts, values = {}, {}
+    for index, rows in enumerate(runs):
+        if isinstance(rows, str):
+            texts[f"p{index}"] = rows
+            continue
+        texts[f"d{index}"] = rows.delimiter
+        columns = [f'"v", "" & ({rows.row})'] + [
+            f'"o{k}", {by}' for k, (by, _) in enumerate(rows.order)
+        ]
+        order = ", ".join(f"[o{k}] {way}" for k, (_, way) in enumerate(rows.order))
+        found = query(
+            f"{define}EVALUATE SELECTCOLUMNS({rows.table}, {', '.join(columns)})"
+            + (f"\nORDER BY {order}" if order else "")
+        )
+        if len(found) >= QUERY_ROWS:
+            raise CommandError(
+                f"A data section joins {len(found):,} rows or more, more than one "
+                "Power BI query returns. Narrow the catalogues the Dashboard reads."
+            )
+        values[index] = [row.get("[v]") or "" for row in found]
+    row = {}
+    if texts:
+        columns = ", ".join(f'"{key}", "" & ({part})' for key, part in texts.items())
+        (row,) = query(f"{define}EVALUATE ROW({columns})")
+    return "".join(
+        (row.get(f"[d{index}]") or "").join(values[index])
+        if index in values
+        else row.get(f"[p{index}]") or ""
+        for index in range(len(runs))
     )
 
 
@@ -503,6 +801,7 @@ def expand_measures(text: str, sources: Sequence[DashboardSource], mode: str) ->
     """The fragment's measure table with every macro expanded."""
 
     expander = _Expander(sources, mode)
+    sections = dict.fromkeys(s for page in page_measures(text) for s in page.sections)
     lines, out, i = text.split("\n"), [], 0
     while i < len(lines):
         line = lines[i]
@@ -530,7 +829,7 @@ def expand_measures(text: str, sources: Sequence[DashboardSource], mode: str) ->
     )
     text = text.replace('"{catalogues}"', catalogue_rows(sources))
     text = text.replace('"{several}"', '"1"' if len(sources) > 1 else '"0"')
-    return _expand_blocks(text, expander)
+    return _with_size_measures(_expand_blocks(text, expander), tuple(sections))
 
 
 def _expand_blocks(text: str, expander: _Expander) -> str:

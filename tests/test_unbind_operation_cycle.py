@@ -23,13 +23,38 @@ ROWS = (
 )
 
 
+def _runtime():
+    from weaver.catalogue.tables import BOOKMARK, LOAD_STATISTIC, LOAD_STATUS, LOG
+
+    def scoped(item):
+        return {
+            "item_type": "Lakehouse",
+            "item_name": item,
+            "schema_name": "dbo",
+            "object_name": "Orders",
+        }
+
+    return {
+        BOOKMARK: [scoped("Sales")],
+        LOAD_STATUS: [scoped("Sales"), scoped("Other")],
+        LOAD_STATISTIC: [{**scoped("Sales"), "load_statistic_sk": "1"}],
+        LOG: [
+            {"log_sk": str(n), "target_type": "Lakehouse", "target_name": "Sales_Dev"}
+            for n in range(2)
+        ],
+    }
+
+
+RUNTIME = _runtime()
+
+
 @pytest.fixture
 def estate(monkeypatch):
     """Sales_Dev still exists; Reporting_Dev was deleted from the workspace."""
 
     from weaver.catalogue import connection
 
-    catalogue = _Catalogue(ROWS)
+    catalogue = _Catalogue(ROWS, RUNTIME)
     monkeypatch.setattr(connection, "catalogue_connection", lambda *_a, **_k: catalogue)
     workspace = given_workspace(catalogue="Warehouse/Weaver")
     session = given_session(
@@ -42,9 +67,13 @@ def estate(monkeypatch):
     return session
 
 
-def plan(session, *targets):
+def plan(session, *targets, prune_log=False):
     return weaver.plan_unbind(
-        targets, workspace="Demo", catalogue="Warehouse/Weaver", session=session
+        targets,
+        workspace="Demo",
+        catalogue="Warehouse/Weaver",
+        prune_log=prune_log,
+        session=session,
     )
 
 
@@ -52,12 +81,12 @@ def plan(session, *targets):
 def test_plan_names_the_logical_items_and_whether_each_target_exists(estate):
     settled = plan(estate, "Lakehouse/Sales_Dev", "SemanticModel/Reporting_Dev")
     assert settled.still_in_fabric == ("Lakehouse/Sales_Dev",)
-    lines = [" ".join(line.split()) for line in settled.describe().splitlines()]
-    assert lines[2:5] == [
-        "Forget",
-        "Lakehouse/Sales → Lakehouse/Sales_Dev still in Fabric",
-        "SemanticModel/Reporting → SemanticModel/Reporting_Dev not in Fabric",
-    ]
+    lines = settled.describe().splitlines()
+    assert lines[0] == "Unbind plan — Workspace Demo"
+    assert "Lakehouse/Sales → Sales_Dev (still in Fabric)" in lines
+    assert "SemanticModel/Reporting → Reporting_Dev (not in Fabric)" in lines
+    # A preview before the question is not a dry run.
+    assert "Nothing was changed." not in lines
 
 
 @weaver_test()
@@ -156,3 +185,147 @@ def test_cli_confirms_only_an_item_that_still_exists(
     assert any("DELETE" in s.upper() for s in estate.tsql) is unbound
     if not unbound:
         assert "Lakehouse/Sales_Dev is still in Fabric" in output.err + output.out
+
+
+@weaver_test()
+def test_the_plan_counts_the_runtime_rows_it_removes(estate):
+    kept = plan(estate, "Lakehouse/Sales_Dev")
+    assert dict(kept.runtime_rows) == {"Bookmark": 1, "LoadStatus": 1, "TestStatus": 0}
+    described = kept.describe()
+    assert "    1 load progress record, the next load starts from scratch" in described
+    assert "    2 log entries, --prune-log removes them" in described
+
+    pruned = plan(estate, "Lakehouse/Sales_Dev", prune_log=True)
+    assert pruned.to_mapping()["prune_log"] is True
+    assert pruned.to_mapping()["runtime_rows"] == {
+        "Bookmark": 1,
+        "LoadStatus": 1,
+        "TestStatus": 0,
+        "Log": 2,
+        "LoadStatistic": 1,
+    }
+    assert "--prune-log removes them" not in pruned.describe()
+    assert "  Drop, data lost\n    2 log entries" in pruned.describe()
+
+
+@pytest.mark.parametrize("prune_log", [False, True])
+@weaver_test()
+def test_execution_prunes_history_only_when_the_plan_says_so(estate, prune_log):
+    settled = plan(estate, "Lakehouse/Sales_Dev", prune_log=prune_log)
+    weaver.unbind(plan=settled, session=estate)
+
+    tables = {s.split("\n", 1)[0] for s in estate.tsql if "DELETE" in s.upper()}
+    assert {
+        "DELETE FROM [_].[Bookmark]",
+        "DELETE FROM [_].[LoadStatus]",
+        "DELETE FROM [_].[TestStatus]",
+    } <= tables
+    history = {"DELETE FROM [_].[Log]", "DELETE FROM [_].[LoadStatistic]"}
+    assert (history & tables == history) is prune_log
+    assert bool(history & tables) is prune_log
+
+
+@weaver_test()
+def test_prune_log_beside_a_settled_plan_is_refused(estate):
+    settled = plan(estate, "Lakehouse/Sales_Dev")
+    with pytest.raises(CommandError, match="settled plan or planning arguments"):
+        weaver.unbind(plan=settled, prune_log=True, session=estate)
+
+
+@weaver_test()
+def test_cli_dry_run_lists_the_rows_it_would_remove(estate, monkeypatch, capsys):
+    import importlib
+    from contextlib import nullcontext
+
+    cli = importlib.import_module("weaver_cli.main")
+    monkeypatch.setattr(cli, "_resolve_workspace", lambda _args: estate.workspace)
+    monkeypatch.setattr(
+        cli, "_running_session", lambda _args, _workspace: nullcontext(estate)
+    )
+    code = cli.main(
+        [
+            "unbind",
+            "Lakehouse/Sales_Dev",
+            "--workspace",
+            "Demo",
+            "--catalogue",
+            "Warehouse/Weaver",
+            "--prune-log",
+            "--dry-run",
+            "--non-interactive",
+        ]
+    )
+    output = capsys.readouterr().out
+    assert code == 0
+    assert output.startswith("Unbind plan (dry run) — Workspace Demo\n")
+    assert "  Drop, data lost\n    2 log entries\n    1 load statistic\n" in output
+    assert "    1 load progress record, the next load starts from scratch" in output
+    assert output.rstrip().endswith("Nothing was changed.\n--json gives every action.")
+    assert not any("DELETE" in s.upper() for s in estate.tsql)
+
+
+@weaver_test()
+def test_a_plan_that_keeps_history_counts_what_it_keeps(estate):
+    """One counting query reads both, so the dry run can say what stays."""
+
+    kept = plan(estate, "Lakehouse/Sales_Dev")
+    assert dict(kept.history_rows) == {"Log": 2, "LoadStatistic": 1}
+    pruned = plan(estate, "Lakehouse/Sales_Dev", prune_log=True)
+    assert dict(pruned.history_rows) == {}
+
+
+@weaver_test()
+def test_cli_json_dry_run_is_the_plan_mapping(estate, monkeypatch, capsys):
+    import importlib
+    import json
+    from contextlib import nullcontext
+
+    cli = importlib.import_module("weaver_cli.main")
+    monkeypatch.setattr(cli, "_resolve_workspace", lambda _args: estate.workspace)
+    monkeypatch.setattr(
+        cli, "_running_session", lambda _args, _workspace: nullcontext(estate)
+    )
+    arguments = ["unbind", "Lakehouse/Sales_Dev", "--workspace", "Demo"]
+    arguments += ["--catalogue", "Warehouse/Weaver", "--dry-run", "--json"]
+
+    assert cli.main(arguments) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert set(payload) == {
+        "workspace",
+        "catalogue",
+        "targets",
+        "prune_log",
+        "runtime_rows",
+    }
+    assert payload["runtime_rows"] == {"Bookmark": 1, "LoadStatus": 1, "TestStatus": 0}
+
+
+@pytest.mark.parametrize(
+    "spellings",
+    [
+        ("Lakehouse/sales_dev",),
+        ("Lakehouse/SALES_DEV",),
+        ("Lakehouse/Sales_Dev", "Lakehouse/sales_dev"),
+    ],
+)
+@weaver_test()
+def test_a_target_is_named_as_the_catalogue_spells_it_and_once(estate, spellings):
+    settled = plan(estate, *spellings)
+
+    assert [str(target) for target in settled.targets] == ["Lakehouse/Sales_Dev"]
+    assert [one["target"] for one in settled.to_mapping()["targets"]] == [
+        "Lakehouse/Sales_Dev"
+    ]
+    assert settled.still_in_fabric == ("Lakehouse/Sales_Dev",)
+    assert dict(settled.runtime_rows) == {
+        "Bookmark": 1,
+        "LoadStatus": 1,
+        "TestStatus": 0,
+    }
+
+    result = weaver.unbind(plan=settled, session=estate)
+
+    assert result.logical_items == ("Lakehouse/Sales",)
+    deletes = [s for s in estate.tsql if "DELETE" in s.upper()]
+    assert deletes and all("N'Sales'" in s for s in deletes if "Log" not in s)

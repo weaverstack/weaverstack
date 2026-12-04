@@ -268,6 +268,20 @@ def test_an_untimed_report_prints_without_inventing_a_reporting_frame():
     assert session.timings == []
 
 
+@weaver_test()
+def test_a_report_below_a_step_stands_apart_from_it():
+    out = io.StringIO()
+    with ConsoleSession(progress=out) as session:
+        with session.task("Load"):
+            with session.step("Read catalogue"):
+                pass
+            session.report(("Workspace  Analytics",))
+
+    lines = out.getvalue().splitlines()
+    at = lines.index("Workspace  Analytics")
+    assert "Read catalogue" in lines[at - 2] and lines[at - 1] == ""
+
+
 # --- what is happening now ----------------------------------------------------
 #
 # A completed frame says what a wait cost. It cannot say a wait is underway,

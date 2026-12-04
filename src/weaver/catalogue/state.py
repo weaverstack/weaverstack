@@ -939,20 +939,26 @@ def read_installed_catalogue(
     *,
     tables=READABLE_TABLES,
     load_history: bool = False,
+    log_targets=None,
     writer=None,
     session=None,
 ) -> Catalogue:
     """Read installed state unscoped and group rows by logical item.
 
     ``tables`` selects materialised tables and excludes growing history by
-    default. ``load_history`` reads a matching status/statistics window separately.
-    Missing optional runtime tables read as empty.
+    default. ``load_history`` adds the statistics behind current state, read
+    in the same request, and the ``_.Log`` rows behind current state that did
+    not settle cleanly, read afterwards and only when there are any.
+    ``log_targets`` names the target an object's runs are logged against where
+    ``_.Installation`` does not, as a mirrored object's source. Missing
+    optional runtime tables read as empty.
     """
 
-    from .history import read_load_history
+    from .history import history_reads, load_history_from, read_evidence
 
     rows: dict[WeaverItemId, dict[str, list[Mapping[str, object]]]] = {}
-    read = read_tables(catalogue, tables)
+    bounded = history_reads(catalogue) if load_history else None
+    read = read_tables(catalogue, tables, bounded=bounded)
     for table in tables:
         for row in read[table.name]:
             item = _item_of(row)
@@ -972,14 +978,25 @@ def read_installed_catalogue(
             }
         ),
         materialised=frozenset(table.name for table in tables),
-        load_history=read_load_history(catalogue) if load_history else None,
+        load_history=(
+            None
+            if bounded is None
+            else load_history_from(
+                read, evidence=read_evidence(catalogue, read, targets=log_targets)
+            )
+        ),
         writer=writer,
         session=session,
     )
 
 
 def catalogue_for(
-    session, workspace=None, *, tables=READABLE_TABLES, load_history: bool = False
+    session,
+    workspace=None,
+    *,
+    tables=READABLE_TABLES,
+    load_history: bool = False,
+    log_targets=None,
 ) -> Catalogue:
     """Read a writable catalogue through a borrowed Session."""
 
@@ -991,6 +1008,7 @@ def catalogue_for(
         catalogue_connection(session, resolved),
         tables=tables,
         load_history=load_history,
+        log_targets=log_targets,
         writer=writer_for(session, resolved),
         session=session,
     )

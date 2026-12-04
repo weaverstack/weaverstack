@@ -89,7 +89,13 @@ upload, action dispatch, installation or catalogue and status writes. Preview
 fails preflight for missing targets. No execution Environment is required.
 Bundle-only writes an executable local bundle. A dry-run preview is immutable;
 its temporary local bundle is removed before return. CLI `--json` writes the
-preview mapping to stdout.
+preview mapping to stdout. The dry-run text is what the planner decided: where it
+classifies an authored object, and where prune removes one, it emits a
+`PlannedEffect` (`weaver.build_bundle.effects`), and `weaver.build_bundle.preview`
+only groups them into the shared frame of `weaver.dry_run`. Runtime artefacts and
+the catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
+a dry run's `summary()` and `str()` are its plan, and an executed result's are its
+`repr`.
 Canonical planning records the observed physical types, deferred SQL table shape
 and the exact catalogue claim and publication decisions for presentation.
 Grouped actions retain every destination. Logical validations describe their
@@ -142,11 +148,24 @@ its place with the error, and an object that reads it is reported as
 unverified. `health.assess_joined` is pure; the operation only reads, and makes
 no Power BI call to find bindings.
 
+A Health finding's `detail` is what the catalogue already recorded about why:
+the `_.Log` row its subject's current `_.LoadStatus` or `_.TestStatus` names
+(by workflow, schema and object, the target settling a tie), a validation's
+TestDictionary rule and counts, and the ancestor that left it without data.
+`_.Log` names a physical target, so `catalogue.history` reads those rows on
+demand, after the catalogue's tables: only when a current status failed,
+errored, was blocked or rejected, and then in one query keyed by each status's
+workflow, object and the target `_.Installation` binds (for a mirrored object,
+the source `_.Mirror` names). A Health of a settled estate reads no `_.Log`.
+`weaver.health_detail` keeps the recorded text as it is and caps each text and
+each detail, so one long stack trace cannot swamp a report. The catalogue
+records no traceback or failing rows, and Health adds no write to make it.
+
 A run writes nothing for a node it pruned, so Health reads a pruned or stale
 chain from ancestry: an object whose own `_.LoadStatus` is an older success
 and whose ancestor's latest is Failed, Error or (from older runs) Blocked is
-Amber `load_ancestor_unestablished`. A validation that passes over such a
-chain leaves the chain Amber.
+Amber `load_ancestor_unestablished`, and its `detail.caused_by` names that
+ancestor. A validation that passes over such a chain leaves the chain Amber.
 
 A load or test given several catalogues is one run. It reads each catalogue
 once (`operations.joined.read_run_places`) into `RunState.joined`, whose places
@@ -191,11 +210,16 @@ calculated table over its Direct Lake tables without a fixed-identity
 connection, so the model calculates nothing from the catalogue tables. Every page
 carries all of its data, and the renderer chooses the items a detail page
 shows, the first it offers until others are chosen; a page whose data exceeds
-the measure budget says so instead. A page measure sums its sections' lengths
-and joins them only within the budget, because joining text past DAX's limit
-fails before it can be measured. The Filters pane narrows the data itself: a
-static `Scope` table, written from the catalogues at deployment, holds each
-object's workspace, item and object fields, and every `CATALOGUES` read keeps
+the measure budget says so instead. Text past DAX's limit fails before it can
+be measured, so each data section has a hidden size measure that sums its
+`CONCATENATEX` rows' lengths without joining them (`size_expression`). A page
+measure adds its sections' sizes and joins them over a one-row table filtered
+to the budget, because the engine may evaluate both branches of an `IF` whose
+condition is a measure. Export joins pages outside DAX: a section too long for
+one text value is read from its deployed expression row by row
+(`section_in_parts`). The Filters pane narrows the data itself: a static
+`Scope` table, written from the catalogues at deployment, holds each object's
+workspace, item and object fields, and every `CATALOGUES` read keeps
 the rows of the items, and while an object field is selected the objects, that
 `Scope` selects. Without a selection every row stays, including any added
 since deployment; the catalogue's own item always stays. The renderer qualifies every item,
@@ -956,7 +980,7 @@ ArchiveStaging / select_staging    a separate carrier Lakehouse
 procedural Wipe and Mirror runs    create_onelake_shortcuts / await_addressable
 per-batch settlement chains        the native-session lane
 initialise(reports=...)            Power BI item creation in initialise
-SemanticModel/annotations
+SemanticModel/annotations          physical_summary / _summary_category
 ```
 
 The `provision` scope went when the suite moved to fixed items. Standing the

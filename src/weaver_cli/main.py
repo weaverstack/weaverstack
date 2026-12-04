@@ -251,7 +251,8 @@ def _requires_mirror(args) -> frozenset[str]:
         requirements,
     )
 
-    if getattr(args, "no_item", False):
+    # A dry run reads the source catalogue and checks its items; it writes nothing.
+    if getattr(args, "no_item", False) or getattr(args, "dry_run", False):
         return requirements(AUTH, RESOLVER, TDS)
     items = getattr(args, "items", None)
     if not items:
@@ -549,14 +550,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Inspect the Build plan without changing target state.",
-    )
-    build.add_argument(
-        "--verbose",
-        action="store_true",
-        help=(
-            "With --dry-run, list every planned action, certification and "
-            "validation definition instead of the physical summary."
-        ),
     )
     build.add_argument(
         "--bundle-only",
@@ -1023,6 +1016,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_workspace_args(mirror)
+    mirror.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check the source and show what each destination loses and gains.",
+    )
     mirror.add_argument(
         "--yes",
         action="store_true",
@@ -1696,17 +1694,17 @@ def _run_load(
 def _print_load(report) -> None:
     from weaver.run.result import rows_moved
 
-    mode = "plan" if report.dry_run else "load"
+    if report.dry_run:
+        print(report.summary())
+        return
     reload = " (reload)" if getattr(report, "reload", False) else ""
     report_status = _style(report.status, _status_colour(report.status))
     requested = _public_requested(report.requested)
-    print(f"{mode}{reload} {report_status}: {', '.join(requested)}")
-    # Progress has already said each node started and finished. A plan has no
-    # progress, so it lists every node.
-    listed = [node for node in report.nodes if report.dry_run or _needs_attention(node)]
+    print(f"load{reload} {report_status}: {', '.join(requested)}")
+    # Progress has already said each node started and finished.
+    listed = [node for node in report.nodes if _needs_attention(node)]
     if listed:
         print()
-    waits_for = _waits_for(report)
     for node in listed:
         mark = _status_symbol(node.status)
         colour = _status_colour(node.status)
@@ -1717,10 +1715,6 @@ def _print_load(report) -> None:
             f"  {_style(mark, colour)} {_style(status, colour)} "
             f"{_qualified(node.node_id)}{counts}"
         )
-        if report.dry_run and waits_for.get(node.node_id):
-            after = f"after {_first_few(waits_for[node.node_id])}"
-            # Under the node ID.
-            print(f"{'':<29}{_style(after, _DIM)}")
         for message in node.messages:
             if message.severity != "info":
                 message_colour = _RED if message.severity == "error" else _AMBER
@@ -1742,25 +1736,6 @@ def _qualified(node_id: str) -> str:
     return node_id.replace("::", ": ", 1)
 
 
-def _waits_for(report) -> dict[str, list[str]]:
-    """Each node's direct upstream nodes, in the order the plan lists them."""
-
-    position = {node.node_id: index for index, node in enumerate(report.nodes)}
-    found: dict[str, list[str]] = {}
-    for upstream, downstream in report.edges:
-        found.setdefault(downstream, []).append(upstream)
-    return {
-        node_id: sorted(upstreams, key=lambda each: position.get(each, len(position)))
-        for node_id, upstreams in found.items()
-    }
-
-
-def _first_few(names, shown: int = 3) -> str:
-    if len(names) <= shown + 1:
-        return ", ".join(names)
-    return f"{', '.join(names[:shown])} and {len(names) - shown} more"
-
-
 def _needs_attention(node) -> bool:
     from weaver.load_report import SUCCEEDED
 
@@ -1780,9 +1755,6 @@ def _print_load_summary(report) -> None:
         SUCCEEDED_WITH_REJECTS,
     )
 
-    if report.dry_run:
-        print(f"\nPlan\n  {len(report.nodes):>3} selected")
-        return
     if not report.nodes:
         print("\nNothing to load.")
         return
@@ -1941,10 +1913,12 @@ def _run_test(
 def _print_test(report) -> None:
     from weaver.run.result import findings
 
+    if report.dry_run:
+        print(report.summary())
+        return
     status = _style(report.status, _status_colour(report.status))
     print(f"test {status}")
-    # Progress has already said each validation started and finished. A plan's
-    # validations are all planned, so a plan lists every one.
+    # Progress has already said each validation started and finished.
     listed = [node for node in report.nodes if _test_needs_attention(node)]
     if listed:
         print()
@@ -2166,6 +2140,8 @@ def handle_catalogue_dashboard(args: argparse.Namespace) -> int:
         )
     if args.json:
         print(json.dumps(result.to_mapping(), indent=2))
+    elif result.dry_run:
+        print(result.summary())
     else:
         print(render_catalogue_dashboard(result))
     return 0 if result.succeeded else 1
@@ -2209,14 +2185,11 @@ def render_catalogue_dashboard(result) -> str:
         *(f"    {reference}" for reference in catalogues),
     ]
     for item in result.items:
-        status = f"would be {item.status}" if result.dry_run else item.status
-        lines.append(f"  {item.kind:<14}{item.name}  {status}")
+        lines.append(f"  {item.kind:<14}{item.name}  {item.status}")
     for error in result.errors:
         lines.append(f"  error: {error}")
     for warning in result.warnings:
         lines.append(f"  warning: {warning}")
-    if result.dry_run:
-        lines.append("No changes were made.")
     return "\n".join(lines) + "\n"
 
 
@@ -2343,6 +2316,10 @@ def _health_section(area: str, section, report) -> list[str]:
         where = _health_subject(finding)
         lines.append(f"  {_semantic_status(finding.severity, width=7)}{where}")
         lines.append(f"          {finding.message}")
+        detail = finding.detail
+        summary = None if detail is None else detail.summary(finding.message)
+        if summary:
+            lines.append(f"          {summary}")
     return lines
 
 
@@ -2438,12 +2415,12 @@ def handle_wipe(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(plan.to_mapping(), indent=2))
             else:
-                print(plan.describe())
-                print("\nNothing was changed.")
+                print(weaver.wipe(plan=plan, dry_run=True, session=opened).summary())
             return 0
 
         if not args.json:
-            print(plan.describe())
+            # The same enumeration as the dry run, so the two always match.
+            print(weaver.wipe(plan=plan, dry_run=True, session=opened).preview())
             print()
 
         if not authorised(args):
@@ -2494,8 +2471,7 @@ def handle_unbind(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(plan.to_mapping(), indent=2))
             else:
-                print(plan.describe())
-                print("\nNothing was changed.")
+                print(weaver.unbind(plan=plan, dry_run=True, session=opened).summary())
             return 0
 
         if not args.json:
@@ -2555,10 +2531,18 @@ def handle_mirror(args: argparse.Namespace) -> int:
     )
 
     with _running_session(args, plan.workspace) as opened:
-        resolved = weaver.check_mirror(plan, session=opened)
+        resolved = weaver.check_mirror(plan, session=opened, read_rows=not args.dry_run)
+
+        if args.dry_run:
+            preview = weaver.mirror(plan=resolved, dry_run=True, session=opened)
+            if args.json:
+                print(json.dumps(preview.to_mapping(), indent=2))
+            else:
+                print(preview.summary())
+            return 0
 
         if not args.json:
-            print(f"Mirror\n\n{resolved.describe()}\n")
+            print(f"{resolved.describe()}\n")
 
         if not authorised(args):
             emptied = ", ".join(resolved.wiped)
@@ -2608,8 +2592,6 @@ def handle_build(args: argparse.Namespace) -> int:
         raise CommandError("--dry-run and --bundle-only cannot be combined")
     if args.bundle_path and not args.bundle_only:
         raise CommandError("--bundle-path requires --bundle-only")
-    if args.verbose and not args.dry_run:
-        raise CommandError("--verbose requires --dry-run")
     return _until_fixed(args, lambda: _build_once(args))
 
 
@@ -2639,7 +2621,7 @@ def _build_once(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        _print_build(result, verbose=args.verbose)
+        _print_build(result)
         for block in failure_blocks(result.errors):
             print()
             print(_indented(block), file=sys.stderr)
@@ -2666,12 +2648,9 @@ def _print_action_counts(report, *, indent: str = "  ") -> None:
         )
 
 
-def _print_build(result, *, verbose: bool = False) -> None:
+def _print_build(result) -> None:
     if result.dry_run:
-        if verbose:
-            print(result.preview.describe())
-        else:
-            _print_build_summary(result.preview)
+        print(result.summary())
         return
     if result.installation and not result.installation_report.action_counts()["total"]:
         print("Installation")
@@ -2689,133 +2668,6 @@ def _print_build(result, *, verbose: bool = False) -> None:
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")
-
-
-#: Names listed per summary line; ``--json`` carries every name.
-SUMMARY_NAME_LIMIT = 10
-
-_KIND_NOUNS = {
-    "table": ("table", "tables"),
-    "view": ("view", "views"),
-    "folder": ("folder", "folders"),
-    "folder_schema": ("Files schema", "Files schemas"),
-    "file": ("file", "files"),
-    "stored_procedure": ("procedure", "procedures"),
-    "schema": ("schema", "schemas"),
-    "runtime_reference": ("runtime shortcut", "runtime shortcuts"),
-    "semantic_model": ("semantic model", "semantic models"),
-    "report": ("report", "reports"),
-}
-
-_SUMMARY_HEADINGS = {
-    "drop_data": "DROP, data lost",
-    "drop_definition": "DROP, definition only",
-    "create": "CREATE",
-    "update": "UPDATE",
-    "materialise": "MATERIALISE, source retained",
-    "protected": "PROTECTED, Prohibit rebuild",
-}
-
-_SUMMARY_DETAILS = {
-    ("drop_data", "rebuilt"): "emptied and recreated, refilled by the next load",
-    ("drop_data", "removed"): "removed with their content",
-    ("drop_definition", "shortcut"): "shortcuts removed; source data retained",
-    ("drop_definition", None): "removed",
-    ("update", "model_data"): "redeployed; Fabric may purge model data",
-    ("materialise", None): "copied from the mirror source",
-}
-
-
-def _summary_noun(kind: str, count: int) -> str:
-    singular, plural = _KIND_NOUNS.get(kind, (kind, f"{kind}s"))
-    return singular if count == 1 else plural
-
-
-def _print_build_summary(preview) -> None:
-    from weaver.build_bundle.preview import physical_summary
-
-    summary = physical_summary(preview.to_mapping())
-    print("Build plan (dry run)")
-    print(f"  Workspace  {preview.plan.execution.workspace_name}")
-    print(f"  Bundle     {_style(preview.plan.bundle_id, _DIM)}")
-    if summary["no_op"]:
-        print("  No changes")
-    for item in summary["items"]:
-        print()
-        heading = item["target"]
-        if item["item"]:
-            heading = f"{item['item']} → {item['target']}"
-        print(heading)
-        category = None
-        for group in item["groups"]:
-            if group["category"] != category:
-                category = group["category"]
-                text = _SUMMARY_HEADINGS[category]
-                if category == "drop_data":
-                    text = _style(text, _RED)
-                print(f"  {text}")
-            names = group["names"]
-            line = f"{len(names)} {_summary_noun(group['object_kind'], len(names))}"
-            detail = _SUMMARY_DETAILS.get((category, group["detail"]))
-            if detail:
-                line += f" {detail}"
-            print(f"    {line}")
-            for name in names[:SUMMARY_NAME_LIMIT]:
-                print(f"      {name}")
-            if len(names) > SUMMARY_NAME_LIMIT:
-                print(f"      and {len(names) - SUMMARY_NAME_LIMIT} more")
-    counts = summary["counts"]
-    dropped = summary["protected_dropped"]
-    print()
-    print("Totals")
-    rows = (
-        ("Data lost", counts["drop_data"]),
-        ("Definitions dropped", counts["drop_definition"]),
-        ("Created", counts["create"]),
-        ("Updated", counts["update"]),
-        ("Materialised", counts["materialise"]),
-    )
-    for label, count in rows:
-        print(f"  {label:<20}{count:>6}")
-    protection = (
-        _style(f"{len(dropped)} would be dropped: {', '.join(dropped)}", _RED)
-        if dropped
-        else "none dropped"
-    )
-    print(f"  {'Protected':<20}{counts['protected']:>6}  {protection}")
-    objects = summary["objects"]
-    print(
-        "  Objects  "
-        + ", ".join(
-            f"{objects.get(name, 0)} {name}"
-            for name in ("new", "changed", "impacted", "removed", "unchanged")
-        )
-        + (f", {objects['prohibited']} protected" if objects.get("prohibited") else "")
-    )
-    certification = summary["certification"]
-    definitions = summary["validation_definitions"]
-    print(
-        f"  Catalogue  {certification.get('withdraw_before_work', 0)} certifications "
-        f"withdrawn, {certification.get('publish_after_success', 0)} published, "
-        f"{certification.get('remove_on_publication', 0)} removed; "
-        f"{definitions.get('publish', 0)} validation definitions published, "
-        f"{definitions.get('remove', 0)} removed"
-    )
-    if summary["omitted"]:
-        print(
-            f"  Omitted  {summary['omitted']} repository objects left out of the "
-            "plan; --verbose gives each reason"
-        )
-    if summary["uncertain_actions"]:
-        print(
-            f"  {summary['uncertain_actions']} actions have effects determined "
-            "at execution"
-        )
-    print("  Execution runtime compatibility not checked")
-    print(
-        "--json writes the full plan; --verbose lists every action and catalogue "
-        "decision."
-    )
 
 
 def _print_install(report) -> None:
@@ -2880,12 +2732,12 @@ def handle_initialise(args: argparse.Namespace) -> int:
 def _report(args: argparse.Namespace, report, *, asked: bool) -> int:
     import json
 
-    from .initialise import equivalent_command, render, render_dry_run
+    from .initialise import equivalent_command, render
 
     if args.json:
         print(json.dumps(report.to_mapping(), indent=2))
     elif args.dry_run:
-        render_dry_run(report)
+        print(report.summary())
     else:
         render(report)
         if asked:

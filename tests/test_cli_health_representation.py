@@ -449,6 +449,64 @@ def test_json_carries_the_findings_a_consumer_acts_on(captured, capsys):
     assert finding["failure_count"] == 4
 
 
+def _failed_load() -> HealthSection:
+    from weaver.health import LOAD_FAILED
+    from weaver.health_detail import FindingDetail, RecordedError
+
+    return HealthSection(
+        area="load",
+        counts={"error": 1},
+        findings=(
+            HealthFinding(
+                area="load",
+                code=LOAD_FAILED,
+                severity=RED,
+                status="error",
+                message="the last load error",
+                object_id="Lakehouse/Sales/Tables/Sales.Order",
+                target="Lakehouse/Sales_LH",
+                detail=FindingDetail(
+                    error=RecordedError(
+                        message="KeyError: 'Region'",
+                        type="KeyError",
+                        code="dispatch_exception",
+                        trace='  File "load.py", line 12, in load',
+                    )
+                ),
+            ),
+        ),
+    )
+
+
+@weaver_test()
+def test_json_carries_what_the_catalogue_recorded_about_a_finding(captured, capsys):
+    captured["report"] = _report(load=_failed_load(), tests=_failing_tests())
+    _run("--json")
+
+    payload = json.loads(capsys.readouterr().out)
+    failed = payload["sections"]["load"]["findings"][0]
+
+    assert failed["detail"]["error"] == {
+        "type": "KeyError",
+        "code": "dispatch_exception",
+        "message": "KeyError: 'Region'",
+        "trace": '  File "load.py", line 12, in load',
+    }
+    # Optional: a finding with nothing recorded says so, rather than omitting it.
+    assert payload["sections"]["tests"]["findings"][0]["detail"] is None
+
+
+@weaver_test()
+def test_text_shows_the_first_line_of_what_was_recorded(captured, capsys):
+    captured["report"] = _report(load=_failed_load())
+    _run()
+
+    out = capsys.readouterr().out
+
+    assert "KeyError: 'Region'" in out
+    assert "load.py" not in out
+
+
 @weaver_test()
 def test_json_timestamps_are_utc_iso_8601(captured, capsys):
     _run("--json")

@@ -124,7 +124,6 @@ def plan_frame(preview: BuildPreview) -> dict:
         no_op=preview.no_op,
         left_out=preview.left_out,
         runtime=runtime_installs(preview.plan),
-        policy=policy_notes(preview.directives),
     )
 
 
@@ -151,7 +150,6 @@ def effects_frame(
     no_op: bool,
     left_out: int = 0,
     runtime: int = 0,
-    policy=(),
 ) -> dict:
     """Group the planner's ``effects`` by item into :mod:`weaver.dry_run`'s frame.
 
@@ -196,7 +194,7 @@ def effects_frame(
                 "groups": rendered,
             }
         )
-    notes = list(policy)
+    notes = []
     if runtime:
         notes.append(
             f"Weaver also installs {runtime} generated load and test "
@@ -233,40 +231,6 @@ def _named(effect: PlannedEffect, detail: str | None) -> str:
     if effect.reason:
         marks.append(effect.reason)
     return f"{effect.name} ({'; '.join(marks)})" if marks else effect.name
-
-
-def policy_notes(directives) -> list[str]:
-    """One line for each build policy entry: applied before, or what it does now."""
-
-    from .policy import FLAGS
-
-    lines = []
-    for directive in directives.directives:
-        if directive.policy is None:
-            continue
-        entry = (
-            f"Build policy {directive.policy}: {directive.kind} '{directive.pattern}'"
-        )
-        if not directive.pending:
-            when = (
-                directive.applied.strftime("%Y-%m-%d %H:%M UTC")
-                if directive.applied is not None
-                else "an earlier Build"
-            )
-            lines.append(f"{entry} already applied on {when}; nothing to do.")
-            continue
-        names = ", ".join(
-            identity.object_id.qualified
-            if getattr(identity, "object_id", None) is not None
-            else str(identity)
-            for identity in directive.objects
-        )
-        action = "rebuilds" if directive.kind == "rebuild" else "stops impact at"
-        lines.append(
-            f"{entry} {action} {names}; recorded as applied once its work "
-            f"succeeds. ({FLAGS[directive.kind]} has the same effect and is not recorded.)"
-        )
-    return lines
 
 
 def _schema(identity) -> str | None:

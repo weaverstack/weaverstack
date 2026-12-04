@@ -134,9 +134,9 @@ def build(
     naming a Prohibit rebuild object there is what overrides its protection.
     ``no_impact`` names objects impact does not pass: one impact reaches is kept
     as installed, and one that is itself rebuilt does not impact its readers.
-    ``build_policy`` is a YAML file, or the mapping it holds, with an ``id`` and
-    ``rebuild`` and ``no_impact`` lists; the catalogue records each entry once
-    applied, so the same policy applies once however often it is passed.
+    ``build_policy`` is a YAML file, or the mapping it holds, with ``rebuild``
+    and ``no_impact`` lists. They combine with the keywords, and apply in full
+    every time they are given.
 
     ``confirm`` is asked, with the Prohibit rebuild objects ``rebuild``
     overrides, before anything is installed or a bundle is written; a false
@@ -263,8 +263,8 @@ def build(
 def _check_request(request, repository, bindings, *, catalogued: bool) -> None:
     """Refuse instructions this Build cannot act on, before anything is read.
 
-    Command-line names must each match an object in the selected items. A
-    policy's entries are matched once the catalogue says which it has applied.
+    Every name, from the keywords or the policy, must match an object in the
+    selected items.
     """
 
     if request.empty:
@@ -286,6 +286,8 @@ def _check_request(request, repository, bindings, *, catalogued: bool) -> None:
     for kind, flag in FLAGS.items():
         for text in getattr(request, kind):
             match(text, candidates, described=flag)
+    for entry in () if request.policy is None else request.policy.entries:
+        match(entry.pattern, candidates, described=f"{entry.kind} in build policy")
 
 
 def _confirm_overrides(selection, confirm) -> None:
@@ -466,7 +468,6 @@ def _run_build(
         workspace=workspace,
         shortcuts=repository.shortcuts,
         repository=repository,
-        policy=None if request is None else request.policy,
     )
     requested_bindings = requested_bindings or bindings
     if bundle_only:
@@ -564,11 +565,6 @@ def _run_build(
             )
         with session.step("Install"):
             options = {} if concurrency is None else {"concurrency": concurrency}
-            # Records the Build writes, such as an applied build policy, carry
-            # the workflow it runs in.
-            workflow_id = getattr(session, "workflow_id", None)
-            if workflow_id is not None:
-                options["workflow_id"] = workflow_id
             report = execute_bundle(bundle, session, **options)
         _present_semantic_outcomes(report, session)
         result = BuildResult(

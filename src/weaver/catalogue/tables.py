@@ -1666,78 +1666,8 @@ MIRROR = RuntimeTable(
 )
 
 
-#: The two kinds of build policy entry, as a policy file spells them.
-POLICY_REBUILD = "rebuild"
-POLICY_NO_IMPACT = "no_impact"
-POLICY_ENTRY_VOCABULARY = {POLICY_REBUILD: "Rebuild", POLICY_NO_IMPACT: "No impact"}
-
-BUILD_POLICY = RuntimeTable(
-    name="BuildPolicy",
-    description=(
-        "Each build policy entry a Build applied, one row per object the entry "
-        "named. A Build skips an entry recorded here, so a policy file applies "
-        "once per catalogue however often it is passed."
-    ),
-    key=(
-        "policy_id",
-        "entry_kind",
-        "entry_pattern",
-        SCOPE_ITEM_TYPE,
-        SCOPE_ITEM_NAME,
-        "schema_name",
-        "object_name",
-    ),
-    maintenance=HISTORY,
-    columns=(
-        CatalogueColumn(
-            "policy_id",
-            not_null=True,
-            description="The id the policy file declares.",
-        ),
-        CatalogueColumn(
-            "entry_kind",
-            not_null=True,
-            vocabulary=POLICY_ENTRY_VOCABULARY,
-            description="Rebuild or No impact.",
-        ),
-        CatalogueColumn(
-            "entry_pattern",
-            not_null=True,
-            sql_type=LIST_TYPE,
-            description="The regular expression the entry gives, as written.",
-        ),
-        *_scope(),
-        *_object(),
-        CatalogueColumn(
-            "policy_signature",
-            not_null=True,
-            description=(
-                "Content hash of every entry in the policy, so the same id with "
-                "edited entries is refused."
-            ),
-        ),
-        CatalogueColumn(
-            "applied_datetime",
-            TIMESTAMP,
-            not_null=True,
-            description="When the Build that applied the entry installed it.",
-        ),
-        CatalogueColumn(
-            "workflow_id",
-            not_null=True,
-            description="The workflow of the Build that applied the entry.",
-        ),
-    ),
-)
-
-
 #: The catalogue tables maintained during execution.
 RUNTIME_TABLES = (LOG, BOOKMARK, LOAD_STATUS, LOAD_STATISTIC, TEST_STATUS)
-
-#: What a Build records about its own decisions. Neither current state nor run
-#: history: no rebuild ends it, and unbind keeps it even with ``prune_log``,
-#: because losing a row would let a policy's rebuild run again.
-BUILD_RECORD_TABLES = (BUILD_POLICY,)
 
 #: Catalogue views in Warehouses and OneLake shortcuts in Lakehouses.
 #: Installation lets ``_.Load`` and ``_.Test`` recover an omitted item name.
@@ -1757,7 +1687,7 @@ BORROWED_TABLES = (MIRROR,)
 
 #: Every catalogue table the ``_weaver`` item declares, however it is
 #: maintained. ``_.Mirror`` is not one: see :data:`BORROWED_TABLES`.
-CATALOGUE_TABLES = PROJECTED_TABLES + RUNTIME_TABLES + BUILD_RECORD_TABLES
+CATALOGUE_TABLES = PROJECTED_TABLES + RUNTIME_TABLES
 
 #: Projected state, borrowed nodes and bookmarks read by a run. Status tables are
 #: written by runs but only read by builds; see ``state.READ_FOR_BUILD``. The

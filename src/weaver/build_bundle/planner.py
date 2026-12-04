@@ -103,13 +103,11 @@ def generate_item_build_bundle(
     shortcut_sources: Mapping[str, object] | None = None,
     warn=None,
     request=None,
-    applied_policy=(),
 ) -> BuildBundle:
     """Plan a Build of ``bindings`` as a sealed bundle.
 
-    ``request`` holds the Build's ``rebuild`` and ``no_impact`` instructions and
-    its build policy, and ``applied_policy`` the ``_.BuildPolicy`` rows already
-    recorded under that policy's id. Both resolve against the selected items
+    ``request`` holds the Build's ``rebuild`` and ``no_impact`` instructions,
+    from flags and a build policy. They resolve against the selected items
     here, and the plan freezes the result.
     """
 
@@ -184,9 +182,7 @@ def generate_item_build_bundle(
     registered = _registered_in(catalogue, by_item)
     from .policy import resolve
 
-    directives = resolve(
-        request, repository=repository, by_item=by_item, applied=applied_policy
-    )
+    directives = resolve(request, repository=repository, by_item=by_item)
     if catalogue_binding is None and directives.directives:
         raise BuildError(
             "--rebuild, --no-impact and a build policy need a Weaver catalogue. "
@@ -403,14 +399,6 @@ def generate_item_build_bundle(
             stage.declaring(requires=(previous,), provides=(catalogue_step_key(index),))
         )
         previous = catalogue_step_key(index)
-    stages.extend(
-        policy_record_stages(
-            repository,
-            selection.directives,
-            catalogue_target=catalogue_target,
-            published=previous,
-        )
-    )
 
     sequences, payloads, target_changes, required = enumerate_stages(
         narrow_endpoint_refreshes(stages),
@@ -1192,66 +1180,6 @@ def with_causes(effects, selection, *, target_by_item) -> tuple[PlannedEffect, .
             effect = replaced(effect, reason=selection.cause(identity))
         found.append(effect)
     return tuple(found)
-
-
-def policy_record_stages(
-    repository, directives, *, catalogue_target, published
-) -> tuple[PlannedStage, ...]:
-    """Record each build policy entry this Build applies, once its work succeeds.
-
-    A ``rebuild`` entry is recorded when every object it names has been
-    rebuilt, whatever else fails, so a rerun after a partial failure does not
-    drop them again. A ``no_impact`` entry is recorded only after publication:
-    until then the changes it cut are still uncertified, and a rerun has to
-    hold them again.
-    """
-
-    from ..catalogue.builtin import BUILTIN_ITEM
-    from ..catalogue.runtime_state import RuntimeStateEstablishment
-    from ..catalogue.tables import BUILD_POLICY
-    from .dependencies import object_key
-    from .policy import REBUILD, record_rows
-    from .runtime_tables import render_runtime_state_reconciliation
-
-    record_table = next(
-        (
-            identity
-            for identity in repository.source_documents
-            if identity.item == BUILTIN_ITEM
-            and getattr(identity, "object_id", None) is not None
-            and identity.object_id.object == BUILD_POLICY.name
-        ),
-        None,
-    )
-    after_table = () if record_table is None else (object_key(record_table),)
-    stages = []
-    for number, directive in enumerate(directives.recorded, start=1):
-        rows = record_rows(directive, signature=directives.policy_signature)
-        if not rows:
-            continue
-        slug = f"build-policy-{number:03d}"
-        stage = render_runtime_state_reconciliation(
-            (),
-            catalogue_target=catalogue_target,
-            establishment=(RuntimeStateEstablishment(BUILD_POLICY.name, rows),),
-            slug=slug,
-            description=(
-                f"record {directive.kind} '{directive.pattern}' of build policy "
-                f"{directive.policy}"
-            ),
-            index=2,
-        )
-        if directive.kind == REBUILD:
-            requires = (
-                UPGRADED,
-                DECERTIFIED,
-                *after_table,
-                *(object_key(identity) for identity in directive.objects),
-            )
-        else:
-            requires = (published, *after_table)
-        stages.append(stage.declaring(requires=requires))
-    return tuple(stages)
 
 
 def pointers_whose_name_is_reused(

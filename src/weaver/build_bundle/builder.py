@@ -75,7 +75,6 @@ class Builder:
             shortcut_sources=self.state.shortcut_sources,
             warn=self.warn,
             request=self.request,
-            applied_policy=getattr(self.state, "applied_policy", ()),
         )
 
     def build_in_temporary(self, prefix: str = "weaver-build-"):

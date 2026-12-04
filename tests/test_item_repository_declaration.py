@@ -9,7 +9,6 @@ import sqlparse
 from support.weaver_test import weaver_test
 
 from weaver.catalogue.tables import (
-    BUILD_RECORD_TABLES,
     CATALOGUE_TABLES,
     PROJECTED_TABLES,
     RUNTIME_TABLES,
@@ -501,13 +500,10 @@ def test_weaver_catalogue_is_a_generated_builtin_item(tmp_path):
     repository = parse_item_repository(Location(str(_estate(tmp_path))))
     builtin = repository["Warehouse/_weaver"]
 
-    # The projected dictionaries, the runtime tables (the history a run appends
-    # and the current state it maintains) and the record a Build keeps of the
-    # build policies it applied. Declared as ordinary Weaver documents and built
-    # by Weaver's own build, whichever they are.
-    assert len(builtin.documents) == (
-        len(PROJECTED_TABLES) + len(RUNTIME_TABLES) + len(BUILD_RECORD_TABLES)
-    )
+    # The projected dictionaries, plus the runtime tables: the history a run
+    # appends and the current state it maintains. Declared as ordinary Weaver
+    # documents and built by Weaver's own build, whichever they are.
+    assert len(builtin.documents) == len(PROJECTED_TABLES) + len(RUNTIME_TABLES)
     assert WeaverSchemaId.parse("Warehouse/_weaver/_") in repository.schema_documents
     assert {str(identity) for identity in builtin.documents} == {
         f"Warehouse/_weaver/_.{table.name}" for table in CATALOGUE_TABLES

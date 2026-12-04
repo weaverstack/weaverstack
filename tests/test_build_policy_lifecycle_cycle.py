@@ -2,7 +2,7 @@
 
 The generated matrix in :mod:`test_build_impact_lifecycle_cycle` drives each
 object alone. These cases drive the shapes, protections, confirmations and
-policy records that need more than one object or more than one Build, over
+build policies that need more than one object or more than one Build, over
 the same estate, through the public ``weaver.build`` and the command line.
 Expectations are written out by hand from the rules; nothing here asks the
 planner what it would do.
@@ -27,8 +27,6 @@ from test_build_impact_lifecycle_cycle import (
     settle,
     snapshot,
 )
-
-from weaver.catalogue.tables import BUILD_POLICY
 
 
 @pytest.fixture(scope="module")
@@ -55,10 +53,6 @@ def names(*shorts: str) -> list[str]:
 
 def identity(short: str) -> str:
     return NODES[short].identity
-
-
-def policy_rows(life) -> list[dict]:
-    return life.table_rows(BUILD_POLICY.name)
 
 
 def write_policy(tmp_path, text: str, filename: str = "policy.yml"):
@@ -357,8 +351,8 @@ def test_an_unchanged_borrowed_object_stays_borrowed(life):
 # --- the build policy ---------------------------------------------------------------
 
 
-def policy_text(policy_id: str, *, rebuild=(), no_impact=()) -> str:
-    lines = [f"id: {policy_id}"]
+def policy_text(*, rebuild=(), no_impact=()) -> str:
+    lines = []
     for key, values in (("rebuild", rebuild), ("no_impact", no_impact)):
         if values:
             lines.append(f"{key}:")
@@ -366,172 +360,90 @@ def policy_text(policy_id: str, *, rebuild=(), no_impact=()) -> str:
     return "\n".join(lines) + "\n"
 
 
-def recorded(life) -> set[tuple[str, str, str, str]]:
-    return {
-        (row["policy_id"], row["entry_kind"], row["entry_pattern"], row["object_name"])
-        for row in policy_rows(life)
-    }
-
-
 @weaver_test()
-def test_a_policy_applies_once_and_is_recorded_per_entry(life, tmp_path):
+def test_a_policy_acts_as_its_flags_would(life, tmp_path):
     path = write_policy(
-        tmp_path,
-        policy_text("release-1", rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"]),
+        tmp_path, policy_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
     )
     change(life, "A")
 
     preview = life.build(dry_run=True, build_policy=path)
-    text = str(preview.result)
-    assert "Build policy release-1: rebuild 'Sales\\.Solo' rebuilds Sales.Solo" in text
-    assert "Build policy release-1: no_impact 'Sales\\.B' stops impact at" in text
-    assert not policy_rows(life)
+    assert_previewed(
+        preview,
+        reasons={"Solo": "rebuild in build policy", "A": "changed"},
+        kept={"B": "no_impact in build policy"},
+    )
+    flags = life.build(dry_run=True, rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
+    assert {str(each) for each in preview.selection.selected_for_build} == {
+        str(each) for each in flags.selection.selected_for_build
+    }
 
     before = snapshot(life)
-    first = life.build(build_policy=path)
+    step = life.build(build_policy=path)
     assert_outcome(
         life,
         before,
-        first,
+        step,
         rebuilt=("Solo", "A", "WSum", "WLive", "Back"),
         refreshed=("Portable", "Echo"),
     )
-    assert recorded(life) == {
-        ("release-1", "rebuild", r"Sales\.Solo", "Solo"),
-        ("release-1", "no_impact", r"Sales\.B", "B"),
-    }
-    rows = policy_rows(life)
-    assert {row["applied_datetime"] for row in rows} == {first.instant}
-    assert all(row["workflow_id"] for row in rows)
-    assert len({row["policy_signature"] for row in rows}) == 1
-
-    life.load()
-
-    # Passed again on the next deployment, it does nothing.
-    rerun = life.build(dry_run=True, build_policy=path)
-    text = str(rerun.result)
-    assert text.count("already applied on") == 2, text
-    built = {str(each) for each in rerun.selection.selected_for_build}
-    assert not built & {node.identity for node in NODES.values()}
-    before = snapshot(life)
-    again = life.build(build_policy=path)
-    assert_outcome(life, before, again)
-    assert len(policy_rows(life)) == 2
+    assert_settled(life)
 
 
 @weaver_test()
-def test_a_policy_edited_under_the_same_id_is_refused(life, tmp_path):
-    path = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Solo"]))
-    assert life.build(build_policy=path).error is None
-    edited = write_policy(
-        tmp_path, policy_text("release-1", rebuild=[r"Sales\.A"]), "edited.yml"
-    )
-    before = snapshot(life)
-    step = life.build(build_policy=edited)
-    refused_before_work(step, "release-1", "different entries", "new id")
-    assert snapshot(life) == before
+def test_the_same_policy_given_twice_rebuilds_twice(life, tmp_path):
+    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Solo"]))
+    for _ in range(2):
+        before = snapshot(life)
+        step = life.build(build_policy=path)
+        assert_outcome(life, before, step, rebuilt=("Solo",))
+        life.load()
 
 
 @weaver_test()
-def test_a_new_policy_id_applies_again(life, tmp_path):
-    first = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Solo"]))
-    life.build(build_policy=first)
-    life.load()
-    second = write_policy(
-        tmp_path, policy_text("release-2", rebuild=[r"Sales\.Solo"]), "second.yml"
-    )
-    before = snapshot(life)
-    step = life.build(build_policy=second)
-    assert_outcome(life, before, step, rebuilt=("Solo",))
-    assert {row[0] for row in recorded(life)} == {"release-1", "release-2"}
-
-
-@weaver_test()
-def test_a_partly_failed_policy_reruns_only_what_did_not_apply(life, tmp_path):
-    path = write_policy(
-        tmp_path, policy_text("release-1", rebuild=[r"Sales\.Solo", r"Sales\.Base"])
-    )
-    slug = identity("Solo").replace("/", "--")
-    failed = life.build(
-        build_policy=path, fail=lambda action: action == f"object-{slug}"
-    )
-    assert failed.error is None
-    assert not failed.result.succeeded
-    assert recorded(life) == {("release-1", "rebuild", r"Sales\.Base", "Base")}
-
-    rerun = life.build(dry_run=True, build_policy=path)
-    text = str(rerun.result)
-    assert "rebuild 'Sales\\.Base' already applied on" in text
-    assert "rebuild 'Sales\\.Solo' rebuilds Sales.Solo" in text
-
-    # Neither was certified, with publication blocked, so the rerun builds
-    # both as uncertified objects; only Solo's entry is still to record.
-    step = life.build(build_policy=path)
-    assert step.error is None and step.result.succeeded, step.statuses
-    assert object_actions(step, "Solo")
-    assert recorded(life) == {
-        ("release-1", "rebuild", r"Sales\.Base", "Base"),
-        ("release-1", "rebuild", r"Sales\.Solo", "Solo"),
-    }
-
-
-@weaver_test()
-def test_a_cut_is_recorded_only_once_the_build_publishes(life, tmp_path):
-    path = write_policy(tmp_path, policy_text("release-1", no_impact=[r"Sales\.B"]))
-    change(life, "A")
-    slug = identity("WSum").replace("/", "--")
-    failed = life.build(build_policy=path, fail=lambda action: action.endswith(slug))
-    assert not failed.result.succeeded
-    assert not policy_rows(life)
-
-
-@weaver_test()
-def test_policy_entries_and_flags_combine_and_only_the_policy_is_recorded(
-    life, tmp_path
-):
-    path = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Solo"]))
+def test_policy_entries_and_flags_combine(life, tmp_path):
+    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Solo"]))
     before = snapshot(life)
     step = life.build(build_policy=path, rebuild=[name("Root")])
     assert_outcome(
         life, before, step, rebuilt=("Solo", "Root", "Left", "Right", "Join")
     )
-    assert recorded(life) == {("release-1", "rebuild", r"Sales\.Solo", "Solo")}
 
 
 @weaver_test()
 def test_a_policy_overriding_prohibit_rebuild_asks_like_the_flag(life, tmp_path):
-    path = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Kept"]))
+    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Kept"]))
+    before = snapshot(life)
     declined = life.build(build_policy=path, answer=False)
+    assert declined.asked == [(identity("Kept"),)]
     refused_before_work(declined, "Cancelled")
-    assert not policy_rows(life)
+    assert snapshot(life) == before
     accepted = life.build(build_policy=path, answer=True)
     assert accepted.asked == [(identity("Kept"),)]
-    assert recorded(life) == {("release-1", "rebuild", r"Sales\.Kept", "Kept")}
-    again = life.build(build_policy=path, answer=False)
-    assert not again.asked and again.error is None
+    assert_outcome(life, before, accepted, rebuilt=("Kept", "KeptChild"))
 
 
 @weaver_test()
 @pytest.mark.parametrize(
     "text, fragment",
     [
-        ("rebuild: ['Sales\\.A']\n", "needs an id"),
-        ("id: release-1\n", "names nothing"),
-        ("id: release-1\nrebuild: []\n", "names nothing"),
-        ("id: release-1\nrebuild: ['Sales\\.A']\nimpact: []\n", "unknown keys"),
-        ("id: release-1\nrebuild: 'Sales\\.A'\n", "must be a list"),
-        ("id: release-1\nrebuild: ['(']\n", "not a valid regular expression"),
-        ("id: [release\n", "not valid YAML"),
-        ("id: release-1\nrebuild: ['Sales\\.Nothing']\n", "no object"),
+        ("{}\n", "names nothing"),
+        ("rebuild: []\n", "names nothing"),
+        ("rebuild: ['Sales\\.A']\nimpact: []\n", "unknown keys: impact"),
+        ("rebuild: 'Sales\\.A'\n", "must be a list"),
+        ("rebuild: ['(']\n", "not a valid regular expression"),
+        ("rebuild: [Sales\n", "not valid YAML"),
+        ("- Sales.A\n", "must be a mapping"),
+        ("rebuild: ['Sales\\.Nothing']\n", "no object"),
     ],
     ids=[
-        "no-id",
         "empty",
         "empty-list",
         "unknown-key",
         "not-a-list",
         "bad-pattern",
         "bad-yaml",
+        "not-a-mapping",
         "no-match",
     ],
 )
@@ -544,9 +456,17 @@ def test_an_invalid_policy_is_refused_before_any_work(life, tmp_path, text, frag
 
 
 @weaver_test()
+def test_a_missing_policy_file_is_refused(life, tmp_path):
+    step = life.build(build_policy=str(tmp_path / "absent.yml"))
+    refused_before_work(step, "does not exist")
+
+
+@weaver_test()
 def test_a_policy_given_as_a_mapping_matches_the_file(life, tmp_path):
-    mapping = {"id": "release-1", "rebuild": [r"Sales\.Solo"]}
-    path = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Solo"]))
+    mapping = {"rebuild": [r"Sales\.Solo"], "no_impact": [r"Sales\.B"]}
+    path = write_policy(
+        tmp_path, policy_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
+    )
     from_mapping = life.build(dry_run=True, build_policy=mapping)
     from_file = life.build(dry_run=True, build_policy=path)
     assert from_mapping.result.preview.to_mapping() == (
@@ -555,39 +475,22 @@ def test_a_policy_given_as_a_mapping_matches_the_file(life, tmp_path):
 
 
 @weaver_test()
-def test_a_catalogue_older_than_the_record_table_gains_it(life, tmp_path):
-    from support.build_lifecycle import CATALOGUE_TARGET
-
-    tables = life.physical[CATALOGUE_TARGET]["tables"]
-    tables.discard(f"_.{BUILD_POLICY.name}")
-    for each in life.rows.values():
-        each.pop(BUILD_POLICY.name, None)
-    path = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Solo"]))
-    step = life.build(build_policy=path)
-    assert step.error is None and step.result.succeeded, step.statuses
-    created = [call for call in step.calls if call.endswith(f"_.{BUILD_POLICY.name}")]
-    written = [call for call in step.calls if "build-policy" in call]
-    assert created and written
-    assert step.calls.index(created[0]) < step.calls.index(written[0])
-    assert recorded(life) == {("release-1", "rebuild", r"Sales\.Solo", "Solo")}
-
-
-@weaver_test()
-def test_a_bundle_records_its_policy_when_it_is_installed(life, tmp_path):
-    path = write_policy(tmp_path, policy_text("release-1", rebuild=[r"Sales\.Kept"]))
+def test_a_bundle_freezes_its_policy_and_install_applies_it(life, tmp_path):
+    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Kept"]))
     bundle = tmp_path / "bundle"
     written = life.build(
         build_policy=path, bundle_only=True, bundle_path=str(bundle), answer=True
     )
     assert written.error is None, written.error
     assert written.asked == [(identity("Kept"),)]
-    assert not written.calls and not policy_rows(life)
+    assert not written.calls
 
+    # The decisions are in the plan: the file can go before the install.
+    (tmp_path / "policy.yml").unlink()
     before = snapshot(life)
     installed = life.install(bundle)
     assert installed.error is None, installed.error
     assert_outcome(life, before, installed, rebuilt=("Kept", "KeptChild"))
-    assert recorded(life) == {("release-1", "rebuild", r"Sales\.Kept", "Kept")}
 
 
 @weaver_test()
@@ -644,7 +547,7 @@ def test_the_command_line_and_python_build_alike(life, case, settled):
 
 @weaver_test()
 def test_the_dry_run_text_and_json_say_the_same(life, tmp_path):
-    path = write_policy(tmp_path, policy_text("release-1", no_impact=[r"Sales\.B"]))
+    path = write_policy(tmp_path, policy_text(no_impact=[r"Sales\.Left"]))
     change(life, "Root")
     arguments = ["--dry-run", "--rebuild", "Sales.Guard", "--build-policy", path]
     text = life.build(cli=arguments).cli
@@ -658,13 +561,13 @@ def test_the_dry_run_text_and_json_say_the_same(life, tmp_path):
     reasons = {effect["name"]: effect.get("reason") for effect in effects}
     assert reasons["Sales.Guard"] == "--rebuild"
     assert reasons["Sales.Root"] == "changed"
+    assert reasons["Sales.Left"] == "no_impact in build policy"
     assert "impact from Sales.Root" in reasons["Sales.Join"]
     directives = preview["preview"]["directives"]
     assert any(
-        entry.get("policy") == "release-1" and entry.get("kind") == "no_impact"
+        entry.get("policy") is True and entry.get("kind") == "no_impact"
         for entry in directives
     ), directives
-    assert "Build policy release-1: no_impact" in text["stdout"]
 
 
 @weaver_test()

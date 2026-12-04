@@ -411,22 +411,3 @@ def test_a_remote_source_reads_each_whole_table_through_the_supplied_map():
     (statements,) = mapped
     assert len(statements) == len(rows) > 1
     assert [table_rows[0]["statement"] for table_rows in rows.values()] == statements
-
-
-@weaver_test()
-def test_a_mirror_copies_the_build_policies_its_source_applied():
-    """The mirror starts as its source stood, so a policy applied there is
-    already applied in the mirror."""
-
-    statements = "\n".join(copy_statements(source_catalogue="Weaver"))
-
-    assert "[_].[BuildPolicy]" in statements
-
-
-@weaver_test()
-def test_a_source_older_than_build_policies_mirrors_with_none():
-    fork = replace(_fork(released()), identities=())
-    statements = "\n".join(copy_statements(source_catalogue="Weaver", source=fork))
-
-    assert "buildpolicy" not in fork.columns
-    assert "BuildPolicy" not in statements

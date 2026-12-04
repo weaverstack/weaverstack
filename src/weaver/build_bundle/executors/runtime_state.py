@@ -13,7 +13,7 @@ from ...catalogue.runtime_state import (
     render_invalidation,
 )
 from ...errors import InstallError
-from ...tokens import substitute_build_datetime, substitute_workflow_id
+from ...tokens import substitute_build_datetime
 from ..models import InstallAction
 from .base import InstallationContext
 
@@ -41,10 +41,7 @@ class RuntimeStateExecutor:
         )
         for statement in statements:
             context.sql.execute_script(
-                substitute_workflow_id(
-                    substitute_build_datetime(statement, context.build_datetime),
-                    context.workflow_id,
-                )
+                substitute_build_datetime(statement, context.build_datetime)
             )
         return {
             "tables": [

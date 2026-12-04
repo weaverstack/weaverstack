@@ -9,9 +9,8 @@ test asks it to.
 What a Build did is then applied to the estate from the facts its plan
 declared, never from what this module expects: each succeeded action's
 ``target_changes`` add or remove physical objects, the runtime-state payloads
-the ``runtime_state`` executor was handed write ``_.LoadStatus``,
-``_.Bookmark`` and ``_.BuildPolicy`` rows, certification withdraws and
-publishes Registry rows as the envelope says, and a materialised mirror leaves
+the ``runtime_state`` executor was handed write ``_.LoadStatus`` and
+``_.Bookmark`` rows, certification withdraws and publishes Registry rows as the envelope says, and a materialised mirror leaves
 ``_.Mirror``. The next Build reads what this one left.
 
 Data is a label per physical table or folder: ``loaded`` once :meth:`load`
@@ -193,23 +192,14 @@ class Lifecycle:
             materialised=materialised,
         )
 
-    def state(self, bindings, *, policy=None, **_):
+    def state(self, bindings, **_):
         from weaver.build_bundle.workflow import BuildState
 
-        applied = ()
-        if policy is not None:
-            applied = tuple(
-                dict(row)
-                for tables in self.rows.values()
-                for row in tables.get("BuildPolicy", ())
-                if row["policy_id"] == policy.id
-            )
         return BuildState(
             catalogue=self.catalogue(),
             target_inventories={
                 binding.item: self._inventory(binding) for binding in bindings.entries
             },
-            applied_policy=applied,
         )
 
     def table_rows(self, name: str) -> list[dict]:
@@ -395,15 +385,13 @@ class Lifecycle:
     # --- applying what the Build declared ----------------------------------------
 
     def _runtime_state(self, intent, context) -> None:
-        from weaver.tokens import BUILD_DATETIME_TOKEN, WORKFLOW_ID_TOKEN
+        from weaver.tokens import BUILD_DATETIME_TOKEN
 
         establishment, invalidation = intent
 
         def resolved(value):
             if value == BUILD_DATETIME_TOKEN:
                 return context.build_datetime
-            if value == WORKFLOW_ID_TOKEN:
-                return context.workflow_id
             return value
 
         for one in establishment:

@@ -9,13 +9,7 @@ from .report import ActionResult, InstallationReport, SequenceResult
 
 
 def execute_bundle(
-    bundle,
-    session,
-    *,
-    executors=None,
-    build_datetime=None,
-    concurrency=None,
-    workflow_id=None,
+    bundle, session, *, executors=None, build_datetime=None, concurrency=None
 ):
     from ..concurrency import validate_concurrency
 
@@ -28,8 +22,6 @@ def execute_bundle(
     validate_inputs(bundle.plan, payloads)
     started = datetime.now(timezone.utc)
     options = {"build_datetime": build_datetime}
-    if workflow_id is not None:
-        options["workflow_id"] = workflow_id
     if concurrency is not None:
         options["concurrency"] = concurrency
     if executors is not None:

@@ -183,7 +183,6 @@ def execute_mutation_in_fabric(
     workspace=None,
     timeout=600,
     build_datetime=None,
-    workflow_id=None,
     observer=None,
     concurrency=None,
 ):
@@ -226,10 +225,6 @@ def execute_mutation_in_fabric(
     build_datetime = build_datetime or datetime.now(timezone.utc).strftime(
         "%Y-%m-%d %H:%M:%S.%f"
     )
-    if workflow_id is None:
-        from ..run import new_workflow_id
-
-        workflow_id = getattr(session, "workflow_id", None) or new_workflow_id()
     if home_id is not None:
         session.require_spark_home(home.name, workspace=frozen_workspace)
     runtime = session.require_build_runtime(plan=plan, workspace=frozen_workspace)
@@ -259,7 +254,6 @@ def execute_mutation_in_fabric(
         "runtime": runtime,
         "invocation_id": invocation_id,
         "build_datetime": build_datetime,
-        "workflow_id": workflow_id,
         "timeout": timeout,
         "workers": workers,
         "limits": limits,

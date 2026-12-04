@@ -628,19 +628,11 @@ is all there is.
 
 `rebuild` and `no_impact` match `Schema.Object` names in the selected items as
 Load `--name` does (`weaver.selection.matching_objects`); a pattern naming
-nothing fails before any work. `--build-policy` (`build_bundle.policy`) gives
-the same lists under an `id`. `resolve` checks each entry against
-`_.BuildPolicy` rows of that id: an entry recorded there is applied and names
-nothing, and the same id recorded under another signature is refused. Each
-pending entry is recorded by its own `runtime_state` stage, in the catalogue
-phase and outside the physical gate: a `rebuild` entry once every object it
-named is rebuilt, whatever else fails, and a `no_impact` entry once
-publication succeeds. The rows take the install's build datetime and workflow
-through `BUILD_DATETIME_TOKEN` and `WORKFLOW_ID_TOKEN`, so a bundle-only Build
-freezes the decisions and its install writes the record. `_.BuildPolicy` is
-a catalogue record, not a claim: unbind and Wipe UNBIND keep it, Wipe REMOVE
-drops it with the catalogue, and Mirror copies it, so a mirror starts with
-its source's policies applied. Flags leave no record.
+nothing fails before any work. `--build-policy` (`build_bundle.policy`) is the
+same lists written in a YAML file. They combine with the flags and apply in
+full each time they are given. `resolve` turns them into `BuildDirectives`,
+which the plan's Build envelope freezes, so a bundle-only Build carries its
+decisions to install.
 
 ## Archived Lakehouse installation
 

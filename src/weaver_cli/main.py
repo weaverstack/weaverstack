@@ -594,9 +594,9 @@ def build_parser() -> argparse.ArgumentParser:
         dest="build_policy",
         metavar="FILE",
         help=(
-            "YAML file with an id and rebuild and no_impact lists of names, "
-            "applied once per catalogue: the catalogue records each entry once "
-            "its work succeeds, and a later Build given the same file skips it."
+            "YAML file with rebuild and no_impact lists of names, as the flags "
+            "take them. They combine with the flags and apply in full each time "
+            "the file is given."
         ),
     )
     build.add_argument(

@@ -595,6 +595,45 @@ reproduces what the function would have done proves nothing: the first Fabric
 suite deleted files through the store directly and looked like it was testing
 `wipe`.
 
+## Build selection
+
+`weaver.build_bundle.incremental.select_build` decides what a Build drops,
+rebuilds, refreshes and keeps. Its roots are changed objects, stale readers,
+installed objects `rebuild` names and the selected semantic models. Impact
+walks each root's descendants (`Graph.descendants(stop=...)`), nearest root
+first, so each impacted object records the root it came from
+(`Impact.origins`), which the dry run gives as its reason
+(`BuildSelection.cause`).
+
+Impact passes through no `no_impact` object and no kept Prohibit rebuild
+object. A `no_impact` object impact reaches is held: its Registry row,
+certification, Bookmark and LoadStatus stay as they are. One that is itself
+changed or requested is rebuilt and impacts nothing. A cut stops the path
+through it only; another path still reaches what lies beyond. A Prohibit
+rebuild object impact reaches is kept and passes nothing on, since what reads
+it still reads what it read. `rebuild` is the one override, and the CLI and
+`weaver.build(confirm=...)` ask before it drops one; a dry run never asks. A
+borrowed mirror is materialised, not overridden, so it asks nothing. A pointer
+impact reaches is refreshed in place; one that a cut holds, or that stands
+directly on a cut object that is rebuilt, is refreshed too, so it reads the
+rebuilt object while impact stops.
+
+Freshness (`stale_through_shortcuts`) compares a pointer with its readers in
+other items only. A reader in the pointer's own item dated before it was kept
+deliberately, because a Build that refreshes a pointer either rebuilds every
+reader in its item that impact reaches or publishes nothing; the walk stops
+there, so what reads the pointer only through a kept reader stays kept too.
+Behind `Warehouse/_weaver` every reader is compared, because the pointer's age
+is all there is.
+
+`rebuild` and `no_impact` match `Schema.Object` names in the selected items as
+Load `--name` does (`weaver.selection.matching_objects`); a pattern naming
+nothing fails before any work. `--build-policy` (`build_bundle.policy`) is the
+same lists written in a YAML file. They combine with the flags and apply in
+full each time they are given. `resolve` turns them into `BuildDirectives`,
+which the plan's Build envelope freezes, so a bundle-only Build carries its
+decisions to install.
+
 ## Archived Lakehouse installation
 
 Build emits a format-5 `MutationPlan` and optional payload bytes. Build selection,

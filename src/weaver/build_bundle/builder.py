@@ -27,6 +27,8 @@ class Builder:
     execution: ExecutionIdentity
     #: Receives each warning found while compiling the selection.
     warn: Callable[[str], None] | None = field(default=None, compare=False)
+    #: What the Build was asked to rebuild and where impact stops, unresolved.
+    request: Any = None
 
     def build(self, *, output: Location | None = None) -> BuildBundle:
         from ..catalogue.state import reconcile_catalogue_state
@@ -72,6 +74,7 @@ class Builder:
             execution=self.execution,
             shortcut_sources=self.state.shortcut_sources,
             warn=self.warn,
+            request=self.request,
         )
 
     def build_in_temporary(self, prefix: str = "weaver-build-"):

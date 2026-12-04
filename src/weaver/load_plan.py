@@ -28,9 +28,9 @@ from .installed import (
     InstalledNode,
     refuse_uncertified_models,
 )
-from .joined_dag import owner_of
+from .joined_dag import Owned, owner_of
 from .load_report import DAG_CYCLE, DEPENDENCY_EXTERNAL, LoadMessage, info
-from .selection import known_names, name_patterns
+from .selection import known_names, matching_objects, name_patterns
 from .targets import PhysicalObjectRef, PhysicalTargetRef
 
 if TYPE_CHECKING:
@@ -364,28 +364,27 @@ class _Planner:
     ) -> list[InstalledNode]:
         """The loadables one pattern selects.
 
-        A pattern matches the area-qualified ``load_key``, or the bare
-        ``Schema.Object`` where that names one object in an item: a Lakehouse
-        Folder and table of one ``Schema.Object`` are told apart only by area.
+        A pattern matches the full identity, the area-qualified ``load_key``,
+        the bare ``Schema.Object`` or, in a run over several catalogues, the
+        identity without its catalogue label; a shorter spelling may name only
+        one object (:func:`weaver.selection.matching_objects`).
         """
 
-        precise = [node for node in available if pattern.fullmatch(node.load_key)]
-        bare = [
-            node
-            for node in available
-            if node not in precise and pattern.fullmatch(node.load_name or "")
-        ]
-        areas: dict[tuple, set[str]] = {}
-        for node in bare:
-            key = (node.item, (node.load_name or "").casefold())
-            areas.setdefault(key, set()).add(node.load_key)
-        for keys in areas.values():
-            if len(keys) > 1:
-                raise LoadError(
-                    f"{text!r} names more than one installed loadable object: "
-                    f"{', '.join(sorted(keys))}. Choose an area-qualified name"
-                )
-        matched = precise + bare
+        matched = matching_objects(
+            pattern,
+            available,
+            full=lambda node: str(node.identity),
+            shorter=lambda node: (
+                node.load_key,
+                node.load_name,
+                _local_name(node.identity),
+            ),
+            ambiguous=lambda names: LoadError(
+                f"{text!r} names more than one installed loadable object: "
+                f"{', '.join(names)}. Choose one of these names, or write a pattern "
+                "over full names"
+            ),
+        )
         if not matched:
             known = known_names(
                 text,
@@ -785,6 +784,12 @@ def _endpoint_table(read: InstalledNode | None) -> tuple[str, str] | None:
     ):
         return None
     return (identity.object_id.schema, identity.object_id.object)
+
+
+def _local_name(identity) -> str | None:
+    """An identity owned by one of several catalogues, without the catalogue label."""
+
+    return str(identity.value) if isinstance(identity, Owned) else None
 
 
 __all__ = [

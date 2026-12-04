@@ -58,6 +58,84 @@ def matching(
     return tuple(candidates[index] for index in sorted(chosen))
 
 
+def matching_objects(
+    pattern: re.Pattern,
+    candidates: Sequence[T],
+    *,
+    full: Callable[[T], str],
+    shorter: Callable[[T], Iterable[str | None]],
+    ambiguous: Callable[[list[str]], Exception],
+) -> list[T]:
+    r"""The objects one pattern selects, by whole name.
+
+    Every object answers to its ``full`` name, the identity with its item
+    (``Lakehouse/Sales/Tables/Sales.Customer``), and to each of its ``shorter``
+    spellings, such as ``Tables/Sales.Customer`` and ``Sales.Customer``. A
+    pattern selects an object when it matches any of them whole.
+
+    A shorter spelling the pattern matches must name one object, unless the
+    pattern also matches the full name of every object answering to it. So
+    ``Sales.Customer``, ``(Tables/)?Sales\.Customer`` and
+    ``Sales\.Customer|Lakehouse/Sales/Tables/Sales\.Customer`` are all refused
+    where a Lakehouse table and Folder share that name, while
+    ``.*/Sales\.Customer`` reaches both. A refusal raises
+    ``ambiguous(names)``, each object named by its shortest spelling that no
+    other object answers to. An empty list means the pattern matched nothing;
+    the caller says so in its own terms.
+    """
+
+    named = {
+        index
+        for index, candidate in enumerate(candidates)
+        if pattern.fullmatch(full(candidate))
+    }
+    selected = set(named)
+    unclear: set[int] = set()
+    for indexes, spellings in _answering(candidates, shorter).values():
+        if not any(pattern.fullmatch(spelling) for spelling in spellings):
+            continue
+        selected |= indexes
+        if len(indexes) > 1 and not indexes <= named:
+            unclear |= indexes
+    if unclear:
+        raise ambiguous(
+            sorted(_shortest(candidates, sorted(unclear), full=full, shorter=shorter))
+        )
+    return [candidates[index] for index in sorted(selected)]
+
+
+def _answering(candidates, shorter) -> dict[str, tuple[set[int], set[str]]]:
+    """Each shorter spelling, ignoring case: who answers to it, and as written."""
+
+    answering: dict[str, tuple[set[int], set[str]]] = {}
+    for index, candidate in enumerate(candidates):
+        for spelling in shorter(candidate):
+            if spelling:
+                indexes, written = answering.setdefault(
+                    spelling.casefold(), (set(), set())
+                )
+                indexes.add(index)
+                written.add(spelling)
+    return answering
+
+
+def _shortest(candidates, indexes, *, full, shorter) -> list[str]:
+    """Each candidate's first shorter spelling no other object answers to, else its full name."""
+
+    answering = _answering(candidates, shorter)
+    return [
+        next(
+            (
+                spelling
+                for spelling in shorter(candidates[index])
+                if spelling and len(answering[spelling.casefold()][0]) == 1
+            ),
+            full(candidates[index]),
+        )
+        for index in indexes
+    ]
+
+
 #: Installed names an error lists in full; a longer list names the closest.
 LISTED = 10
 #: The most close names an error suggests.
@@ -91,4 +169,4 @@ def known_names(
     return f"{lead}{len(known)} are {where}; {listing} lists them"
 
 
-__all__ = ["known_names", "matching", "name_patterns"]
+__all__ = ["known_names", "matching", "matching_objects", "name_patterns"]

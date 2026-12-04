@@ -317,7 +317,7 @@ def test_a_bare_name_reaching_two_areas_names_both_area_qualified_selectors(area
 
     message = str(raised.value)
     assert "Files/Sales.Customer, Tables/Sales.Customer" in message
-    assert "Choose an area-qualified name" in message
+    assert "Choose one of these names" in message
     assert "single item" not in message
 
 
@@ -353,19 +353,41 @@ def test_the_bare_and_area_qualified_spellings_of_one_object_select_it_once(area
 
 
 @weaver_test()
-def test_one_name_reaching_two_requested_items_selects_both(areas):
-    dag = load_dag(areas, items=(LANDING, STAGING), names=("Tables/Sales.Order",))
+def test_one_name_reaching_two_requested_items_is_refused(areas):
+    with pytest.raises(LoadError) as raised:
+        load_dag(areas, items=(LANDING, STAGING), names=("Tables/Sales.Order",))
 
-    assert node_ids(dag) == (
-        "load:Lakehouse/Landing_LH/Tables/Sales.Order",
-        "load:Lakehouse/Staging_LH/Tables/Sales.Order",
+    assert (
+        "Lakehouse/Landing/Tables/Sales.Order, Lakehouse/Staging/Tables/Sales.Order"
+        in str(raised.value)
     )
 
 
 @weaver_test()
-def test_a_regular_expression_selects_every_object_it_matches(areas):
+def test_a_full_name_selects_the_object_in_its_own_item(areas):
     dag = load_dag(
-        areas, items=(LANDING, STAGING, CURATED), names=(r"Tables/Sales\.\w+",)
+        areas,
+        items=(LANDING, STAGING),
+        names=("Lakehouse/Staging/Tables/Sales.Order",),
+    )
+
+    assert node_ids(dag) == ("load:Lakehouse/Staging_LH/Tables/Sales.Order",)
+
+
+@weaver_test()
+def test_a_regular_expression_over_short_names_must_not_reach_two_items(areas):
+    with pytest.raises(LoadError, match="Choose one of these names"):
+        load_dag(
+            areas, items=(LANDING, STAGING, CURATED), names=(r"Tables/Sales\.\w+",)
+        )
+
+
+@weaver_test()
+def test_a_regular_expression_over_full_names_selects_every_object_it_matches(areas):
+    dag = load_dag(
+        areas,
+        items=(LANDING, STAGING, CURATED),
+        names=(r"Lakehouse/\w+/Tables/Sales\.\w+",),
     )
 
     assert node_ids(dag) == (

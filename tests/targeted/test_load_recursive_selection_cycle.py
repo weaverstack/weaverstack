@@ -729,7 +729,7 @@ def test_typed_area_collision_keeps_distinct_seeds_and_dispatch(
         "load:Lakehouse/Landing_LH/Tables/Sales.Customer",
     )
     assert len(report.edges) == 1
-    with pytest.raises(LoadError, match="Choose an area-qualified name"):
+    with pytest.raises(LoadError, match="Choose one of these names"):
         invoke(
             monkeypatch,
             catalogue,

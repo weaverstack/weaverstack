@@ -756,8 +756,13 @@ def build_repository_bundle(
     source_store: Store,
     output: Location,
     warn=None,
+    request=None,
 ) -> BuildBundle:
-    """Build a bundle without target access or mutation."""
+    """Build a bundle without target access or mutation.
+
+    ``request`` holds what the Build was asked to rebuild and where its impact
+    stops; see :mod:`weaver.build_bundle.policy`.
+    """
 
     return Builder(
         repository=repository,
@@ -767,6 +772,7 @@ def build_repository_bundle(
         execution=execution,
         source_store=source_store,
         warn=warn,
+        request=request,
     ).build(output=output)
 
 

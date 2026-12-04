@@ -1,0 +1,379 @@
+"""What a Build is asked to rebuild, and where its impact stops.
+
+A Build rebuilds what changed and, by impact, every installed object that reads
+it. A :class:`BuildRequest` adds two kinds of instruction, each a regular
+expression over object names in the selected items. ``rebuild`` drops and
+rebuilds the objects it names though nothing changed, and naming a Prohibit
+rebuild object there is what overrides its protection. ``no_impact`` stops
+impact at the objects it names: one impact reaches is kept as installed, and
+impact goes no further through it.
+
+Instructions come from the command line and from a build policy file, which
+writes the same lists down. Both apply in full each time they are given.
+Resolution is pure: it reads the repository and the selected items, and the
+planner freezes its result into the plan.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from ..declaration.model import WeaverDocumentId, parse_installed_identity
+from ..errors import BuildError
+
+REBUILD = "rebuild"
+NO_IMPACT = "no_impact"
+KINDS = (REBUILD, NO_IMPACT)
+
+#: How a command line spells each kind.
+FLAGS = {REBUILD: "--rebuild", NO_IMPACT: "--no-impact"}
+
+
+@dataclass(frozen=True)
+class PolicyEntry:
+    """One ``rebuild`` or ``no_impact`` pattern in a policy file."""
+
+    kind: str
+    pattern: str
+
+
+@dataclass(frozen=True)
+class BuildPolicy:
+    """The ``rebuild`` and ``no_impact`` lists of a build policy file.
+
+    ``source`` says where it was read, for messages.
+    """
+
+    entries: tuple[PolicyEntry, ...]
+    source: str | None = None
+
+    def to_mapping(self) -> dict:
+        return {
+            kind: [entry.pattern for entry in self.entries if entry.kind == kind]
+            for kind in KINDS
+        }
+
+
+def read_build_policy(value) -> BuildPolicy:
+    """Read a policy from a YAML file path or from a mapping already loaded.
+
+    The file gives at least one ``rebuild`` or ``no_impact`` pattern, as lists;
+    anything else in it is an error.
+    """
+
+    if isinstance(value, BuildPolicy):
+        return value
+    source = None
+    if isinstance(value, (str, Path)):
+        import yaml
+
+        path = Path(value)
+        source = str(path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise BuildError(f"build policy {source} does not exist") from None
+        except OSError as exc:
+            raise BuildError(f"build policy {source} cannot be read: {exc}") from None
+        try:
+            value = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise BuildError(
+                f"build policy {source} is not valid YAML: {exc}"
+            ) from None
+    where = f"build policy {source}" if source else "build policy"
+    if not isinstance(value, Mapping):
+        raise BuildError(f"{where} must be a mapping of rebuild and no_impact lists")
+    unknown = sorted(str(key) for key in value if key not in KINDS)
+    if unknown:
+        raise BuildError(
+            f"{where} has unknown keys: {', '.join(unknown)}. A build policy holds "
+            "rebuild and no_impact lists"
+        )
+    entries = []
+    for kind in KINDS:
+        patterns = value.get(kind)
+        if patterns is None:
+            continue
+        if isinstance(patterns, str) or not isinstance(patterns, list):
+            raise BuildError(f"{where} {kind} must be a list of regular expressions")
+        seen = set()
+        for pattern in patterns:
+            entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
+            if pattern in seen:
+                raise BuildError(f"{where} lists {kind} {pattern!r} twice")
+            seen.add(pattern)
+    if not entries:
+        raise BuildError(f"{where} names nothing to rebuild and no impact to stop")
+    return BuildPolicy(tuple(entries), source)
+
+
+def _pattern(value, *, kind: str, where: str) -> str:
+    from ..selection import name_patterns
+
+    if not isinstance(value, str):
+        raise BuildError(f"{where} {kind} entries must be text, not {value!r}")
+    if value != value.strip():
+        raise BuildError(f"{where} {kind} {value!r} has surrounding spaces")
+    name_patterns((value,), error=BuildError)
+    return value
+
+
+@dataclass(frozen=True)
+class BuildRequest:
+    """Command-line instructions and an optional policy, before resolution."""
+
+    rebuild: tuple[str, ...] = ()
+    no_impact: tuple[str, ...] = ()
+    policy: BuildPolicy | None = None
+
+    def __post_init__(self) -> None:
+        from ..selection import name_patterns
+
+        for kind in KINDS:
+            name_patterns(getattr(self, kind), error=BuildError)
+
+    @classmethod
+    def of(cls, *, rebuild=None, no_impact=None, build_policy=None) -> "BuildRequest":
+        return cls(
+            rebuild=_patterns(rebuild),
+            no_impact=_patterns(no_impact),
+            policy=None if build_policy is None else read_build_policy(build_policy),
+        )
+
+    @property
+    def empty(self) -> bool:
+        return not self.rebuild and not self.no_impact and self.policy is None
+
+
+def _patterns(values) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    if isinstance(values, str):
+        return (values.strip(),)
+    return tuple(str(value).strip() for value in values)
+
+
+# --- resolution ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Directive:
+    """One instruction a Build acts on, with the objects it names.
+
+    ``policy`` is true when a build policy gave it, false for a command-line
+    flag or keyword.
+    """
+
+    kind: str
+    pattern: str
+    objects: tuple[WeaverDocumentId, ...]
+    policy: bool = False
+
+    @property
+    def label(self) -> str:
+        """How a person reads where the instruction came from."""
+
+        if self.policy:
+            return f"{self.kind} in build policy"
+        return FLAGS[self.kind]
+
+    def to_mapping(self) -> dict:
+        return {
+            "kind": self.kind,
+            "pattern": self.pattern,
+            "policy": self.policy,
+            "objects": [str(identity) for identity in self.objects],
+        }
+
+    @classmethod
+    def from_mapping(cls, mapping) -> "Directive":
+        return cls(
+            kind=mapping["kind"],
+            pattern=mapping["pattern"],
+            policy=bool(mapping.get("policy")),
+            objects=tuple(
+                parse_installed_identity(value) for value in mapping.get("objects", ())
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class BuildDirectives:
+    """Every instruction a Build was given, resolved against its items."""
+
+    directives: tuple[Directive, ...] = ()
+
+    @property
+    def rebuild(self) -> frozenset[WeaverDocumentId]:
+        return self._named(REBUILD)
+
+    @property
+    def no_impact(self) -> frozenset[WeaverDocumentId]:
+        return self._named(NO_IMPACT)
+
+    def _named(self, kind: str) -> frozenset[WeaverDocumentId]:
+        return frozenset(
+            identity
+            for directive in self.directives
+            if directive.kind == kind
+            for identity in directive.objects
+        )
+
+    def label(self, identity, kind: str) -> str | None:
+        """Where the first instruction naming ``identity`` came from."""
+
+        return next(
+            (
+                directive.label
+                for directive in self.directives
+                if directive.kind == kind and identity in directive.objects
+            ),
+            None,
+        )
+
+    def to_mapping(self) -> dict:
+        return {"directives": [directive.to_mapping() for directive in self.directives]}
+
+    @classmethod
+    def from_mapping(cls, mapping) -> "BuildDirectives":
+        if not mapping:
+            return cls()
+        return cls(
+            directives=tuple(
+                Directive.from_mapping(one) for one in mapping.get("directives", ())
+            )
+        )
+
+
+def policy_candidates(repository, by_item) -> tuple[WeaverDocumentId, ...]:
+    """The objects ``rebuild`` and ``no_impact`` can name in the selected items.
+
+    Tables, Views, Folders and shortcuts a project declares. Weaver's own
+    catalogue and its ``_`` schema are never offered, nor are validations,
+    semantic models and Reports, which every Build already deploys.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+    from ..declaration.metadata import FOLDER, TABLE, VIEW
+    from ..etl import ETL_SCHEMA
+
+    def offered(identity) -> bool:
+        object_id = getattr(identity, "object_id", None)
+        return (
+            identity.item in by_item
+            and identity.item != BUILTIN_ITEM
+            and object_id is not None
+            and object_id.schema != ETL_SCHEMA
+        )
+
+    documents = {
+        identity
+        for identity, source in repository.source_documents.items()
+        if offered(identity)
+        and not source.is_validation
+        and source.kind in (TABLE, VIEW, FOLDER)
+    }
+    pointers = {
+        declaration.destination
+        for declaration in repository.shortcuts
+        if offered(declaration.destination)
+    } | {
+        shortcut.destination
+        for shortcut in repository.logical_shortcuts
+        if offered(shortcut.destination)
+    }
+    return tuple(sorted(documents | pointers, key=str))
+
+
+def object_key(identity) -> str:
+    """The area-qualified name a pattern matches: ``Tables/Sales.Customer``."""
+
+    from ..catalogue.claims import catalogue_columns
+
+    schema, name = catalogue_columns(identity)
+    return f"{schema}.{name}"
+
+
+def match(
+    pattern_text: str,
+    candidates: tuple[WeaverDocumentId, ...],
+    *,
+    described: str,
+) -> tuple[WeaverDocumentId, ...]:
+    """The candidates one pattern names, refusing a pattern that names none.
+
+    ``described`` names the instruction in the error, such as ``--rebuild``.
+    """
+
+    from ..selection import known_names, matching_objects, name_patterns
+
+    ((text, pattern),) = name_patterns((pattern_text,), error=BuildError)
+    found = matching_objects(
+        pattern,
+        candidates,
+        full=str,
+        shorter=lambda identity: (object_key(identity), identity.object_id.qualified),
+        ambiguous=lambda names: BuildError(
+            f"{described} '{text}' names more than one object: {', '.join(names)}. "
+            "Choose one of these names, or write a pattern over full names"
+        ),
+    )
+    if not found:
+        known = known_names(
+            text,
+            (object_key(identity) for identity in candidates),
+            listing="the JSON of a build dry run",
+            where="in the selected items",
+        )
+        raise BuildError(
+            f"no object in the selected items matches {described} '{text}'. {known}"
+        )
+    return tuple(sorted(set(found), key=str))
+
+
+def resolve(
+    request: BuildRequest | None,
+    *,
+    repository,
+    by_item,
+) -> BuildDirectives:
+    """Resolve a request against the selected items, refusing a pattern that
+    names nothing there."""
+
+    if request is None or request.empty:
+        return BuildDirectives()
+    candidates = policy_candidates(repository, by_item)
+    directives = [
+        Directive(kind, text, match(text, candidates, described=FLAGS[kind]))
+        for kind in KINDS
+        for text in getattr(request, kind)
+    ]
+    if request.policy is not None:
+        directives.extend(
+            Directive(
+                entry.kind,
+                entry.pattern,
+                match(
+                    entry.pattern,
+                    candidates,
+                    described=f"{entry.kind} in build policy",
+                ),
+                policy=True,
+            )
+            for entry in request.policy.entries
+        )
+    return BuildDirectives(tuple(directives))
+
+
+__all__ = [
+    "BuildDirectives",
+    "BuildPolicy",
+    "BuildRequest",
+    "Directive",
+    "PolicyEntry",
+    "read_build_policy",
+    "resolve",
+]

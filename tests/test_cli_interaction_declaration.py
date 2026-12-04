@@ -501,3 +501,29 @@ def test_an_outer_policy_reaches_a_child_that_did_not_ask(tmp_path, capsys):
     assert status == 0
     assert [parsed.non_interactive for parsed in seen] == [True]
     capsys.readouterr()
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    ("objects", "expected"),
+    [
+        (
+            ("Warehouse/Sales/Sales.Ledger",),
+            "1 Prohibit rebuild object, dropping its data",
+        ),
+        (
+            ("Warehouse/Sales/Sales.Ledger", "Warehouse/Sales/Sales.Journal"),
+            "2 Prohibit rebuild objects, dropping their data",
+        ),
+    ],
+)
+def test_a_protected_rebuild_refusal_agrees_with_its_count(objects, expected):
+    from weaver.errors import CommandError
+    from weaver_cli.main import _confirm_overrides
+
+    with pytest.raises(CommandError) as raised:
+        _confirm_overrides(
+            argparse.Namespace(yes=False, json=False, non_interactive=True), objects
+        )
+
+    assert expected in str(raised.value)

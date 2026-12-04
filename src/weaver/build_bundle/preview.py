@@ -23,6 +23,16 @@ class BuildPreview(ReportAlias):
     #: Authored objects the plan leaves as they are, or does not select.
     left_out: int = 0
 
+    @property
+    def directives(self):
+        """What the Build was asked to rebuild and where impact stops, resolved."""
+
+        from .policy import BuildDirectives
+
+        envelope = thaw_value(self.plan.build_envelope or {})
+        selection = envelope.get("selection", {}) if isinstance(envelope, dict) else {}
+        return BuildDirectives.from_mapping(selection.get("directives"))
+
     def to_mapping(self) -> dict:
         envelope = thaw_value(self.plan.build_envelope or {})
         assert isinstance(envelope, dict)
@@ -80,6 +90,8 @@ class BuildPreview(ReportAlias):
             "runtime_state": envelope.get("runtime_state", []),
             "runtime_state_established": envelope.get("runtime_state_established", []),
             "omitted_nodes": envelope.get("omitted_nodes", []),
+            "effects": [effect.to_mapping() for effect in self.effects],
+            "directives": self.directives.to_mapping()["directives"],
             "execution_runtime_checked": False,
         }
 
@@ -163,12 +175,7 @@ def effects_frame(
             ordered = sorted(
                 members, key=lambda e: (not e.protected, e.name.casefold())
             )
-            names = [
-                f"{e.name} ({PROHIBIT_REBUILD})"
-                if e.protected and detail not in (PROHIBIT_REBUILD, MIRROR_COPY)
-                else e.name
-                for e in ordered
-            ]
+            names = [_named(e, detail) for e in ordered]
             totals[consequence] = totals.get(consequence, 0) + len(names)
             rendered.append(
                 {
@@ -213,6 +220,17 @@ def effects_frame(
         "notes": notes,
         "next": next_action,
     }
+
+
+def _named(effect: PlannedEffect, detail: str | None) -> str:
+    """An effect's name with its marks: Prohibit rebuild, and why it was reached."""
+
+    marks = []
+    if effect.protected and detail not in (PROHIBIT_REBUILD, MIRROR_COPY):
+        marks.append(PROHIBIT_REBUILD)
+    if effect.reason:
+        marks.append(effect.reason)
+    return f"{effect.name} ({'; '.join(marks)})" if marks else effect.name
 
 
 def _schema(identity) -> str | None:
@@ -376,6 +394,9 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
     envelope = thaw_value(plan.build_envelope)
     assert isinstance(envelope, dict)
     selection = envelope["selection"]
+    from .incremental import BuildSelection
+
+    decided = BuildSelection.from_mapping(selection)
     candidates = {
         str(i): i for i in certifiable_identities(repository, bindings.by_item)
     }
@@ -396,6 +417,16 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
             "prohibited",
             set(selection["prohibited"]),
             "Prohibit Rebuild retains the existing object",
+        ),
+        (
+            "held",
+            set(selection["impact"].get("held", ())),
+            "A no-impact instruction keeps it; impact stops here",
+        ),
+        (
+            "requested",
+            set(selection["impact"].get("requested", ())),
+            "Named to rebuild though unchanged",
         ),
         (
             "new",
@@ -474,6 +505,7 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
                     "identity": identity,
                     "classification": classification,
                     "reason": reason,
+                    "cause": decided.cause(logical),
                     "target_id": bindings.by_item[logical.item].to_bound_target().id,
                     "physical_name": physical_name,
                     "physical_area": area,

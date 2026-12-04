@@ -284,8 +284,12 @@ def test_a_fork_is_refused_without_confirmation(monkeypatch, capsys):
     printed = capsys.readouterr()
     assert "Confirmation required to empty Warehouse/Weaver_Dev" in printed.err
     # The pair it names is the resolved one, not a second answer to the question.
-    assert "Source catalogue       Warehouse/Weaver" in printed.out
-    assert "Destination catalogue  Warehouse/Weaver_Dev" in printed.out
+    assert "Mirror plan — Workspace Demo" in printed.out
+    assert "Warehouse/Weaver_Dev (catalogue)" in printed.out
+    assert "copied from Warehouse/Weaver" in printed.out
+    # A preview before the question is not a dry run.
+    assert "(dry run)" not in printed.out
+    assert "Nothing was changed." not in printed.out
 
 
 @weaver_test()
@@ -313,9 +317,10 @@ def test_the_question_names_every_warehouse_the_run_empties(monkeypatch, capsys)
     )
 
     printed = capsys.readouterr().out
-    assert "Source catalogue       Warehouse/Weaver" in printed
-    assert "Destination catalogue  Warehouse/Weaver_Dev" in printed
-    assert "Targets\n  Warehouse/Model → Warehouse/Sales_Dev" in printed
+    assert "Warehouse/Weaver_Dev (catalogue)\n  Drop, data lost" in printed
+    assert "copied from Warehouse/Weaver" in printed
+    assert "Warehouse/Model → Sales_Dev\n  Drop, data lost" in printed
+    assert "everything in Sales_Dev, emptied first" in printed
     assert "<- Warehouse/Sales" not in printed
     assert "will be emptied and rebuilt" not in printed
     assert "will be mirrored into" not in printed
@@ -348,7 +353,7 @@ def test_an_authorised_fork_reports_the_targets_it_filled(monkeypatch, capsys):
     assert passed["session"].workspace is calls["plan"].workspace
     printed = capsys.readouterr().out
     # `--yes` authorises emptying these Warehouses. It does not hide which.
-    assert "Workspace              Demo" in printed
+    assert "Mirror plan — Workspace Demo" in printed
     assert "Mirror complete" in printed
     assert "Catalogue  Warehouse/Weaver → Warehouse/Weaver_Dev" in printed
     assert "1 item mirrored" in printed
@@ -438,3 +443,85 @@ def test_json_fork_without_yes_never_prompts(monkeypatch, capsys):
     }
     assert printed.err == ""
     assert "mirrored" not in calls
+
+
+# --- the dry run --------------------------------------------------------------
+
+
+def _dry_run_wired(monkeypatch):
+    """The CLI over the real mirror operation, with every write refused."""
+
+    from weaver.declaration.model import WeaverItemId
+    from weaver.operations import mirror as operation
+
+    calls = _wired(
+        monkeypatch,
+        items=(
+            MirrorItem(
+                item=WeaverItemId.parse("Lakehouse/Input"),
+                source_target="Input",
+                destination="Input_Dev",
+            ),
+        ),
+    )
+    real = operation.mirror
+
+    def mirror(*args, **kwargs):
+        calls["mirrored"] = kwargs
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("weaver.mirror", mirror)
+    monkeypatch.setattr(
+        "weaver.mirror_plan.mirror_mutation_plan",
+        lambda *_a, **_k: pytest.fail("a dry run planned the writes"),
+    )
+    cli = importlib.import_module("weaver_cli.main")
+    monkeypatch.setattr(
+        cli, "confirm", lambda *_a, **_k: pytest.fail("a dry run asked to empty")
+    )
+    return calls
+
+
+@weaver_test()
+def test_a_dry_run_shows_what_each_destination_loses_and_writes_nothing(
+    monkeypatch, capsys
+):
+    calls = _dry_run_wired(monkeypatch)
+
+    argv = ["mirror", "--item", "Lakehouse/Input", "--dry-run", "--workspace", "A"]
+    assert main(argv) == 0
+
+    assert calls["mirrored"]["dry_run"] is True
+    assert calls["mirrored"]["plan"] is calls["resolved"]
+    printed = capsys.readouterr().out
+    assert printed.startswith("Mirror plan (dry run) — Workspace Demo\n")
+    assert "Lakehouse/Input → Input_Dev\n  Drop, data lost\n" in printed
+    assert "everything in Input_Dev, emptied first" in printed
+    assert "Nothing was changed.\n--json gives every action." in printed
+
+
+@weaver_test()
+def test_a_json_dry_run_emits_the_plan(monkeypatch, capsys):
+    _dry_run_wired(monkeypatch)
+
+    argv = ["mirror", "--item", "Lakehouse/Input", "--dry-run", "--json"]
+    assert main(argv) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["dry_run"] is True
+    assert payload["wiped"] == ["Warehouse/Weaver_Dev", "Lakehouse/Input_Dev"]
+    assert payload["items"][0]["target"] == "Lakehouse/Input_Dev"
+    assert "Log" in payload["uncopied"]
+    assert "Installation" in payload["copied"]
+
+
+@weaver_test()
+def test_a_dry_run_needs_no_spark_and_no_storage():
+    from weaver.sessions.requirements import LIVY, ONELAKE
+
+    args = build_parser().parse_args(
+        ["mirror", "--item", "Lakehouse/Input", "--dry-run", "--workspace", "A"]
+    )
+    required = args.requires(args)
+
+    assert LIVY not in required and ONELAKE not in required

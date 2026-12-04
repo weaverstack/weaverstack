@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
 from ..catalogue.builtin import BUILTIN_ITEM
+from ..dry_run import DROPPED_DATA, DROPPED_DEFINITION, KEPT, DryRunText
 from ..errors import CommandError
 from ..locations import Location
 from ..representation import ReportAlias
@@ -130,43 +131,12 @@ class WipePlan(ReportAlias):
     def empties_the_catalogue(self) -> bool:
         return any(self.is_catalogue(target) for target in self.targets)
 
-    def _named(self, target: WipeTarget) -> str:
-        items = [
-            item for item in self.installed.get(str(target), ()) if item != str(target)
-        ]
-        return f"{', '.join(items)} → {target}" if items else str(target)
-
     def describe(self) -> str:
-        names = [self._named(target) for target in self.targets]
-        left = [self._named(target) for target in self.left]
-        width = max(len(name) for name in [*names, *left, self.catalogue or ""])
-        lines = [f"Wipe on {self.workspace.workspace}", "", "Empty"]
-        for target, name in zip(self.targets, names):
-            note = "  catalogue" if self.is_catalogue(target) else ""
-            if target.item_type == SEMANTIC_MODEL and self.preserve_data_source:
-                note += "  preserve data source in a hidden columnless source table"
-            lines.append(f"  {name.ljust(width)}{note}".rstrip())
-        if left:
-            lines += ["", "Left as is"]
-            lines += [f"  {name}" for name in left]
-        lines.append("")
-        lines.append("Catalogue")
-        lines.append(f"  {self._catalogue_line(width)}")
-        return "\n".join(lines)
+        """The plan without counts, in the frame its dry run and confirmation use."""
 
-    def _catalogue_line(self, width: int) -> str:
-        if self.catalogue is None:
-            return "none resolved"
-        held = self.catalogue.ljust(width)
-        if self.empties_the_catalogue:
-            if self.catalogue_action == REMOVE:
-                return f"{held}  emptied last"
-            # This named target was not read or changed as a catalogue.
-            return f"{held}  emptied as a named target; no claims removed"
-        if self.unbound:
-            claims = ", ".join(self.unbound)
-            return f"{held}  preserved; claims for {claims} unbound"
-        return f"{held}  preserved; no claims removed"
+        from ..dry_run import render_plan
+
+        return render_plan(wipe_frame(self, dry_run=False))
 
     def _target_mapping(self, target: WipeTarget) -> dict:
         mapping = {"target": str(target), "catalogue": self.is_catalogue(target)}
@@ -214,6 +184,9 @@ class WipeItemResult(ReportAlias):
     unbound: bool = False
     counts: Mapping[str, int] = None  # type: ignore[assignment]
     reports: tuple[WipeReport, ...] = ()
+    #: What a dry run found the item would lose, by object kind; see
+    #: :func:`_lakehouse_contents`. ``None`` where it was not counted.
+    contents: Mapping[str, int] | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.counts is None:
@@ -244,7 +217,7 @@ class WipeItemResult(ReportAlias):
 
 
 @dataclass(frozen=True)
-class WipeResult(ReportAlias):
+class WipeResult(DryRunText, ReportAlias):
     """Wipe outcomes by physical Fabric item.
 
     ``items`` is the result. ``reports`` is the per-area detail underneath it,
@@ -263,6 +236,18 @@ class WipeResult(ReportAlias):
         """Physical items emptied, in execution order."""
 
         return tuple(item.target for item in self.items if item.outcome == EMPTIED)
+
+    def dry_run_frame(self) -> dict:
+        """What each item would lose, and the catalogue's fate."""
+
+        return wipe_frame(self.plan, self.items)
+
+    def preview(self) -> str:
+        """The same plan, shown before the confirmation of a real wipe."""
+
+        from ..dry_run import render_plan
+
+        return render_plan(wipe_frame(self.plan, self.items, dry_run=False))
 
     def to_mapping(self) -> dict:
         return {
@@ -782,6 +767,7 @@ def _enumerate(plan: WipePlan, workspace, *, session):
     storage = any(target.item_type == LAKEHOUSE for target in plan.targets)
     store = session.store(workspace) if storage else None
     for target in plan.targets:
+        contents = None
         if target.item_type == SEMANTIC_MODEL:
             produced = (
                 WipeReport(
@@ -803,6 +789,7 @@ def _enumerate(plan: WipePlan, workspace, *, session):
                     target.item, workspace, store=store, dry_run=True, session=session
                 )
             )
+            contents = _lakehouse_contents(produced, store)
         else:
             produced = (
                 WipeReport(
@@ -820,9 +807,310 @@ def _enumerate(plan: WipePlan, workspace, *, session):
                 is_catalogue=plan.is_catalogue(target),
                 counts=_counts(produced),
                 reports=produced,
+                contents=contents,
             )
         )
     return items, reports
+
+
+#: The kind :func:`_lakehouse_contents` counts Weaver's own ``_`` objects as.
+#: A plan never lists them; they only tell an empty Lakehouse from one holding
+#: nothing of the project's.
+RUNTIME = "runtime"
+
+
+def _lakehouse_contents(reports: Sequence[WipeReport], store) -> dict[str, int]:
+    """Count what a Lakehouse's dry-run reports would remove, by object kind.
+
+    Each area's report names its shortcuts and its top-level entries, which are
+    schemas. One listing of each area and one of each schema count the tables,
+    folders and files beneath them. A shortcut counts as a shortcut, never as
+    what it reads, and Weaver's ``_`` schema counts as :data:`RUNTIME`. A schema
+    in ``KEPT_SCHEMAS`` is passed over, as the wipe passes over it.
+    """
+
+    from ..etl import ETL_SCHEMA
+    from ..physical_wipe import KEPT_SCHEMAS
+
+    counts: dict[str, int] = {}
+
+    def add(kind: str, count: int = 1) -> None:
+        if count:
+            counts[kind] = counts.get(kind, 0) + count
+
+    for report in reports:
+        files = report.target.startswith("folder:")
+        shortcuts = set()
+        for name in report.removed:
+            if not name.startswith(SHORTCUT_PREFIX):
+                continue
+            # ``shortcut:Tables/Sales/Orders``: the path below the area.
+            path = name[len(SHORTCUT_PREFIX) :].split("/")[1:]
+            shortcuts.add("/".join(path).casefold())
+            runtime = bool(path) and path[0] == ETL_SCHEMA
+            add(
+                RUNTIME if runtime else "folder_shortcut" if files else "table_shortcut"
+            )
+        top = {
+            name
+            for name in report.removed
+            if not name.startswith(SHORTCUT_PREFIX) and name.casefold() not in shortcuts
+        }
+        kept = {name.casefold() for name in (() if files else KEPT_SCHEMAS)}
+        if not top:
+            continue
+        for entry in (
+            store.list(report.location) if store.exists(report.location) else ()
+        ):
+            name = entry.location.name
+            if name.casefold() in kept or name not in top:
+                continue
+            if name.startswith(f"{ETL_SCHEMA}."):
+                add(RUNTIME)
+                continue
+            if not entry.is_directory:
+                add("file")
+                continue
+            children = [
+                child
+                for child in store.list(entry.location)
+                if f"{name}/{child.location.name}".casefold() not in shortcuts
+            ]
+            if name == ETL_SCHEMA:
+                add(RUNTIME, len(children))
+            elif not files and any(c.location.name == "_delta_log" for c in children):
+                add("table")  # A Lakehouse without schemas keeps tables here.
+            elif not children:
+                # Empty, or holding only shortcuts, which are counted above.
+                add("folder_schema" if files else "schema")
+            else:
+                for child in children:
+                    add(
+                        ("folder" if files else "table")
+                        if child.is_directory
+                        else "file"
+                    )
+    return counts
+
+
+#: A semantic model definition's collections, as the frame counts them.
+_SEMANTIC_KINDS = {
+    "tables": "table",
+    "relationships": "relationship",
+    "roles": "role",
+    "perspectives": "perspective",
+    "cultures": "culture",
+    "expressions": "expression",
+    "dataSources": "data_source",
+    "functions": "function",
+}
+
+#: What an unbind removes from the catalogue, and what it keeps.
+UNBOUND_RECORD = (
+    "load progress (the next load starts from scratch), load and test status"
+)
+UNBOUND_HISTORY = "log entries and load statistics"
+
+
+def wipe_frame(
+    plan: WipePlan | None,
+    enumerated: Sequence[WipeItemResult] = (),
+    *,
+    dry_run: bool = True,
+) -> dict:
+    """The shared plan structure for a wipe; see :mod:`weaver.dry_run`.
+
+    Counts come from a dry run's ``enumerated`` items where there are any. A
+    Warehouse is emptied by one SQL script, so it is described, not counted.
+    ``dry_run=False`` is the preview shown before a real wipe's confirmation.
+    """
+
+    if plan is None:
+        raise CommandError("a wipe summary needs the plan it enumerated")
+    found = {item.target: item for item in enumerated}
+    items = [_target_frame(plan, t, found.get(str(t))) for t in plan.targets]
+    if plan.catalogue_action == UNBIND and plan.unbound:
+        items.append(
+            {
+                "item": None,
+                "target": f"{plan.catalogue} (catalogue, kept)",
+                "groups": [
+                    {
+                        "consequence": DROPPED_DEFINITION,
+                        "text": f"{_rows_of(plan.unbound)} in {plan.catalogue}, "
+                        f"with {'its' if len(plan.unbound) == 1 else 'their'} "
+                        f"{UNBOUND_RECORD}",
+                    },
+                    {
+                        "consequence": KEPT,
+                        "text": f"{_possessive(plan.unbound)} {UNBOUND_HISTORY}",
+                    },
+                ],
+            }
+        )
+    for target in plan.left:
+        items.append(
+            {
+                "item": _logical(plan, target),
+                "target": _physical(plan, target),
+                "groups": [
+                    {
+                        "consequence": KEPT,
+                        "text": "the Report, which holds no data, as it is",
+                    }
+                ],
+            }
+        )
+    notes = []
+    if plan.catalogue is None:
+        notes.append("No catalogue resolved, so no record of these items changes.")
+    elif plan.catalogue_action == PHYSICAL_ONLY and not plan.empties_the_catalogue:
+        notes.append(f"These items' rows in {plan.catalogue} are not changed.")
+    return {
+        "command": "Wipe",
+        "workspace": str(plan.workspace.workspace),
+        "items": items,
+        "empty": "Nothing to empty.",
+        "notes": notes,
+        "dry_run": dry_run,
+        "next": (
+            "Run weaver wipe without --dry-run to empty these items; "
+            "--yes skips the confirmation."
+            if dry_run
+            else None
+        ),
+    }
+
+
+def _possessive(names: Sequence[str]) -> str:
+    """``Lakehouse/Sales's``, or ``Lakehouse/A's, Lakehouse/B's and ...``."""
+
+    owned = [f"{name}'s" for name in names]
+    if len(owned) == 1:
+        return owned[0]
+    return f"{', '.join(owned[:-1])} and {owned[-1]}"
+
+
+def _rows_of(names: Sequence[str]) -> str:
+    return f"{_possessive(names)} rows"
+
+
+def _logical(plan: WipePlan, target: WipeTarget) -> str | None:
+    items = [i for i in plan.installed.get(str(target), ()) if i != str(target)]
+    return ", ".join(items) or None
+
+
+def _physical(plan: WipePlan, target: WipeTarget) -> str:
+    return target.physical_name if _logical(plan, target) else str(target)
+
+
+def _target_frame(plan: WipePlan, target: WipeTarget, found) -> dict:
+    groups: list[dict] = []
+    name = _physical(plan, target)
+    if plan.is_catalogue(target) and plan.catalogue_action == REMOVE:
+        name = f"{name} (catalogue, emptied last)"
+        groups.extend(
+            (
+                {
+                    "consequence": DROPPED_DATA,
+                    "text": f"every item's rows in {plan.catalogue}, with all load "
+                    "and test history; the next build starts as a first build",
+                },
+                {
+                    "consequence": DROPPED_DATA,
+                    "text": "every other schema in the Warehouse, with its tables, "
+                    "views, procedures and functions and their data",
+                },
+            )
+        )
+    elif plan.is_catalogue(target):
+        name = f"{name} (catalogue, emptied as a named target)"
+        groups.append(
+            {
+                "consequence": DROPPED_DATA,
+                "text": "every table, view, procedure and function, with their data",
+            }
+        )
+    elif target.item_type == LAKEHOUSE:
+        contents = None if found is None else found.contents
+        if contents is None:
+            groups.append(
+                {"consequence": DROPPED_DATA, "text": "everything in Tables and Files"}
+            )
+        else:
+            groups.extend(_lakehouse_groups(contents))
+            if not groups:
+                groups.append(
+                    {
+                        "consequence": KEPT,
+                        "text": "the Lakehouse, with nothing of the project's in it"
+                        if contents.get(RUNTIME)
+                        else "the Lakehouse, already empty",
+                    }
+                )
+    elif target.item_type == SEMANTIC_MODEL:
+        removed = [n for r in (found.reports if found else ()) for n in r.removed]
+        counted: dict[str, int] = {}
+        for each in removed:
+            kind = _SEMANTIC_KINDS.get(each.split("/", 1)[0], "object")
+            counted[kind] = counted.get(kind, 0) + 1
+        groups.extend(
+            {"consequence": DROPPED_DEFINITION, "kind": kind, "count": count}
+            for kind, count in counted.items()
+        )
+        if found is None:
+            groups.append(
+                {
+                    "consequence": DROPPED_DEFINITION,
+                    "text": "its tables, relationships and the rest of its definition",
+                }
+            )
+        kept = "the semantic model, its definition reset to empty"
+        if plan.preserve_data_source:
+            kept += ", keeping its data source in a hidden table"
+        groups.append({"consequence": KEPT, "text": kept})
+    else:
+        groups.append(
+            {
+                "consequence": DROPPED_DATA,
+                "text": "every table, view, procedure and function, with their data",
+            }
+        )
+    return {
+        "item": _logical(plan, target),
+        "target": name,
+        "groups": groups,
+    }
+
+
+def _lakehouse_groups(contents: Mapping[str, int]) -> list[dict]:
+    groups = [
+        {"consequence": DROPPED_DATA, "kind": kind, "count": contents[kind]}
+        for kind in ("table", "folder", "file")
+        if contents.get(kind)
+    ]
+    # An empty schema or Files area holds no data; only its name goes.
+    groups.extend(
+        {
+            "consequence": DROPPED_DEFINITION,
+            "kind": kind,
+            "count": contents[kind],
+            "detail": "empty",
+        }
+        for kind in ("schema", "folder_schema")
+        if contents.get(kind)
+    )
+    groups.extend(
+        {
+            "consequence": DROPPED_DEFINITION,
+            "kind": kind,
+            "count": contents[kind],
+            "detail": "source data kept",
+        }
+        for kind in ("table_shortcut", "folder_shortcut")
+        if contents.get(kind)
+    )
+    return groups
 
 
 def _semantic_wipes(plan, *, session):

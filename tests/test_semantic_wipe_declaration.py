@@ -39,7 +39,7 @@ def test_source_preservation_is_in_the_frozen_plan_and_confirmation(override):
     )
     assert plan.preserve_data_source is True
     assert plan.to_mapping()["preserve_data_source"] is True
-    assert "hidden columnless source table" in plan.describe()
+    assert "keeping its data source in a hidden table" in plan.describe()
     with pytest.raises(CommandError, match="settled plan"):
         wipe(plan=plan, preserve_data_source=override, session=TestSession())
 
@@ -86,7 +86,7 @@ def test_cli_preservation_flag_reaches_the_same_confirmed_plan(monkeypatch, caps
     )
     assert planned[0][1]["preserve_data_source"] is True
     assert executed[0]["plan"] is plan
-    assert "hidden columnless source table" in capsys.readouterr().out
+    assert "keeping its data source in a hidden table" in capsys.readouterr().out
 
 
 @weaver_test()

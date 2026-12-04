@@ -636,7 +636,8 @@ def _selection_lines(selection, bindings) -> tuple[str, ...]:
         ]
         counted = [(label, count) for label, count in counted if count]
         lines.append(f"  {display}" if counted else f"  {display:<{width}}up to date")
-        lines.extend(f"    {label:<24}{count}" for label, count in counted)
+        column = max([24, *(len(label) + 2 for label, _ in counted)])
+        lines.extend(f"    {label:<{column}}{count}" for label, count in counted)
     return tuple(lines)
 
 

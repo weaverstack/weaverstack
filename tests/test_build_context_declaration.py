@@ -722,3 +722,39 @@ def test_a_repository_error_is_reported_before_any_fabric_call(tmp_path, monkeyp
             catalogue="Warehouse/Weaver",
             environment="WeaverEnv",
         )
+
+
+@weaver_test()
+def test_a_long_selection_label_keeps_its_count_apart():
+    from weaver.build_bundle import (
+        BuildSelection,
+        Impact,
+        ItemBinding,
+        ItemBindings,
+        LakehouseBinding,
+    )
+    from weaver.declaration.model import WeaverDocumentId, WeaverItemId
+    from weaver.operations.build import _selection_lines
+    from weaver.targets import ItemRef
+
+    item = WeaverItemId.parse("Lakehouse/Sales")
+    ledger = WeaverDocumentId.parse("Lakehouse/Sales/Tables/Sales.Ledger")
+    bindings = ItemBindings(
+        (
+            ItemBinding(
+                item, LakehouseBinding(ItemRef("Sales_LH"), workspace_name="Analytics")
+            ),
+        )
+    )
+    selection = BuildSelection(
+        Impact((), (), (), requested=(ledger,)),
+        (),
+        (ledger,),
+        (ledger,),
+        overridden=(ledger,),
+    )
+
+    lines = _selection_lines(selection, bindings)[2:]
+
+    assert "    Prohibit rebuild overridden  1" in lines
+    assert len({line.rindex(" ") for line in lines}) == 1

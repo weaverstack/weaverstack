@@ -2685,17 +2685,19 @@ def _confirm_overrides(args: argparse.Namespace, objects) -> bool:
         return True
     names = ", ".join(objects)
     count = len(objects)
-    noun = "object" if count == 1 else "objects"
+    noun, its, them = (
+        ("object", "its", "it") if count == 1 else ("objects", "their", "them")
+    )
     if args.json or not can_prompt(args):
         raise CommandError(
             f"Confirmation required to rebuild {count} Prohibit rebuild {noun}, "
-            f"dropping their data: {names}. Pass --yes to proceed, or --dry-run "
+            f"dropping {its} data: {names}. Pass --yes to proceed, or --dry-run "
             "to preview."
         )
     print(f"--rebuild drops and rebuilds {count} Prohibit rebuild {noun}:")
     for name in objects:
         print(f"  {name}")
-    return confirm(args, "Drop their data and rebuild them? [y/N] ")
+    return confirm(args, f"Drop {its} data and rebuild {them}? [y/N] ")
 
 
 def failure_blocks(errors) -> list[str]:

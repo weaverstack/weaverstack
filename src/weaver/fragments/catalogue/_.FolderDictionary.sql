@@ -38,6 +38,7 @@ Schema:
   Is static: bit
   Prohibit rebuild: bit
   Reject percentage threshold: bigint
+  Fault tolerance: varchar(128)
   Signature: varchar(128)
 
 Column notes:
@@ -70,6 +71,11 @@ Column notes:
     The largest percentage of staged files a fault-tolerant load may reject
     and still publish the rest; over it the folder is left unchanged. Null
     where nothing is loaded.
+  Fault tolerance: >-
+    What a failed load does to the rest of the run: continue runs its
+    dependants on its last published state, block leaves everything beneath
+    it out of the run, stop starts no new work. Null where it was not
+    declared, so the run decides, or where nothing is loaded.
   Signature: >-
     Content hash of the object's source file, so a change can be detected.
 */
@@ -86,5 +92,6 @@ select cast(null as varchar(128)) as [Item type]
      , cast(null as bit) as [Is static]
      , cast(null as bit) as [Prohibit rebuild]
      , cast(null as bigint) as [Reject percentage threshold]
+     , cast(null as varchar(128)) as [Fault tolerance]
      , cast(null as varchar(128)) as [Signature]
  where 1 = 0

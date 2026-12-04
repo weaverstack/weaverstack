@@ -436,6 +436,35 @@ def test_a_returned_warehouse_refusal_settles_as_a_failed_load():
     assert outcome.status == FAILED
 
 
+@pytest.mark.parametrize(
+    ("kind", "read", "rejected", "said"),
+    [
+        ("warehouse_procedure", 201, 1, "rejected 1 of 201 rows and loaded the rest"),
+        ("python_table", 220, 20, "rejected 20 of 220 rows and loaded the rest"),
+        ("python_folder", 21, 1, "rejected 1 of 21 staged files and loaded the rest"),
+        ("python_folder", 1, 1, "rejected all 1 staged file"),
+        ("python_table", 0, 1, "rejected 1 row and loaded the rest"),
+    ],
+)
+@weaver_test()
+def test_a_tolerated_reject_says_once_how_many_of_what_it_left_out(
+    kind, read, rejected, said
+):
+    from types import SimpleNamespace
+
+    # Every engine's own message repeats the count; the warning does not.
+    tolerated = LoadResult(
+        succeeded=True, rows_read=read, rows_rejected=rejected
+    ).rejected(f"{rejected} of {read} rows were rejected and left out")
+    node = SimpleNamespace(node_id="load:Sales.Customer", primitive_kind=kind)
+
+    outcome = settle(node, returned=tolerated)
+
+    assert outcome.status == SUCCEEDED_WITH_REJECTS
+    (message,) = outcome.messages
+    assert message.message == f"load:Sales.Customer {said}"
+
+
 # --- a Folder -----------------------------------------------------------------
 
 

@@ -6,9 +6,10 @@ execution statuses.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from .dry_run import DryRunText
 from .representation import ReportAlias
 from .runtime.load_result import LoadResult
 from .runtime.semantic_refresh_result import SemanticRefreshResult
@@ -22,6 +23,8 @@ SUCCEEDED_WITH_REJECTS = "succeeded_with_rejects"
 FAILED = "failed"
 #: An upstream dependency failed or could not be validated.
 BLOCKED = "blocked"
+#: Left out of the run beneath a failure, and recorded nowhere.
+PRUNED = "pruned"
 #: Omitted by planning or execution policy. Dependency failures use ``blocked``.
 SKIPPED = "skipped"
 
@@ -32,6 +35,7 @@ EXECUTION_STATUSES = (
     SUCCEEDED_WITH_REJECTS,
     FAILED,
     BLOCKED,
+    PRUNED,
     SKIPPED,
 )
 
@@ -58,6 +62,7 @@ from .run.result import (  # noqa: E402
     DAG_CYCLE,
     DEPENDENCY_BLOCKED,
     DEPENDENCY_EXTERNAL,
+    DEPENDENCY_PRUNED,
     DEPENDENCY_UNRESOLVED,
     DISPATCH_EXCEPTION,
     DISPATCH_LOCATION_MISSING,
@@ -146,7 +151,7 @@ class LoadNodeReport(ReportAlias):
 
 
 @dataclass(frozen=True)
-class LoadRunReport(ReportAlias):
+class LoadRunReport(DryRunText, ReportAlias):
     """Dry runs use the same shape as executions but do not have task evidence."""
 
     requested: tuple[str, ...]
@@ -170,10 +175,21 @@ class LoadRunReport(ReportAlias):
     #: The catalogues a run across several read, in the order given. Each node
     #: names the one that recorded it.
     catalogues: tuple[str, ...] = ()
+    #: A dry run only: the loadable objects of the requested items the plan
+    #: leaves out, and why. Read by :meth:`summary`; not part of the mapping.
+    left_out: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    left_out_reason: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def succeeded(self) -> bool:
         return self.status in (TASK_SUCCEEDED, TASK_SUCCEEDED_WITH_REJECTS)
+
+    def dry_run_frame(self) -> dict:
+        """What each item loads, and in what order."""
+
+        from .load_preview import load_frame
+
+        return load_frame(self)
 
     @property
     def by_node(self) -> Mapping[str, LoadNodeReport]:
@@ -251,7 +267,7 @@ def final_status(nodes: tuple[LoadNodeReport, ...], *, dry_run: bool) -> str:
             if any(status in (INVALID, BLOCKED) for status in statuses)
             else TASK_SUCCEEDED
         )
-    bad = [status for status in statuses if status in (FAILED, BLOCKED)]
+    bad = [status for status in statuses if status in (FAILED, BLOCKED, PRUNED)]
     good = [
         status
         for status in statuses
@@ -270,9 +286,11 @@ def final_status(nodes: tuple[LoadNodeReport, ...], *, dry_run: bool) -> str:
 
 __all__ = [
     "BLOCKED",
+    "PRUNED",
     "DAG_CYCLE",
     "DEPENDENCY_BLOCKED",
     "DEPENDENCY_EXTERNAL",
+    "DEPENDENCY_PRUNED",
     "DEPENDENCY_UNRESOLVED",
     "DISPATCH_EXCEPTION",
     "DISPATCH_LOCATION_MISSING",

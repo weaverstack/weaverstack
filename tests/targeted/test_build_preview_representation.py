@@ -43,9 +43,7 @@ def preview(repository, path, catalogue, *, inventories=None):
         catalogue=catalogue,
         target_inventories=inventories or _inventories(repository, bound),
     )
-    return preview_build(
-        bundle.plan, repository=repository, bindings=bindings, state=state
-    )
+    return preview_build(bundle, repository=repository, bindings=bindings, state=state)
 
 
 @weaver_test()
@@ -61,7 +59,7 @@ def test_preview_identifies_a_whole_plan_no_op(tmp_path):
         "publish_after_success": [],
         "remove_on_publication": [],
     }
-    assert "No changes" in result.describe()
+    assert "\nNo changes.\n" in result.summary()
 
 
 @weaver_test()
@@ -104,7 +102,8 @@ def test_new_estate_preview_names_creates_bindings_and_runtime_state(tmp_path):
     assert not mapping["certification"]["withdraw_before_work"]
     assert mapping["certification"]["publish_after_success"]
     assert mapping["runtime_state_established"]
-    assert "Sales_LH" in result.describe() and "Reporting_WH" in result.describe()
+    described = result.summary()
+    assert "Sales_LH" in described and "Reporting_WH" in described
     assert mapping["execution_runtime_checked"] is False
 
 
@@ -126,7 +125,7 @@ def test_edited_estate_preview_exposes_replacement_and_status_reset(tmp_path):
         a["classification"] == "drop" and a["destructive"] for a in mapping["actions"]
     )
     assert mapping["destructive"] and mapping["runtime_state_established"]
-    assert "[destructive]" in result.describe()
+    assert "Drop, data lost" in result.summary()
 
 
 @weaver_test()

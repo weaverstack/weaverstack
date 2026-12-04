@@ -153,3 +153,108 @@ def test_export_json_is_the_result_mapping(exported, capsys):
 def test_the_bare_command_still_deploys(captured, capsys):
     assert _run() == 0
     assert captured["name"] == "Estate"
+
+
+def _planned(mode="directLake", status="created"):
+    return CatalogueDashboardResult(
+        workspace="Demo",
+        catalogue="Demo/Warehouse/Catalogue",
+        catalogues=("Demo/Warehouse/Catalogue", "Finance/Warehouse/Weaver"),
+        mode=mode,
+        name="Estate Dashboard",
+        items=(
+            DashboardItem("SemanticModel", "Estate Dashboard", status),
+            DashboardItem("Report", "Estate Dashboard", status),
+        ),
+        sources=tuple(f"_.Table{n}" for n in range(22)),
+        dry_run=True,
+    )
+
+
+@weaver_test()
+def test_a_dry_run_reads_as_the_shared_plan_frame():
+    assert str(_planned()) == "\n".join(
+        (
+            "Catalogue dashboard plan (dry run) — Workspace Demo",
+            "",
+            "Estate Dashboard",
+            "  Create",
+            "    1 semantic model, refreshed after deployment",
+            "    1 report",
+            "",
+            "Catalogues",
+            "  Keep",
+            "    2 catalogues, read over Direct Lake, never changed",
+            "      Demo/Warehouse/Catalogue",
+            "      Finance/Warehouse/Weaver",
+            "",
+            "Run weaver catalogue-dashboard without --dry-run to deploy it.",
+            "Nothing was changed.",
+            "--json gives every action.",
+        )
+    )
+
+
+@weaver_test()
+def test_creating_an_import_model_says_to_connect_first_and_repeats_the_flag():
+    text = _planned(mode="import").summary()
+
+    assert "  Create\n    1 semantic model, refreshed after deployment\n" in text
+    assert "imported into the model, never changed" in text
+    assert "create a cloud connection to each before deploying." in text
+    assert "Updating the model clears" not in text
+    assert (
+        "Run weaver catalogue-dashboard --ImportMode without --dry-run to deploy it."
+    ) in text
+
+
+@weaver_test()
+def test_more_catalogues_than_the_name_limit_end_in_a_count():
+    from dataclasses import replace
+
+    from weaver.dry_run import NAME_LIMIT
+
+    many = tuple(f"Team{n:02d}/Warehouse/Weaver" for n in range(NAME_LIMIT + 2))
+    text = replace(_planned(mode="import"), catalogues=many).summary()
+
+    assert f"    {NAME_LIMIT + 2} catalogues, imported into the model" in text
+    assert f"Team{NAME_LIMIT - 1:02d}/Warehouse/Weaver" in text
+    assert f"Team{NAME_LIMIT:02d}/Warehouse/Weaver" not in text
+    assert "      and 2 more\n" in text
+
+
+@weaver_test()
+def test_an_executed_dashboard_deployment_never_reads_as_a_plan():
+    from dataclasses import replace
+
+    executed = replace(_planned(), dry_run=False)
+    for text in (str(executed), executed.summary()):
+        assert text == repr(executed)
+        assert "dry run" not in text and "Nothing was changed." not in text
+
+
+@weaver_test()
+def test_updating_an_import_model_says_its_data_is_imported_again():
+    text = _planned(mode="import", status="updated").summary()
+
+    assert "  Update\n    1 semantic model" in text
+    assert "imported into the model, never changed" in text
+    assert "Updating the model clears its imported data." in text
+    assert "22" not in text and "tables" not in text
+    assert not any(
+        word.isupper() and word not in ("SQL",)
+        for word in text.split()
+        if len(word) > 1
+    )
+
+
+@weaver_test()
+def test_the_cli_prints_the_dry_run_summary_and_json_stays_the_mapping(
+    monkeypatch, desktop_credential, capsys
+):
+    monkeypatch.setattr(weaver, "deploy_catalogue_dashboard", lambda **_: _planned())
+
+    assert _run("--dry-run") == 0
+    assert capsys.readouterr().out == _planned().summary() + "\n"
+    assert _run("--dry-run", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == _planned().to_mapping()

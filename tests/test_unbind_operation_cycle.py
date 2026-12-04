@@ -81,12 +81,12 @@ def plan(session, *targets, prune_log=False):
 def test_plan_names_the_logical_items_and_whether_each_target_exists(estate):
     settled = plan(estate, "Lakehouse/Sales_Dev", "SemanticModel/Reporting_Dev")
     assert settled.still_in_fabric == ("Lakehouse/Sales_Dev",)
-    lines = [" ".join(line.split()) for line in settled.describe().splitlines()]
-    assert lines[2:5] == [
-        "Forget",
-        "Lakehouse/Sales → Lakehouse/Sales_Dev still in Fabric",
-        "SemanticModel/Reporting → SemanticModel/Reporting_Dev not in Fabric",
-    ]
+    lines = settled.describe().splitlines()
+    assert lines[0] == "Unbind plan — Workspace Demo"
+    assert "Lakehouse/Sales → Sales_Dev (still in Fabric)" in lines
+    assert "SemanticModel/Reporting → Reporting_Dev (not in Fabric)" in lines
+    # A preview before the question is not a dry run.
+    assert "Nothing was changed." not in lines
 
 
 @weaver_test()
@@ -191,15 +191,9 @@ def test_cli_confirms_only_an_item_that_still_exists(
 def test_the_plan_counts_the_runtime_rows_it_removes(estate):
     kept = plan(estate, "Lakehouse/Sales_Dev")
     assert dict(kept.runtime_rows) == {"Bookmark": 1, "LoadStatus": 1, "TestStatus": 0}
-    described = [" ".join(line.split()) for line in kept.describe().splitlines()]
-    assert described[-6:] == [
-        "Runtime rows removed",
-        "Bookmark 1",
-        "LoadStatus 1",
-        "TestStatus 0",
-        "",
-        "Log and LoadStatistic history kept; --prune-log removes it.",
-    ]
+    described = kept.describe()
+    assert "    1 load progress record, the next load starts from scratch" in described
+    assert "    2 log entries, --prune-log removes them" in described
 
     pruned = plan(estate, "Lakehouse/Sales_Dev", prune_log=True)
     assert pruned.to_mapping()["prune_log"] is True
@@ -210,7 +204,8 @@ def test_the_plan_counts_the_runtime_rows_it_removes(estate):
         "Log": 2,
         "LoadStatistic": 1,
     }
-    assert "history kept" not in pruned.describe()
+    assert "--prune-log removes them" not in pruned.describe()
+    assert "  Drop, data lost\n    2 log entries" in pruned.describe()
 
 
 @pytest.mark.parametrize("prune_log", [False, True])
@@ -260,11 +255,50 @@ def test_cli_dry_run_lists_the_rows_it_would_remove(estate, monkeypatch, capsys)
             "--non-interactive",
         ]
     )
-    output = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    output = capsys.readouterr().out
     assert code == 0
-    for line in ("Log 2", "LoadStatistic 1", "Bookmark 1", "Nothing was changed."):
-        assert line in output
+    assert output.startswith("Unbind plan (dry run) — Workspace Demo\n")
+    assert "  Drop, data lost\n    2 log entries\n    1 load statistic\n" in output
+    assert "    1 load progress record, the next load starts from scratch" in output
+    assert output.rstrip().endswith("Nothing was changed.\n--json gives every action.")
     assert not any("DELETE" in s.upper() for s in estate.tsql)
+
+
+@weaver_test()
+def test_a_plan_that_keeps_history_counts_what_it_keeps(estate):
+    """One counting query reads both, so the dry run can say what stays."""
+
+    kept = plan(estate, "Lakehouse/Sales_Dev")
+    assert dict(kept.history_rows) == {"Log": 2, "LoadStatistic": 1}
+    pruned = plan(estate, "Lakehouse/Sales_Dev", prune_log=True)
+    assert dict(pruned.history_rows) == {}
+
+
+@weaver_test()
+def test_cli_json_dry_run_is_the_plan_mapping(estate, monkeypatch, capsys):
+    import importlib
+    import json
+    from contextlib import nullcontext
+
+    cli = importlib.import_module("weaver_cli.main")
+    monkeypatch.setattr(cli, "_resolve_workspace", lambda _args: estate.workspace)
+    monkeypatch.setattr(
+        cli, "_running_session", lambda _args, _workspace: nullcontext(estate)
+    )
+    arguments = ["unbind", "Lakehouse/Sales_Dev", "--workspace", "Demo"]
+    arguments += ["--catalogue", "Warehouse/Weaver", "--dry-run", "--json"]
+
+    assert cli.main(arguments) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert set(payload) == {
+        "workspace",
+        "catalogue",
+        "targets",
+        "prune_log",
+        "runtime_rows",
+    }
+    assert payload["runtime_rows"] == {"Bookmark": 1, "LoadStatus": 1, "TestStatus": 0}
 
 
 @pytest.mark.parametrize(

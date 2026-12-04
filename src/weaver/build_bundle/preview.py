@@ -6,15 +6,22 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from ..declaration.model import FILE_SHAPE, FILES, LAKEHOUSE, TABLES
+from ..dry_run import PROHIBIT_REBUILD, render_plan
+from ..etl import ETL_SCHEMA
 from ..mutation.models import MutationPlan
 from ..mutation.serialization import freeze_value, thaw_value
 from ..representation import ReportAlias
+from .effects import MIRROR_COPY, PlannedEffect
 
 
 @dataclass(frozen=True)
 class BuildPreview(ReportAlias):
     plan: MutationPlan
     objects: tuple
+    #: What the planner decided for each authored or pruned object.
+    effects: tuple[PlannedEffect, ...] = ()
+    #: Authored objects the plan leaves as they are, or does not select.
+    left_out: int = 0
 
     def to_mapping(self) -> dict:
         envelope = thaw_value(self.plan.build_envelope or {})
@@ -76,67 +83,141 @@ class BuildPreview(ReportAlias):
             "execution_runtime_checked": False,
         }
 
-    def describe(self) -> str:
-        mapping = self.to_mapping()
-        lines = [
-            "Build plan (dry run)",
-            f"  Workspace  {self.plan.execution.workspace_name}",
-            "  Targets",
-        ]
-        for target in self.plan.targets:
-            logical = (
-                f"{target.logical_item_type}/{target.logical_item_name}"
-                if target.logical_item_type
-                else target.id
-            )
-            lines.append(f"    {logical} → {target.display}")
-        if mapping["no_op"]:
-            lines.append("  No changes")
-        for obj in mapping["objects"]:
-            lines.append(
-                f"  {obj['classification']:<10} {obj['identity']}: {obj['reason']}"
-            )
-        for action in mapping["actions"]:
-            marker = " [destructive]" if action["destructive"] else ""
-            subject = action["resource_node_id"] or action["target_id"]
-            lines.append(
-                f"  {action['classification']:<10} {subject}"
-                f" ({action['kind']}){marker}: {action['description']}"
-            )
-            for change in action["physical_changes"]:
-                lines.append(
-                    f"    {change['classification']}: {change['target_id']}/"
-                    f"{change['object_kind']}/{change['name']}"
-                )
-            for consequence in action["consequences"]:
-                lines.append(f"    {consequence}")
-            if action["uncertainty"]:
-                lines.append(f"    Unknown: {action['uncertainty']}")
-            shape = action["table_shape"]
-            if shape and shape["declared_columns"] is not None:
-                lines.append(f"    Declared columns: {shape['declared_columns']}")
-        for name in ("runtime_state", "runtime_state_established"):
-            for state in mapping[name]:
-                lines.append(f"  {name}: {state['table']} {state['rows']}")
-        for when, identities in mapping["certification"].items():
-            for identity in identities:
-                lines.append(f"  Certification {when}: {identity}")
-        for when, definitions in mapping["validation_definitions"].items():
-            for definition in definitions:
-                lines.append(
-                    f"  Validation definition {when}: {definition['object_id']}"
-                )
-        for node in mapping["omitted_nodes"]:
-            lines.append(
-                f"  Omitted {node['node_id']}: {node.get('detail') or node['reason']}"
-            )
-        lines.extend(
-            (
-                "  Execution runtime compatibility not checked",
-                f"  Bundle  {self.plan.bundle_id}",
-            )
+    @property
+    def no_op(self) -> bool:
+        return not any(
+            action.executor != "completion_gate" for _, _, action in self.plan.actions()
         )
-        return "\n".join(lines)
+
+    def summary(self) -> str:
+        """The dry-run text: what the Build changes, item by item."""
+
+        return render_plan(plan_frame(self))
+
+    def __str__(self) -> str:
+        return self.summary()
+
+
+#: The stage that installs the load and test artefacts Weaver generates.
+RUNTIME_STAGE = "install runtime artefacts"
+
+
+def plan_frame(preview: BuildPreview) -> dict:
+    """The shared dry-run structure for a Build preview."""
+
+    return effects_frame(
+        preview.effects,
+        preview.plan.targets,
+        preview.plan.execution.workspace_name,
+        no_op=preview.no_op,
+        left_out=preview.left_out,
+        runtime=runtime_installs(preview.plan),
+    )
+
+
+def runtime_installs(plan) -> int:
+    """How many generated load and test artefacts the plan installs.
+
+    They are Weaver's, so they emit no effect, but a Build that reinstalls
+    hundreds of them takes visibly longer than its effects suggest.
+    """
+
+    return sum(
+        1
+        for sequence, _batch, action in plan.actions()
+        if sequence.description == RUNTIME_STAGE
+        and not action.id.startswith("runtime-remove-")
+    )
+
+
+def effects_frame(
+    effects,
+    targets,
+    workspace: str | None,
+    *,
+    no_op: bool,
+    left_out: int = 0,
+    runtime: int = 0,
+) -> dict:
+    """Group the planner's ``effects`` by item into :mod:`weaver.dry_run`'s frame.
+
+    Effects group by target, consequence, kind and detail, and items follow the
+    plan's ``targets``. A Prohibit rebuild object leads its group, marked, so
+    the name cap never hides it.
+    """
+
+    groups: dict[str, dict[tuple, list[PlannedEffect]]] = {}
+    for effect in effects:
+        key = (effect.consequence, effect.kind, effect.detail)
+        groups.setdefault(effect.target_id, {}).setdefault(key, []).append(effect)
+    items = []
+    totals: dict[str, int] = {}
+    for target in targets:
+        grouped = groups.get(target.id)
+        if not grouped:
+            continue
+        rendered = []
+        for (consequence, kind, detail), members in sorted(
+            grouped.items(), key=lambda pair: (pair[0][1], pair[0][2] or "")
+        ):
+            ordered = sorted(
+                members, key=lambda e: (not e.protected, e.name.casefold())
+            )
+            names = [
+                f"{e.name} ({PROHIBIT_REBUILD})"
+                if e.protected and detail not in (PROHIBIT_REBUILD, MIRROR_COPY)
+                else e.name
+                for e in ordered
+            ]
+            totals[consequence] = totals.get(consequence, 0) + len(names)
+            rendered.append(
+                {
+                    "consequence": consequence,
+                    "kind": kind,
+                    "detail": detail,
+                    "names": names,
+                }
+            )
+        items.append(
+            {
+                "item": f"{target.logical_item_type}/{target.logical_item_name}"
+                if target.logical_item_type
+                else None,
+                "target": target.item_name,
+                "groups": rendered,
+            }
+        )
+    notes = []
+    if runtime:
+        notes.append(
+            f"Weaver also installs {runtime} generated load and test "
+            f"{'artefact' if runtime == 1 else 'artefacts'}."
+        )
+    if left_out:
+        notes.append(
+            f"{left_out} {'object' if left_out == 1 else 'objects'} "
+            "left out (unchanged or not selected)."
+        )
+    next_action = None
+    if not no_op:
+        next_action = "Run weaver build without --dry-run to apply this plan"
+        if any(effect.needs_load for effect in effects):
+            next_action += ", then weaver load to refill what it empties"
+        next_action += "."
+    return {
+        "command": "Build",
+        "workspace": workspace,
+        "items": items,
+        "empty": "No changes." if no_op else "No changes to the project's objects.",
+        "totals": totals,
+        "notes": notes,
+        "next": next_action,
+    }
+
+
+def _schema(identity) -> str | None:
+    object_id = getattr(identity, "object_id", None)
+    return getattr(identity, "schema", None) if object_id is None else object_id.schema
 
 
 def _physical_key(change, target_kinds):
@@ -284,10 +365,14 @@ def _describe_action(
     }
 
 
-def preview_build(plan, *, repository, bindings, state) -> BuildPreview:
+def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
+    """The dry run of a just-generated ``bundle``: its plan, objects and effects."""
+
+    from ..catalogue.builtin import BUILTIN_ITEM
     from ..etl import runtime_artefacts
     from .planner import certifiable_identities
 
+    plan = bundle.plan
     envelope = thaw_value(plan.build_envelope)
     assert isinstance(envelope, dict)
     selection = envelope["selection"]
@@ -403,4 +488,28 @@ def preview_build(plan, *, repository, bindings, state) -> BuildPreview:
                 }
             )
         )
-    return BuildPreview(plan, tuple(objects))
+    # Only what the project authored counts as left out: never the catalogue
+    # item's tables, nor what Weaver keeps under ``_`` in every item.
+    generated = {str(artefact.identity) for artefact in runtime_artefacts(repository)}
+    authored = {
+        identity
+        for identity, logical in candidates.items()
+        if logical.item != BUILTIN_ITEM
+        and identity not in generated
+        and _schema(logical) != ETL_SCHEMA
+    }
+    left_out = sum(
+        1
+        for obj in objects
+        if obj["identity"] in authored
+        and obj["classification"] == "unchanged"
+        and not obj["selected_for_build"]
+        and not obj["selected_for_drop"]
+    ) + sum(
+        1
+        for node in envelope.get("omitted_nodes", ())
+        if not node["node_id"].startswith(f"{BUILTIN_ITEM}/")
+    )
+    return BuildPreview(
+        plan, tuple(objects), effects=tuple(bundle.effects), left_out=left_out
+    )

@@ -674,7 +674,7 @@ class Session(ABC):
             )
         return sets
 
-    def query_tsql_limited(
+    def stream_tsql_limited(
         self,
         statement: str,
         *,
@@ -682,9 +682,13 @@ class Session(ABC):
         limit: int,
         workspace: Workspace | None = None,
     ):
-        """Run a T-SQL batch once and return each result set read to ``limit`` rows."""
+        """Run a T-SQL batch once and stream each result set read to ``limit`` rows.
 
-        return self.sql_executor(target, workspace=workspace).query_limited(
+        Yields :mod:`weaver.sql.execution` result events. The batch runs when
+        the stream is first read and holds a connection until it ends.
+        """
+
+        return self.sql_executor(target, workspace=workspace).stream_limited(
             statement, limit=limit
         )
 

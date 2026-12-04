@@ -397,6 +397,59 @@ def _behaviour() -> tuple[CatalogueColumn, ...]:
     )
 
 
+def _stability_thresholds() -> tuple[CatalogueColumn, ...]:
+    return (
+        CatalogueColumn(
+            "delete_percentage_threshold",
+            BIGINT,
+            description=(
+                "The largest percentage of the target's rows a load may delete "
+                "before it refuses. Null where nothing is loaded."
+            ),
+        ),
+        CatalogueColumn(
+            "update_percentage_threshold",
+            BIGINT,
+            description=(
+                "The largest percentage of the target's rows a load may update "
+                "before it refuses. Null where nothing is loaded."
+            ),
+        ),
+        CatalogueColumn(
+            "stability_row_threshold",
+            BIGINT,
+            description=(
+                "How many rows the target holds before the delete and update "
+                "thresholds apply. Null where nothing is loaded."
+            ),
+        ),
+    )
+
+
+def _reject_threshold(*, rejected: str, owner: str) -> CatalogueColumn:
+    return CatalogueColumn(
+        "reject_percentage_threshold",
+        BIGINT,
+        description=(
+            f"The largest percentage of staged {rejected}s a fault-tolerant load "
+            f"may reject and still publish the rest; over it the {owner} is left "
+            "unchanged. Null where nothing is loaded."
+        ),
+    )
+
+
+def _fault_tolerance() -> CatalogueColumn:
+    return CatalogueColumn(
+        "fault_tolerance",
+        description=(
+            "What a failed load does to the rest of the run: continue runs its "
+            "dependants on its last published state, block leaves everything "
+            "beneath it out of the run, stop starts no new work. Null where it "
+            "was not declared, so the run decides, or where nothing is loaded."
+        ),
+    )
+
+
 # --- the tables --------------------------------------------------------------
 
 INSTALLATION = CatalogueTable(
@@ -521,7 +574,18 @@ TABLE_DICTIONARY = CatalogueTable(
                 "were named, which is every eligible non-key column."
             ),
         ),
+        CatalogueColumn(
+            "comparison_exclusions",
+            sql_type=WIDE_LIST_TYPE,
+            description=(
+                "Columns an author left out of comparison, so a change to them "
+                "alone does not update a row. Null where none were named."
+            ),
+        ),
         *_behaviour(),
+        *_stability_thresholds(),
+        _reject_threshold(rejected="row", owner="table"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )
@@ -544,6 +608,8 @@ FOLDER_DICTIONARY = CatalogueTable(
             description="The glob patterns Weaver manages, in declared order.",
         ),
         *_behaviour(),
+        _reject_threshold(rejected="file", owner="folder"),
+        _fault_tolerance(),
         _signature("the object's source file"),
     ),
 )

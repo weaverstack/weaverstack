@@ -40,9 +40,10 @@ class SessionSqlExecutor:
         with self._telemetry.external("tds", "query_result_sets"):
             return self._executor.query_result_sets(statement, parameters)
 
-    def query_limited(self, statement: str, *, limit: int):
-        with self._telemetry.external("tds", "query_limited"):
-            return self._executor.query_limited(statement, limit=limit)
+    def stream_limited(self, statement: str, *, limit: int):
+        # Timed from the first read to the last, while the connection is held.
+        with self._telemetry.external("tds", "stream_limited"):
+            yield from self._executor.stream_limited(statement, limit=limit)
 
     def call_procedure(
         self,

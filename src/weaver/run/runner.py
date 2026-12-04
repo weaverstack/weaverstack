@@ -8,15 +8,18 @@ from datetime import datetime, timezone
 from typing import Callable, Sequence
 
 from .graph import RunGraph, graph_for
+from .resolution import ENDPOINT_REFRESH, ONELAKE_PUBLICATION
 from .result import (
     BLOCKED,
     FAILED,
     INVALID,
     PENDING,
+    PRUNED,
     SKIPPED,
     SUCCEEDED,
     SUCCEEDED_WITH_REJECTS,
     VALIDATED,
+    RunError,
     RunNodeResult,
     RunResult,
     findings,
@@ -24,6 +27,12 @@ from .result import (
     run_status,
 )
 from .state import RunState
+
+#: Waits between loads that hold no data of their own.
+_BARRIERS = (ENDPOINT_REFRESH, ONELAKE_PUBLICATION)
+
+#: Outcomes that are a failure of this run, or left out because of one.
+_FAULTS = (FAILED, INVALID, PRUNED)
 
 
 def node_label(node) -> str:
@@ -114,8 +123,8 @@ class RunRequest:
     #: what the request selected.
     reload: bool = False
     #: Waive the declared delete and update stability limits for this run only.
-    #: ``load`` only. It waives nothing else: null and unique key checks, fault
-    #: tolerance, selection and bookmarks are untouched.
+    #: ``load`` only. It waives nothing else: null and unique key checks, the
+    #: reject threshold, fault tolerance, selection and bookmarks are untouched.
     ignore_stability_threshold: bool = False
     #: Recursively expand original Load seeds within the requested items.
     ancestors: bool = False
@@ -289,6 +298,13 @@ class Runner:
         self._publication = None
         #: Node id to the error naming an installation Fabric no longer matches.
         self._identity: dict = {}
+        #: Node id to the failed loads it read, directly or through another
+        #: load that read them, in this run.
+        self._stale: dict[str, frozenset[str]] = {}
+        #: Pruned node id to the failed nodes that left it out of the run.
+        self._pruned: dict[str, frozenset[str]] = {}
+        #: Run-level findings the run reports and records nowhere.
+        self._notes: list = []
 
     @property
     def graph(self) -> RunGraph:
@@ -378,7 +394,9 @@ class Runner:
         """Execute the graph and return every planned node's result.
 
         ``before_node`` runs only before dispatch. ``on_node`` runs whenever a
-        node settles, including blocked, skipped and unresolved nodes.
+        node settles, including skipped, unresolved and pending nodes, but
+        never for a pruned one: what a failure left out of the run records
+        nothing, so its catalogue state stays what its last load left.
 
         ``lanes`` runs independent nodes at once, within those limits. Without
         them nodes run one at a time in graph order. Either way a node settles,
@@ -425,68 +443,36 @@ class Runner:
             if status is not None:
                 statuses[result.node_id] = status
             self._events.append({"node": result.node_id, "status": result.status})
-            if on_node is not None:
+            if on_node is not None and result.status != PRUNED:
                 on_node(result)
 
         def _execute() -> None:
             nonlocal stopped
 
             for node in ordered:
-                blocking = self._blocking(node, statuses)
-                if blocking:
-                    settle(
-                        self._settled(
-                            node, BLOCKED, messages=(_blocked_by(node, blocking),)
-                        ),
-                        BLOCKED,
-                    )
-                    continue
-                if stopped:
-                    # Fail-fast leaves otherwise-ready nodes pending.
-                    settle(self._settled(node, PENDING))
-                    continue
-
-                resolved = self.resolve(node)
-                if not resolved.valid:
-                    # Invalid means resolution failed before dispatch.
-                    settle(
-                        self._settled(
-                            node,
-                            INVALID,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        ),
-                        INVALID,
-                    )
-                    if not self.request.fault_tolerant:
+                decided, resolved = self._decision(node, statuses, stopped=stopped)
+                if decided is not None:
+                    settle(decided, decided.status)
+                    if decided.status == INVALID and self._stops(node):
                         stopped = True
-                    continue
-                if resolved.unsupported:
-                    # Skip nodes unsupported by the current host.
-                    settle(
-                        self._settled(
-                            node,
-                            SKIPPED,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        ),
-                        SKIPPED,
-                    )
                     continue
 
                 settle(
-                    self._dispatched(
-                        node,
-                        dispatch=dispatch,
-                        session=session,
-                        resolved=resolved,
-                        before=before_node,
+                    self._read_inputs(
+                        self._dispatched(
+                            node,
+                            dispatch=dispatch,
+                            session=session,
+                            resolved=resolved,
+                            before=before_node,
+                        ),
+                        statuses,
                     ),
                     None,
                 )
                 status = results[node.node_id].status
                 statuses[node.node_id] = status
-                if status == FAILED and not self.request.fault_tolerant:
+                if status == FAILED and self._stops(node):
                     stopped = True
 
         try:
@@ -525,7 +511,7 @@ class Runner:
         settled. Of the nodes ready at once, the one with the longest chain still
         beneath it starts first, so a barrier such as an endpoint refresh is
         reached early and the work behind it overlaps the rest; ties keep graph
-        order. A failure without fault tolerance starts nothing more: what is
+        order. A failure that stops the run starts nothing more: what is
         running finishes and settles, and what had not started is left pending.
         """
 
@@ -544,55 +530,15 @@ class Runner:
 
         def record(result: RunNodeResult, status: str | None = None) -> None:
             nonlocal stopped
+            if result.executed:
+                result = self._read_inputs(result, statuses)
             settle(result, status)
             decided.add(result.node_id)
             statuses[result.node_id] = result.status
-            if result.status in (FAILED, INVALID) and not self.request.fault_tolerant:
+            if result.status in (FAILED, INVALID) and self._stops(
+                self.graph.by_id[result.node_id]
+            ):
                 stopped = True
-
-        def runnable() -> list:
-            found = []
-            for node in list(waiting):
-                if not self.graph.upstream(node.node_id) <= decided:
-                    continue
-                blocking = self._blocking(node, statuses)
-                if blocking:
-                    waiting.remove(node)
-                    record(
-                        self._settled(
-                            node, BLOCKED, messages=(_blocked_by(node, blocking),)
-                        )
-                    )
-                    continue
-                if stopped:
-                    waiting.remove(node)
-                    record(self._settled(node, PENDING))
-                    continue
-                resolved = self.resolve(node)
-                if not resolved.valid:
-                    waiting.remove(node)
-                    record(
-                        self._settled(
-                            node,
-                            INVALID,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        )
-                    )
-                    continue
-                if resolved.unsupported:
-                    waiting.remove(node)
-                    record(
-                        self._settled(
-                            node,
-                            SKIPPED,
-                            messages=resolved.messages,
-                            location=resolved.dispatch_location,
-                        )
-                    )
-                    continue
-                found.append((node, resolved))
-            return found
 
         def prepared(node) -> RunNodeResult | None:
             """Run ``before`` here, where the run's record is written."""
@@ -617,20 +563,42 @@ class Runner:
                 )
             return None
 
-        def admit(pool) -> None:
-            for node, resolved in runnable():
-                lane = lanes.of(
-                    node,
-                    None if node.owner is None else self.workspace_for(node).workspace,
-                )
+        def drain(pool) -> bool:
+            """Settle or start what can move now, and say whether anything did.
+
+            Every ready node is decided first, so a stop decided among them
+            starts none of the others; then the ready nodes start in height
+            order while the run has not stopped and their lanes have room.
+            """
+
+            moved = False
+            ready = []
+            for node in list(waiting):
+                if not self.graph.upstream(node.node_id) <= decided:
+                    continue
+                settled, resolved = self._decision(node, statuses, stopped=stopped)
+                if settled is None:
+                    ready.append((node, resolved))
+                    continue
+                waiting.remove(node)
+                record(settled)
+                moved = True
+            for node, resolved in ready:
+                if stopped:
+                    break
                 if (
                     self.request.concurrency is not None
                     and len(running) >= self.request.concurrency
                 ):
                     break
+                lane = lanes.of(
+                    node,
+                    None if node.owner is None else self.workspace_for(node).workspace,
+                )
                 if occupied.get(lane, 0) >= lanes.limit(lane):
                     continue
                 waiting.remove(node)
+                moved = True
                 failed = prepared(node)
                 if failed is not None:
                     record(failed)
@@ -648,19 +616,67 @@ class Runner:
                     isolated=isolated,
                 )
                 running[future] = lane
+            return moved
 
         workers = lanes.spark + lanes.warehouse + lanes.other
         if self.request.concurrency is not None:
             workers = min(workers, self.request.concurrency)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            while True:
-                admit(pool)
+            while waiting or running:
+                while drain(pool):
+                    pass
                 if not running:
+                    if waiting:
+                        raise RunError(
+                            "These nodes could not start within the run's lanes: "
+                            + ", ".join(self._name(one.node_id) for one in waiting)
+                        )
                     break
                 done, _pending = wait(running, return_when=FIRST_COMPLETED)
                 for future in done:
                     occupied[running.pop(future)] -= 1
                     record(future.result())
+
+    def _decision(self, node, statuses, *, stopped: bool):
+        """How a node settles without dispatch, or what it resolved to.
+
+        Returns ``(result, None)`` for a node that settles here and
+        ``(None, resolved)`` for one to dispatch. The serial and concurrent
+        runs both decide through this, in one order: something upstream keeps
+        it out, the run has stopped, it cannot be resolved, or the host cannot
+        run it.
+        """
+
+        kept_out = self._kept_out(node, statuses)
+        if kept_out is not None:
+            return kept_out, None
+        if stopped:
+            # Fail-fast leaves otherwise-ready nodes pending.
+            return self._settled(node, PENDING), None
+        resolved = self.resolve(node)
+        if not resolved.valid:
+            # Invalid means resolution failed before dispatch.
+            return (
+                self._settled(
+                    node,
+                    INVALID,
+                    messages=resolved.messages,
+                    location=resolved.dispatch_location,
+                ),
+                None,
+            )
+        if resolved.unsupported:
+            # Skip nodes unsupported by the current host.
+            return (
+                self._settled(
+                    node,
+                    SKIPPED,
+                    messages=resolved.messages,
+                    location=resolved.dispatch_location,
+                ),
+                None,
+            )
+        return None, resolved
 
     def _dry_run(self, ordered) -> tuple:
 
@@ -763,36 +779,202 @@ class Runner:
     #: Upstream outcomes that permit downstream work.
     _SATISFIED = (SUCCEEDED, SUCCEEDED_WITH_REJECTS, SKIPPED, VALIDATED)
 
+    def fault_tolerance_of(self, node) -> str:
+        """What a failure of ``node`` does to the rest of this run.
+
+        A run without fault tolerance stops on any failure, whatever is
+        declared. In a fault-tolerant run the object's ``Fault tolerance``
+        decides, and an object that declares none continues.
+        """
+
+        from ..declaration.metadata import (
+            FAULT_TOLERANCE_CONTINUE,
+            FAULT_TOLERANCE_STOP,
+        )
+
+        if not self.request.fault_tolerant:
+            return FAULT_TOLERANCE_STOP
+        return getattr(node, "fault_tolerance", None) or FAULT_TOLERANCE_CONTINUE
+
+    def _stops(self, node) -> bool:
+        from ..declaration.metadata import FAULT_TOLERANCE_STOP
+
+        return self.fault_tolerance_of(node) == FAULT_TOLERANCE_STOP
+
+    def _continues(self, node) -> bool:
+        from ..declaration.metadata import FAULT_TOLERANCE_CONTINUE
+
+        return self.fault_tolerance_of(node) == FAULT_TOLERANCE_CONTINUE
+
+    def _producers(self, node_id: str) -> tuple[str, ...]:
+        """The loads this node reads: its direct upstream loads, and those it
+        reads across a barrier. A pair whose path closes a cycle is left out,
+        as the dispatch graph leaves it out."""
+
+        found = self.graph.by_id
+        direct = (
+            upstream
+            for upstream in self.graph.upstream(node_id)
+            if found[upstream].primitive_kind not in _BARRIERS
+        )
+        ancestors = None
+        across = []
+        for producer, consumer in self.graph.barrier_reads:
+            if consumer != node_id:
+                continue
+            if ancestors is None:
+                ancestors = frozenset(self.graph.topology.ancestors(node_id))
+            if producer in ancestors:
+                across.append(producer)
+        return tuple(dict.fromkeys((*direct, *across)))
+
+    def _read_past(self, producer: str, statuses) -> bool:
+        """Whether a reader runs past this load's failure on what it last
+        published. Only a failed load that continues; never one left out of
+        the run or one that could not be resolved."""
+
+        return statuses.get(producer) == FAILED and self._continues(
+            self.graph.by_id[producer]
+        )
+
     def _blocking(self, node, statuses) -> tuple[str, ...]:
         """The upstream nodes that keep this one from running.
 
-        Fault tolerance continues through a failed load, never through a
-        failed endpoint refresh or publication wait: the reader would read data
-        that is not there yet.
+        A failed load is read past only when its fault tolerance is
+        ``continue``, never a failed endpoint refresh or publication wait: the
+        reader would read data that is not there yet. A barrier waits on every
+        load behind it and holds none of their data, so it runs past any
+        failed or pruned load, and the reader behind it is judged by the loads
+        it reads across it.
         """
 
-        from .resolution import ENDPOINT_REFRESH, ONELAKE_PUBLICATION
-
-        tolerated = (*self._SATISFIED, FAILED)
         found = self.graph.by_id
+        barrier = node.primitive_kind in _BARRIERS
 
         def satisfied(upstream) -> bool:
             status = statuses.get(upstream)
-            barrier = found[upstream].primitive_kind in (
-                ENDPOINT_REFRESH,
-                ONELAKE_PUBLICATION,
-            )
-            if self.request.fault_tolerant and not barrier:
-                return status in tolerated
-            return status in self._SATISFIED
+            if status in self._SATISFIED:
+                return True
+            if found[upstream].primitive_kind in _BARRIERS:
+                return False
+            if barrier:
+                return status in _FAULTS
+            return self._read_past(upstream, statuses)
 
-        return tuple(
-            sorted(
-                upstream
-                for upstream in self.graph.upstream(node.node_id)
-                if not satisfied(upstream)
+        blocking = {
+            upstream
+            for upstream in self.graph.upstream(node.node_id)
+            if not satisfied(upstream)
+        }
+        if not barrier:
+            blocking.update(
+                producer
+                for producer in self._producers(node.node_id)
+                if statuses.get(producer) in _FAULTS
+                and not self._read_past(producer, statuses)
+            )
+        return tuple(sorted(blocking))
+
+    def _kept_out(self, node, statuses) -> RunNodeResult | None:
+        """The outcome of a node something upstream keeps from running.
+
+        Beneath a failure it is pruned: it never starts, and the run records
+        nothing for it. Its report names the failed nodes that caused it, and
+        what is beneath it is pruned for the same cause. Otherwise what keeps
+        it out is a stopped run, and it stays pending as the rest of that run
+        does.
+        """
+
+        blocking = self._blocking(node, statuses)
+        if not blocking:
+            return None
+        faults = [one for one in blocking if statuses.get(one) in _FAULTS]
+        if not faults:
+            return self._settled(node, PENDING)
+        if node.installed is not None:
+            # A validation checks the data as it stands, which is what its
+            # failed or pruned loads last published, so a failure never keeps
+            # one out. Only a stopped run does.
+            return None
+        causes = frozenset(
+            cause for one in faults for cause in self._pruned.get(one, frozenset({one}))
+        )
+        self._pruned[node.node_id] = causes
+        return self._pruned_by(
+            node,
+            [f"{name} failed" for name in sorted(self._name(one) for one in causes)],
+            detail=", ".join(sorted(causes)),
+        )
+
+    def _pruned_by(self, node, reasons, *, detail: str) -> RunNodeResult:
+        from .result import DEPENDENCY_PRUNED, warning
+
+        return self._settled(
+            node,
+            PRUNED,
+            messages=(
+                warning(
+                    DEPENDENCY_PRUNED,
+                    "Not run, and nothing recorded: " + "; ".join(reasons),
+                    detail=detail,
+                    source="run.runner",
+                ),
+            ),
+        )
+
+    def _name(self, node_id: str) -> str:
+        """A node as a report names it, with its catalogue's label in a run
+        across catalogues."""
+
+        found = self.graph.by_id[node_id]
+        name = str(found.logical_id) if found.logical_id else node_label(found)
+        owner = getattr(found, "owner", None)
+        return f"{owner}: {name}" if owner else name
+
+    def _read_inputs(self, result: RunNodeResult, statuses) -> RunNodeResult:
+        """Note when an executed node read a load that failed in this run.
+
+        It ran on that load's last published state, directly or through
+        another load that did. A barrier holds no data, so it reads nothing
+        stale and passes nothing on. The note is the run report's only: Health
+        reads the same condition from ancestry and names it
+        ``load_ancestor_unestablished``.
+        """
+
+        # Only a node that published read anything: a skipped Static load or
+        # one whose preparation failed did not.
+        if result.primitive_kind in _BARRIERS or result.status not in (
+            SUCCEEDED,
+            SUCCEEDED_WITH_REJECTS,
+        ):
+            return result
+
+        from ..catalogue.tables import FAILED as FAILED_RESULT
+        from ..health import LOAD_ANCESTOR_UNESTABLISHED, describe_unestablished
+        from .result import warning
+
+        failed: set[str] = set()
+        for producer in self._producers(result.node_id):
+            if statuses.get(producer) == FAILED:
+                failed.add(producer)
+            else:
+                failed.update(self._stale.get(producer, ()))
+        if not failed:
+            return result
+        self._stale[result.node_id] = frozenset(failed)
+        names = sorted(self._name(one) for one in failed)
+        self._notes.append(
+            warning(
+                LOAD_ANCESTOR_UNESTABLISHED,
+                f"{self._name(result.node_id)} ran on what was last "
+                "published: "
+                + "; ".join(
+                    describe_unestablished(name, FAILED_RESULT) for name in names
+                ),
+                source="run.runner",
             )
         )
+        return result
 
     def _settled(
         self,
@@ -855,7 +1037,7 @@ class Runner:
             nodes=nodes,
             edges=graph.edges,
             order=tuple(node.node_id for node in graph.order()),
-            messages=graph.messages,
+            messages=(*graph.messages, *self._notes),
             selection=self.request.selection,
             started_at=started,
             finished_at=_now(),

@@ -165,16 +165,16 @@ def test_a_view_has_no_generated_load():
 #: describes it. See the test below.
 GENERATED_FINGERPRINTS = {
     "tsql": (
-        23,
-        "45d4c3a35c71a531e1b0c24c04cf917cea5b73cacf1bf17a65e34aa6c2086169",
+        25,
+        "6345424299338bef305fb51434635a7d2971a593ba62ee9a6602b34de6b05b07",
     ),
     "tsql_append": (
-        23,
-        "029d684dcaf635224ef0e568fd78aa8b95fbdef482cfa120f8b75abf2882f09f",
+        25,
+        "fbbf16b2fc606656ff419b34df235d477eb04775dd2e41cca716589deb24d013",
     ),
     "tsql_append_validated": (
-        23,
-        "0b0aeda651bcc9f3a853921958763c57e2c998238bf915fb1a84279d69473434",
+        25,
+        "945d552ebe13368c0e4a93ba5e2a80dfdbd93f92f0b26eebd61934fe09f7a4f6",
     ),
     "spark": (
         9,
@@ -516,7 +516,7 @@ def test_an_incremental_unkeyed_warehouse_load_validates_staging_constraints():
     assert "partition by s.[Email]" in payload
     assert "duplicate_unique_key: Email" in payload
     assert "@weaver_rows_rejected > 0 and @fault_tolerant = 0" in payload
-    assert "rows were rejected and excluded from the load" in payload
+    assert "rows were rejected and left out; the rest were loaded" in payload
     assert "create table [Sales].[Customer_Upsert] as" in payload
     assert "from [Sales].[Customer_Upsert] as u" in payload
     assert "join [Sales].[Customer]" not in payload
@@ -525,7 +525,9 @@ def test_an_incremental_unkeyed_warehouse_load_validates_staging_constraints():
     strict_gate = payload.index("@weaver_rows_rejected > 0 and @fault_tolerant = 0")
     survivors = payload.index("create table [Sales].[Customer_Upsert] as")
     target_insert = payload.index("insert into [Sales].[Customer] (")
-    tolerated_result = payload.index("rows were rejected and excluded from the load")
+    tolerated_result = payload.index(
+        "rows were rejected and left out; the rest were loaded"
+    )
     assert strict_gate < survivors < target_insert < tolerated_result
 
 

@@ -103,6 +103,9 @@ class BuildBundle:
     location: Location
     plan: MutationPlan
     store: Store | None = field(default=None, compare=False, repr=False)
+    #: What the planner decided for each object a person reads about in a dry
+    #: run. Held in memory by the bundle just generated; never written.
+    effects: tuple = field(default=(), compare=False, repr=False)
 
     @property
     def bundle_id(self) -> str:

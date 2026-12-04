@@ -52,7 +52,6 @@ def test_semantic_validation_preview_reports_logical_definition_decision(
     assert not obj["selected_for_build"] and not obj["selected_for_drop"]
     when = "remove" if change == "removed" else "publish"
     assert identity in {d["object_id"] for d in mapping["validation_definitions"][when]}
-    assert f"Validation definition {when}: {identity}" in result.preview.describe()
     if change == "changed":
         assert any(
             row["object_name"] == "RevenueReconciles"

@@ -705,3 +705,39 @@ def test_a_warehouse_shortcut_is_a_view_over_the_bound_lakehouse(
         workspace=fabric_workspace,
     )
     assert list(rows)[0]["n"] == 0
+
+
+@weaver_test(remote=True)
+def test_the_endpoint_wait_finds_the_delta_log_of_what_exists(shortcut_estate):
+    """A Warehouse's endpoint wait ends at once only for a table never built.
+
+    The endpoint names tables in any case and OneLake keeps each folder's own,
+    so a built table is found whatever case the reader names it in, and a
+    shortcut is found through its own folder.
+    """
+
+    from weaver.build_bundle.executors.endpoint_objects import _has_delta_log
+
+    resolver, store = shortcut_estate["resolver"], shortcut_estate["store"]
+    tables = {
+        role: resolver.tables_root(ItemRef(shortcut_estate[role].name))
+        for role in ("producer", "consumer")
+    }
+
+    found = {
+        "built, other case": _has_delta_log(
+            store, tables["producer"], "dwg", "CUSTOMER"
+        ),
+        "shortcut": _has_delta_log(
+            store, tables["consumer"], "DWG", "PortableCustomer"
+        ),
+        "never built": _has_delta_log(store, tables["consumer"], "DWG", "NeverBuilt"),
+        "no schema": _has_delta_log(store, tables["consumer"], "Absent", "Customer"),
+    }
+
+    assert found == {
+        "built, other case": True,
+        "shortcut": True,
+        "never built": False,
+        "no schema": False,
+    }

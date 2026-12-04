@@ -235,7 +235,9 @@ def test_a_load_that_raised_weavers_own_refusal_is_failed():
         status="failed",
         raised=True,
         refused=True,
-        result=LoadResult.failure("rows were rejected and fault_tolerant = 0"),
+        result=LoadResult.failure(
+            "2 of 9 rows were rejected; without fault tolerance any reject refuses the load"
+        ),
     )
 
     assert _one(_recorded(node), LOAD_STATUS)["result"] == "failed"

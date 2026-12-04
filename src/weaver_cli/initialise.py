@@ -393,24 +393,6 @@ def render(report):
         print(f"  {command}")
 
 
-def render_dry_run(report):
-    _table(report)
-    from pathlib import Path
-
-    folder = Path(report.project_folder)
-    new = sum(not (folder / path).exists() for path in report.files)
-    kept = len(report.files) - new
-    print(
-        f"Project files in {report.project_folder}: {new} to write"
-        + (f", {kept} already there and kept" if kept else "")
-        + "."
-    )
-    if report.example.generated:
-        print(f"{report.example.name} example source will be added.")
-    _guidance(report)
-    print("No changes were made.")
-
-
 def _guidance(report):
     for line in report.guidance:
         print(f"\n{line}")

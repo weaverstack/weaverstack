@@ -9,7 +9,8 @@ from typing import Any, Sequence
 
 from ..build_bundle.execution_plan import execute_bundle
 from ..build_bundle.incremental import BuildSelection
-from ..build_bundle.preview import BuildPreview
+from ..build_bundle.preview import BuildPreview, plan_frame
+from ..dry_run import DryRunText
 from ..errors import BuildError, CommandError
 from ..locations import Location
 from ..representation import ReportAlias
@@ -47,7 +48,7 @@ class BuildFailure:
 
 
 @dataclass(frozen=True)
-class BuildResult(ReportAlias):
+class BuildResult(DryRunText, ReportAlias):
     source: str
     items: tuple[str, ...]
     bundle_id: str
@@ -65,6 +66,11 @@ class BuildResult(ReportAlias):
     @property
     def succeeded(self) -> bool:
         return self.status == "succeeded"
+
+    def dry_run_frame(self) -> dict:
+        """What the Build would change, item by item."""
+
+        return plan_frame(self.preview)
 
     def to_mapping(self) -> dict:
         mapping = {
@@ -457,7 +463,7 @@ def _run_build(
                 ),
                 dry_run=True,
                 preview=preview_build(
-                    bundle.plan, repository=repository, bindings=bindings, state=state
+                    bundle, repository=repository, bindings=bindings, state=state
                 ),
             )
         if present_selection:

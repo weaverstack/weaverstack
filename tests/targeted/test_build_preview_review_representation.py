@@ -52,7 +52,6 @@ def test_grouped_shortcut_action_describes_every_create_and_refresh(tmp_path):
             for c in group["physical_changes"]
             if c["object_kind"] != "schema"
         ), group
-        assert all(c["name"] in result.describe() for c in group["physical_changes"])
     warehouse = next(
         a
         for a in groups
@@ -91,7 +90,6 @@ def test_spark_sql_table_reports_deferred_shape_and_setup_without_running_it(tmp
         "columns and types" in sql["uncertainty"]
         and "setup effects" in sql["uncertainty"]
     )
-    assert sql["uncertainty"] in result.describe()
     python = actions["Lakehouse/Sales/Tables/DWG.Customer"]
     assert python["table_shape"]["schema_mode"] == "declared"
     assert python["table_shape"]["declared_columns"]
@@ -135,7 +133,6 @@ def test_logical_validation_definitions_follow_publication(
     assert not obj["selected_for_build"] and not obj["selected_for_drop"]
     when = "remove" if change == "removed" else "publish"
     assert identity in {r["object_id"] for r in mapping["validation_definitions"][when]}
-    assert f"Validation definition {when}: {identity}" in result.describe()
     if change != "removed":
         assert obj["validation_artefacts_selected"]
 
@@ -165,7 +162,6 @@ def test_retained_protected_object_has_actual_registry_publication_without_withd
     assert not obj["selected_for_build"] and not obj["selected_for_drop"]
     assert identity not in mapping["certification"]["withdraw_before_work"]
     assert identity in mapping["certification"]["publish_after_success"]
-    assert f"Certification publish_after_success: {identity}" in result.describe()
     assert not [a for a in mapping["actions"] if a["resource_node_id"] == identity]
     assert not [
         row

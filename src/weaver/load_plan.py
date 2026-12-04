@@ -30,7 +30,7 @@ from .installed import (
 )
 from .joined_dag import owner_of
 from .load_report import DAG_CYCLE, DEPENDENCY_EXTERNAL, LoadMessage, info
-from .selection import name_patterns
+from .selection import known_names, name_patterns
 from .targets import PhysicalObjectRef, PhysicalTargetRef
 
 if TYPE_CHECKING:
@@ -92,6 +92,9 @@ class LoadNode:
     direct_lake: bool = False
     #: The catalogue that owns this node, when several are joined.
     owner: str | None = None
+    #: A load only: its declared ``Fault tolerance``, or ``None`` to take the
+    #: run's.
+    fault_tolerance: str | None = None
 
     @property
     def sort_key(self) -> tuple[str, str, str, str]:
@@ -125,6 +128,10 @@ class LoadDag:
     #: The items this plan was asked for, which bounded its traversal.
     items: tuple[WeaverItemId, ...] = ()
     messages: tuple[LoadMessage, ...] = ()
+    #: ``(producer, consumer)`` load pairs whose read crosses a barrier. The
+    #: consumer's edge is from the barrier, which many producers can share, so
+    #: this is what says which of them the consumer reads.
+    barrier_reads: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_catalogue(
@@ -194,11 +201,11 @@ def load_dag(
     """The physical load graph for one set of items.
 
     Dependencies order the selection. ``names`` narrows it to the loadables its
-    regular expressions match, an operator override that adds neither nodes nor
-    ordering edges unless expansion is requested. A Lakehouse name carries its
-    area, ``Tables/Schema.Object``
-    or ``Files/Schema.Object``, and a bare ``Schema.Object`` is accepted where
-    it reaches one object.
+    regular expressions match, and the matched loadables keep the order the
+    graph gives them, with the barriers their paths cross, as any selection
+    does. A Lakehouse name carries its area, ``Tables/Schema.Object`` or
+    ``Files/Schema.Object``, and a bare ``Schema.Object`` is accepted where it
+    reaches one object.
 
     ``selection`` names logical loadable seeds, decided by the caller. The traversal
     continues through the ones it leaves out, so two selected loadables keep the
@@ -230,6 +237,7 @@ class _Planner:
         self.messages: list[LoadMessage] = []
         self.nodes: dict[str, LoadNode] = {}
         self.edges: set[tuple[str, str]] = set()
+        self.barrier_reads: set[tuple[str, str]] = set()
         self.refresh_nodes: dict[str, LoadNode] = {}
 
     # --- planning -------------------------------------------------------------
@@ -248,25 +256,20 @@ class _Planner:
             seeds = self._expand(
                 seeds, requested, ancestors=ancestors, descendants=descendants
             )
+        if names or ancestors or descendants:
             self.selection = frozenset(node.identity for node in seeds)
-        if names and not (ancestors or descendants):
-            # An exact-name request is not a partial DAG request.
-            # The caller chose the nodes and asked Weaver not to infer more work
-            # or readiness constraints from their dependencies.
-            for node in seeds:
-                self._load_node(node)
-        else:
-            allowed_items = frozenset(requested)
-            visited: set[str] = set()
-            for node in seeds:
-                self._select(node, visited, allowed_items=allowed_items)
-            self._order_untraced_models_last()
+        allowed_items = frozenset(requested)
+        visited: set[str] = set()
+        for node in seeds:
+            self._select(node, visited, allowed_items=allowed_items)
+        self._order_untraced_models_last()
         self._report_cycles()
         return LoadDag(
             nodes=tuple(sorted(self.nodes.values(), key=lambda node: node.sort_key)),
             edges=tuple(sorted(self.edges)),
             items=requested,
             messages=tuple(self.messages),
+            barrier_reads=tuple(sorted(self.barrier_reads)),
         )
 
     def _report_cycles(self) -> None:
@@ -384,10 +387,14 @@ class _Planner:
                 )
         matched = precise + bare
         if not matched:
-            known = ", ".join(sorted({node.load_key for node in available}))
+            known = known_names(
+                text,
+                (node.load_key for node in available),
+                listing="the JSON of a load dry run",
+            )
             raise LoadError(
                 f"no installed loadable object in the requested items matches "
-                f"'{text}'. Installed: {known or 'none'}"
+                f"'{text}'. {known}"
             )
         return matched
 
@@ -456,6 +463,8 @@ class _Planner:
                 self.edges.add((barrier_id, downstream_id))
                 downstream_id = barrier_id
             self.edges.add((upstream_id, downstream_id))
+            if crossed:
+                self.barrier_reads.add((upstream_id, node.node_id))
         return node.node_id
 
     def _barrier(self, producer: LoadNode, crossed, read) -> str:
@@ -523,6 +532,7 @@ class _Planner:
                 }
                 == {"directLake"},
                 owner=owner,
+                fault_tolerance=installed.fault_tolerance,
             )
             self.nodes[node_id] = node
         return node
@@ -638,6 +648,9 @@ class _Planner:
         while frontier:
             current, crossing, read = frontier.pop()
             for producer, hop, stacks in self._direct_producers(current):
+                if producer.node_id == installed.node_id:
+                    # A cycle back to the consumer: it cannot wait on itself.
+                    continue
                 if hop is None or hop in crossing:
                     crossed = crossing
                 elif stacks:

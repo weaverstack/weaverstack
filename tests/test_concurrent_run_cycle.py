@@ -11,7 +11,7 @@ import threading
 from support.weaver_test import weaver_test
 from test_run_cycle import Outcome, Target, node, runner
 
-from weaver.run.result import BLOCKED, FAILED, PENDING, SUCCEEDED
+from weaver.run.result import FAILED, PENDING, PRUNED, SUCCEEDED
 from weaver.run.runner import Lanes
 
 WAIT = 10.0
@@ -165,7 +165,7 @@ def test_a_node_starts_only_after_its_upstream_settled():
 
 @weaver_test()
 def test_a_failure_starts_nothing_more_and_lets_running_work_settle():
-    """Fail-fast: the failure's dependants are blocked, what was running finishes,
+    """Fail-fast: the failure's dependants are pruned, what was running finishes,
     and what had not started is pending, exactly as a serial run leaves it."""
 
     gate = Gate(outcomes={"a": RuntimeError("a broke")}, hold=("c",))
@@ -182,7 +182,7 @@ def test_a_failure_starts_nothing_more_and_lets_running_work_settle():
 
     assert statuses(result) == {
         "a": FAILED,
-        "b": BLOCKED,
+        "b": PRUNED,
         "c": SUCCEEDED,
         "d": PENDING,
     }

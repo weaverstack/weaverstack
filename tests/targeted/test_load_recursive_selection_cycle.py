@@ -25,7 +25,7 @@ from weaver.declaration import parse_item_repository
 from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.errors import CommandError, LoadError
 from weaver.load_plan import ENDPOINT_REFRESH, ONELAKE_PUBLICATION, LoadDag
-from weaver.load_report import BLOCKED, FAILED, PENDING, SUCCEEDED, LoadResult
+from weaver.load_report import FAILED, PENDING, PRUNED, SUCCEEDED, LoadResult
 from weaver.locations import Location
 from weaver.run import Runner, RunRequest, RunState
 from weaver.workspaces import ExecutionSettings, RunConcurrency
@@ -236,18 +236,45 @@ def test_multiple_regex_seeds_expand_their_union_once(tmp_path, monkeypatch):
 
 
 @weaver_test()
-def test_plain_names_remain_an_unordered_operator_override(tmp_path, monkeypatch):
+def test_plain_names_keep_the_order_between_the_named_loads(tmp_path, monkeypatch):
     catalogue = installed(
         tmp_path / "repository",
         {"Source": (), "Middle": ("Source",), "Final": ("Middle",)},
     )
 
     report, calls = invoke(
-        monkeypatch, catalogue, names=["Sales.Middle", "Sales.Final"]
+        monkeypatch, catalogue, names=["Sales.Final", "Sales.Middle"]
     )
 
-    assert calls == ["Final", "Middle"]
-    assert report.edges == ()
+    assert calls == ["Middle", "Final"]
+    assert report.edges == (
+        (
+            "load:Warehouse/Reporting_WH/Sales.Middle",
+            "load:Warehouse/Reporting_WH/Sales.Final",
+        ),
+    )
+
+
+@weaver_test()
+def test_plain_names_keep_their_order_through_a_load_left_out(tmp_path, monkeypatch):
+    """The intermediate does not run, and the Final still waits for the Source."""
+
+    catalogue = installed(
+        tmp_path / "repository",
+        {"Source": (), "Middle": ("Source",), "Final": ("Middle",), "Other": ()},
+    )
+
+    report, calls = invoke(
+        monkeypatch, catalogue, names=["Sales.Final", "Sales.Source"]
+    )
+
+    assert calls == ["Source", "Final"]
+    assert report.edges == (
+        (
+            "load:Warehouse/Reporting_WH/Sales.Source",
+            "load:Warehouse/Reporting_WH/Sales.Final",
+        ),
+    )
 
 
 @weaver_test()
@@ -331,8 +358,8 @@ def test_expanded_runner_retains_failure_blocking_and_fault_tolerance(
     }
     assert statuses == {
         "Source": FAILED,
-        "Child": SUCCEEDED if fault_tolerant else BLOCKED,
-        "Final": SUCCEEDED if fault_tolerant else BLOCKED,
+        "Child": SUCCEEDED if fault_tolerant else PRUNED,
+        "Final": SUCCEEDED if fault_tolerant else PRUNED,
         "Other": SUCCEEDED if fault_tolerant else PENDING,
     }
     assert calls == (
@@ -349,7 +376,8 @@ def test_expanded_runner_retains_failure_blocking_and_fault_tolerance(
     assert "INSERT INTO [_].[Log]" in recorded
     assert "source failed" in recorded
     for node in report.nodes:
-        assert node.node_id in recorded
+        # A pruned node records nothing.
+        assert (node.node_id in recorded) is (node.status != PRUNED)
 
 
 @weaver_test()
@@ -443,19 +471,51 @@ def test_empty_or_stale_identity_seed_selection_remains_empty(tmp_path, selected
     assert calls == []
 
 
-@weaver_test()
-def test_a_cycle_loads_each_node_once_and_is_reported(tmp_path):
-    catalogue = installed(tmp_path / "repository", {"Source": (), "Final": ("Source",)})
+def cyclic_catalogue(root, *, through=None):
+    """``Sales.Final`` reads ``Sales.Source``, which reads back, perhaps through
+    a third load ``through``."""
+
+    reads = {"Source": (), "Final": ("Source",)}
+    if through:
+        reads[through] = ("Final",)
+    catalogue = installed(root, reads)
     rows = catalogue.to_mapping()
     tables = next(entry["tables"] for entry in rows["items"] if entry["item"] == ITEM)
     dependency = dict(tables["Dependency"][0])
+    back = through or "Final"
     dependency.update(
         referencing_object_name="Source",
-        dependency_reference="Sales.Final",
-        referenced_object_name="Final",
+        dependency_reference=f"Sales.{back}",
+        referenced_object_name=back,
     )
     tables["Dependency"].append(dependency)
-    cyclic = Catalogue.from_mapping(rows)
+    return Catalogue.from_mapping(rows)
+
+
+@weaver_test()
+@pytest.mark.parametrize("through", [None, "Middle"])
+@pytest.mark.parametrize(
+    "names",
+    [("Sales.Final",), ("Sales.Source",), ("Sales.Final", "Sales.Source")],
+)
+def test_a_cycle_selected_by_name_plans_without_a_self_edge(tmp_path, names, through):
+    cyclic = cyclic_catalogue(tmp_path / "repository", through=through)
+
+    planned = LoadDag.from_catalogue(
+        cyclic, items=(WeaverItemId.parse(ITEM),), names=names
+    )
+
+    selected = {node.logical_id.object_id.qualified for node in planned.nodes}
+    assert selected == set(names)
+    assert all(upstream != downstream for upstream, downstream in planned.edges)
+    cyclic_selection = len(names) == 2
+    assert len(planned.edges) == (2 if cyclic_selection else 0)
+    assert any(m.code == "dag_cycle" for m in planned.messages) is cyclic_selection
+
+
+@weaver_test()
+def test_a_cycle_loads_each_node_once_and_is_reported(tmp_path):
+    cyclic = cyclic_catalogue(tmp_path / "repository")
     request = RunRequest.load(
         (WeaverItemId.parse(ITEM),),
         selected=(WeaverDocumentId.parse(f"{ITEM}/Sales.Final"),),
@@ -677,6 +737,90 @@ def test_typed_area_collision_keeps_distinct_seeds_and_dispatch(
             names="Sales.Customer",
             **{direction: True},
         )
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "names",
+    [
+        [r"Tables/Sales\.Customer", r"Files/Sales\.Customer"],
+        [r"Files/Sales\.Customer|Tables/Sales\.Customer"],
+    ],
+)
+def test_a_named_folder_loads_before_the_named_table_that_reads_it(
+    tmp_path, monkeypatch, names
+):
+    """Started together, the table would find nothing new and still succeed."""
+
+    item = "Lakehouse/Landing"
+    table = lakehouse_table("Sales.Customer").replace(
+        "from weaver import Table",
+        "from Files.Sales__Customer import Sales__Customer as FilesCustomer\nfrom weaver import Table",
+    )
+    repository = single_document_repository(
+        tmp_path / "repository",
+        item=item,
+        schemas=("Sales",),
+        documents={
+            "Files/Sales__Customer.py": folder_document("Sales.Customer"),
+            "Tables/Sales__Customer.py": table,
+            "Tables/Sales__Other.py": lakehouse_table("Sales.Other"),
+        },
+    )
+    catalogue = installed_catalogue(repository, item_bindings((item, "Landing_LH")))
+
+    report, calls = invoke(monkeypatch, catalogue, items=item, names=names)
+
+    assert report.order == (
+        "load:Lakehouse/Landing_LH/Files/Sales.Customer",
+        "load:Lakehouse/Landing_LH/Tables/Sales.Customer",
+    )
+    assert report.edges == (report.order,)
+    assert calls == ["Customer", "Customer"]
+
+
+@weaver_test()
+@pytest.mark.parametrize("reverse", [False, True])
+def test_plain_names_across_items_keep_order_and_barrier(
+    tmp_path, monkeypatch, reverse
+):
+    catalogue, source, consumer = crossing_catalogue(
+        tmp_path / "repository", reverse=reverse
+    )
+
+    report, calls = invoke(
+        monkeypatch,
+        catalogue,
+        items=(source, consumer),
+        names=["Sales.Final", "Sales.Source"],
+    )
+
+    barrier = ONELAKE_PUBLICATION if reverse else ENDPOINT_REFRESH
+    assert calls == ["Source", barrier, "Final"]
+    assert len(report.edges) == 2
+    assert report.succeeded
+
+
+@weaver_test()
+def test_plain_names_keep_their_order_through_an_item_not_requested(
+    tmp_path, monkeypatch
+):
+    catalogue, source, consumer = crossing_catalogue(tmp_path / "repository", hop=True)
+
+    report, calls = invoke(
+        monkeypatch,
+        catalogue,
+        items=(source, consumer),
+        names=["Sales.Final", "Sales.Source"],
+    )
+
+    assert calls == ["Source", ENDPOINT_REFRESH, "Final"]
+    assert len(report.edges) == 2
+    assert {
+        str(WeaverDocumentId.parse(node.logical_id).item)
+        for node in report.nodes
+        if node.logical_id
+    } == {source, consumer}
 
 
 @weaver_test()

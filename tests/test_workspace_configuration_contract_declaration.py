@@ -160,10 +160,19 @@ def test_an_explicit_workspace_beside_a_file_renames_and_keeps_the_rest(full):
 
 
 @weaver_test()
-def test_an_explicit_workspace_alone_reads_no_discovered_file(project):
+def test_an_explicit_workspace_naming_the_discovered_file_keeps_every_field(project):
     resolved = resolve_workspace(workspace="Sales Analytics")
 
-    assert _fields(resolved) == _fields(Workspace(workspace="Sales Analytics"))
+    assert _fields(resolved) == _fields(EXPECTED)
+
+
+@weaver_test()
+def test_an_explicit_workspace_beside_another_workspaces_file_reads_none_of_it(
+    project,
+):
+    resolved = resolve_workspace(workspace="Somewhere Else")
+
+    assert _fields(resolved) == _fields(Workspace(workspace="Somewhere Else"))
 
 
 # --- an operation given a Session --------------------------------------------

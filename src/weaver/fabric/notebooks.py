@@ -128,39 +128,133 @@ def push_notebook(
     )
 
 
+@dataclass(frozen=True)
+class NotebookBindings:
+    """The default Lakehouse and Environment a notebook names, as references."""
+
+    lakehouse: dict | None = None
+    environment: dict | None = None
+
+
+def notebook_bindings(notebook, *, client: FabricClient) -> NotebookBindings:
+    """Read the default Lakehouse and Environment the notebook is bound to."""
+
+    response = client.request(
+        "POST",
+        f"workspaces/{notebook.workspace_id}/notebooks/{notebook.id}"
+        "/getDefinition?format=ipynb",
+        expected=(200, 202),
+    )
+    if response.status_code == 202:
+        operation = response.headers.get("x-ms-operation-id")
+        if not operation:
+            raise FabricError(
+                f"Fabric accepted the definition request for notebook "
+                f"{notebook.name!r} without returning an operation ID. "
+                "Run the notebook again."
+            )
+        client.wait_for_operation(response)
+        body = client.get_json(f"operations/{operation}/result")
+    else:
+        body = response.json()
+    definition = body.get("definition") if isinstance(body, dict) else None
+    return _bindings(
+        definition if isinstance(definition, dict) else {},
+        home=notebook.workspace_id,
+        notebook=notebook.name,
+    )
+
+
+#: Fabric writes a same-workspace reference with this ID, or with none.
+_NO_WORKSPACE = "00000000-0000-0000-0000-000000000000"
+
+
+def _bindings(definition: dict, *, home: str, notebook: str) -> NotebookBindings:
+    import binascii
+    import json
+
+    for part in definition.get("parts") or ():
+        if not isinstance(part, dict):
+            continue
+        if not str(part.get("path", "")).endswith(".ipynb"):
+            continue
+        payload = part.get("payload")
+        if not payload:
+            continue
+        try:
+            content = json.loads(base64.b64decode(payload, validate=True))
+        except (binascii.Error, ValueError, TypeError) as exc:
+            raise FabricError(
+                f"Fabric returned a definition for notebook {notebook!r} that is "
+                f"not a readable .ipynb file: {exc}. Use --lakehouse and "
+                "--environment to run it without reading its bindings."
+            ) from exc
+        metadata = content.get("metadata") if isinstance(content, dict) else None
+        dependencies = _mapping(_mapping(metadata).get("dependencies"))
+        lakehouse = _mapping(dependencies.get("lakehouse"))
+        environment = _mapping(dependencies.get("environment"))
+        return NotebookBindings(
+            lakehouse=_by_id(
+                lakehouse.get("default_lakehouse"),
+                _workspace(lakehouse.get("default_lakehouse_workspace_id"), home),
+            ),
+            environment=_by_id(
+                environment.get("environmentId"),
+                _workspace(environment.get("workspaceId"), home),
+            ),
+        )
+    return NotebookBindings()
+
+
+def _mapping(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _workspace(workspace_id, home: str) -> str:
+    if not workspace_id or str(workspace_id).strip() == _NO_WORKSPACE:
+        return home
+    return workspace_id
+
+
+def _by_id(item_id, workspace_id) -> dict | None:
+    if not item_id:
+        return None
+    return {"referenceType": "ById", "itemId": item_id, "workspaceId": workspace_id}
+
+
 def run_notebook(
     name: str,
     *,
-    workspace: str,
-    lakehouse: str,
-    environment,
+    workspace,
+    lakehouse: str | None = None,
+    environment=None,
     wait: bool = True,
     timeout: float = 7200.0,
     poll_interval: float = 10.0,
     client: FabricClient | None = None,
 ) -> NotebookRunResult:
-    """Run a notebook with an explicit default Lakehouse and Environment."""
+    """Run a notebook with a resolved default Lakehouse and Environment.
+
+    ``workspace`` is a Workspace name or a resolved ``Workspace``. Each of the
+    Lakehouse and Environment is the one given here, else the one the notebook
+    is bound to, else the workspace configuration's: its one Lakehouse target
+    and its Environment.
+    """
+
+    from ..workspaces import EnvironmentRef, Workspace
 
     client = client or FabricClient()
-    from ..workspaces import EnvironmentRef
-
-    physical_workspace = find_workspace(workspace, client=client)
+    configured = (
+        workspace
+        if isinstance(workspace, Workspace)
+        else Workspace(workspace=workspace)
+    )
+    physical_workspace = find_workspace(configured.workspace, client=client)
     notebook = find_item(physical_workspace, name, item_type=NOTEBOOK, client=client)
-    default_lakehouse = find_item(
-        physical_workspace, lakehouse, item_type=LAKEHOUSE, client=client
-    )
-    environment_ref = EnvironmentRef.parse(environment)
-    environment_workspace_name = environment_ref.owner(workspace)
-    environment_workspace = (
-        physical_workspace
-        if environment_workspace_name == workspace
-        else find_workspace(environment_workspace_name, client=client)
-    )
-    attached_environment = find_item(
-        environment_workspace,
-        environment_ref.name,
-        item_type=ENVIRONMENT,
-        client=client,
+    bound = (
+        NotebookBindings()
+        if lakehouse is not None and environment is not None
+        else notebook_bindings(notebook, client=client)
     )
 
     def reference(item) -> dict:
@@ -170,12 +264,53 @@ def run_notebook(
             "workspaceId": item.workspace_id,
         }
 
+    if lakehouse is None and bound.lakehouse is None:
+        lakehouses = configured.configured_lakehouses
+        if len(lakehouses) != 1:
+            raise CommandError(
+                "A Lakehouse is required to run this notebook. "
+                "Use --lakehouse or configure exactly one Lakehouse for this workspace."
+            )
+        lakehouse = lakehouses[0]
+    if lakehouse is not None:
+        default_lakehouse = reference(
+            find_item(physical_workspace, lakehouse, item_type=LAKEHOUSE, client=client)
+        )
+    else:
+        default_lakehouse = bound.lakehouse
+
+    if environment is None and bound.environment is None:
+        environment = configured.environment
+        if environment is None:
+            raise CommandError(
+                "A Fabric Environment is required to run this notebook. "
+                "Use --environment or configure one for this workspace."
+            )
+    if environment is not None:
+        environment_ref = EnvironmentRef.parse(environment)
+        environment_workspace_name = environment_ref.owner(configured.workspace)
+        environment_workspace = (
+            physical_workspace
+            if environment_workspace_name == configured.workspace
+            else find_workspace(environment_workspace_name, client=client)
+        )
+        attached_environment = reference(
+            find_item(
+                environment_workspace,
+                environment_ref.name,
+                item_type=ENVIRONMENT,
+                client=client,
+            )
+        )
+    else:
+        attached_environment = bound.environment
+
     payload = {
         "executionData": {
             "compute": "Spark",
             "computeConfiguration": {
-                "defaultLakehouse": reference(default_lakehouse),
-                "attachedEnvironment": reference(attached_environment),
+                "defaultLakehouse": default_lakehouse,
+                "attachedEnvironment": attached_environment,
             },
         }
     }

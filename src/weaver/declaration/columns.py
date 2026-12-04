@@ -28,6 +28,10 @@ def metadata_column_references(document: SesDocument) -> tuple[tuple[str, str], 
         for column in document.declared_comparison_columns
     )
     references.extend(
+        ("Comparison exclusions", column)
+        for column in document.declared_comparison_exclusions
+    )
+    references.extend(
         ("Column notes", column.name)
         for column in document.schema
         if column.note is not None

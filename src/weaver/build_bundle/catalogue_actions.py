@@ -141,7 +141,8 @@ def _stage(
 
 
 def render_catalogue_upgrade(catalogue, *, catalogue_target):
-    from ..catalogue.tables import SEMANTIC_MODEL_TABLE, SEMANTIC_TABLES
+    from ..catalogue.state import INTRODUCED_COLUMNS
+    from ..catalogue.tables import CATALOGUE_TABLES, SEMANTIC_TABLES
     from ..errors import BuildError
 
     statements = []
@@ -149,11 +150,14 @@ def render_catalogue_upgrade(catalogue, *, catalogue_target):
         from ..catalogue.installation import render_installation_upgrade
 
         statements.append(render_installation_upgrade(catalogue.installation_upgrade))
+    declared = {table.name: table for table in CATALOGUE_TABLES}
     for table, column in catalogue.schema_additions:
-        if table == SEMANTIC_MODEL_TABLE.name and column == "Table ordinal":
-            data_type = "bigint"
-        else:
+        if column not in INTRODUCED_COLUMNS.get(table, ()):
             raise BuildError(f"Unsupported catalogue column upgrade {table}.{column}")
+        owner = declared[table]
+        data_type = next(
+            spec.warehouse_type for spec in owner.columns if spec.public_name == column
+        )
         target = f"[_].{identifier(table)}"
         statements.append(
             f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID({literal(target)}) "

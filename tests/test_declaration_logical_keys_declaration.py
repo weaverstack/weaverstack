@@ -248,7 +248,14 @@ def test_a_view_has_no_declared_schema_so_its_key_columns_defer_to_build():
 
 
 @pytest.mark.parametrize(
-    "key", ["Comparison columns", "Identity", "Not null", "Incremental"]
+    "key",
+    [
+        "Comparison columns",
+        "Comparison exclusions",
+        "Identity",
+        "Not null",
+        "Incremental",
+    ],
 )
 @weaver_test()
 def test_a_view_declares_nothing_that_implies_storage(key):

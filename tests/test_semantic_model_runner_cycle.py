@@ -103,11 +103,13 @@ def test_semantic_nodes_keep_known_graph_order_and_runner_failure_policy(
             if not failure
             else ["failed", "succeeded", "succeeded"]
             if fault_tolerant
-            else ["failed", "blocked", "pending"]
+            else ["failed", "pruned", "pending"]
         )
         assert statuses == expected
-        assert [row["result"] for row in writer.rows("LoadStatus")] == expected
-        assert len(writer.rows("Log")) == 3
+        # A pruned node records nothing.
+        recorded = [one for one in expected if one != "pruned"]
+        assert [row["result"] for row in writer.rows("LoadStatus")] == recorded
+        assert len(writer.rows("Log")) == len(recorded)
         assert not writer.rows("Bookmark") and not writer.rows("LoadStatistic")
         assert writer.flushes == 1
         assert not session.python and not session.spark_sql
@@ -298,12 +300,13 @@ def test_an_untraced_model_waits_only_for_what_the_selection_runs():
     assert set(ids) == {ROOT, stock}
     assert stale.upstream(ids[ROOT]) == {ids[stock]}
 
-    # An exact-name load adds no ordering.
+    # A name selection orders the same way.
     named = load_dag(
         installed, items=(warehouse, ITEM), names=("Sales.Stock", str(ITEM.item_name))
     )
-    assert len(named.nodes) == 2
-    assert not named.edges
+    ids = {node.logical_id: node.node_id for node in named.nodes}
+    assert set(ids) == {ROOT, stock}
+    assert named.upstream(ids[ROOT]) == {ids[stock]}
 
 
 @weaver_test()

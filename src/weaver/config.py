@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any, Mapping
@@ -99,11 +100,17 @@ def resolve_workspace(
     catalogue: str | None = None,
     workspace_config: str | Path | None = None,
 ) -> Workspace:
-    """Resolve explicit values before the project configuration."""
+    """Resolve explicit values before the project configuration.
 
-    if workspace is None and workspace_config is None:
-        workspace_config = discovered_workspace_config()
-    configured = load_workspace(workspace_config) if workspace_config else None
+    Without a named file, the project's ``workspace-config.yml`` is read. A
+    named workspace keeps that file's settings only when the file names the
+    same workspace: its targets and Environment belong to that workspace.
+    """
+
+    if workspace_config:
+        configured = load_workspace(workspace_config)
+    else:
+        configured = _discovered_workspace(workspace)
     resolved_identity = (
         workspace
         if workspace is not None
@@ -134,6 +141,40 @@ def resolve_workspace(
         else None,
     }
     return Workspace(**common)
+
+
+def _discovered_workspace(named: str | None) -> Workspace | None:
+    discovered = discovered_workspace_config()
+    if discovered is None:
+        return None
+    if named is not None and _configured_workspace_name(discovered) != named:
+        # A file for another workspace is not read, so its errors stop nothing here.
+        return None
+    return load_workspace(discovered)
+
+
+_TOP_LEVEL_WORKSPACE = re.compile(r"^workspace:[ \t]*(.*?)[ \t]*(?:#.*)?$", re.M)
+
+
+def _configured_workspace_name(path: Path) -> str | None:
+    """The workspace a configuration file names, read without validating it.
+
+    A file YAML cannot parse is searched for a plain top-level ``workspace:``
+    line, so a broken file is still reported when it names this workspace.
+    """
+
+    import yaml
+
+    text = path.read_text(encoding="utf-8")
+    try:
+        payload = yaml.safe_load(text)
+    except yaml.YAMLError:
+        found = _TOP_LEVEL_WORKSPACE.search(text)
+        return found.group(1).strip("'\"") if found else None
+    if not isinstance(payload, dict):
+        return None
+    workspace = payload.get("workspace")
+    return workspace if isinstance(workspace, str) else None
 
 
 #: Fields a caller may replace on a resolved Workspace. ``workspace`` is not one:
@@ -230,7 +271,7 @@ def _execution(
 
         execution:
           build:
-            warehouse_concurrency: 2
+            warehouse_concurrency: 4
             spark_concurrency: 4
             onelake_concurrency: 8
             shortcut_concurrency: 2

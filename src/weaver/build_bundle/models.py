@@ -48,11 +48,13 @@ DELETE_FILE = "delete_file"
 DROP_PROCEDURE = "drop_procedure"
 
 #: Prune kinds. Each names one frozen drop the build computed against the target:
-#: a Spark SQL DROP for a table/view/schema, a directory removal for a folder.
+#: a SQL DROP for a table/view/schema/procedure, a directory removal for a folder.
 PRUNE_TABLE = "prune_table"
 PRUNE_VIEW = "prune_view"
 PRUNE_SCHEMA = "prune_schema"
 PRUNE_FOLDER = "prune_folder"
+#: A procedure no Registry row claims and the repository does not declare.
+PRUNE_PROCEDURE = "prune_procedure"
 
 #: Catalogue actions target the central Warehouse. Claim deletion precedes
 #: physical work; publication follows it with Registry last.

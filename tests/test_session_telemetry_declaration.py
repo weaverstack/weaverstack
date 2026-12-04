@@ -67,6 +67,7 @@ def test_a_session_sql_executor_records_every_tds_operation():
     backing.query.return_value = []
     backing.query_result_sets.return_value = ()
     backing.call_procedure.return_value = {}
+    backing.stream_limited.return_value = iter(())
     telemetry = SessionTelemetry()
     executor = SessionSqlExecutor(backing, telemetry)
 
@@ -76,7 +77,7 @@ def test_a_session_sql_executor_records_every_tds_operation():
     executor.query_result_sets("select 1; select 2")
     executor.call_procedure("p", outputs=(("n", "int"),))
     executor.call_procedure_with_results("p", outputs=(("n", "int"),))
-    executor.query_limited("select * from T", limit=10)
+    list(executor.stream_limited("select * from T", limit=10))
 
     assert [event.operation for event in telemetry.events()] == [
         "execute",
@@ -85,7 +86,7 @@ def test_a_session_sql_executor_records_every_tds_operation():
         "query_result_sets",
         "call_procedure",
         "call_procedure_with_results",
-        "query_limited",
+        "stream_limited",
     ]
     assert telemetry.resources_used() == {"tds"}
 

@@ -19,13 +19,7 @@ select @weaver_rows_rejected = count(*) from $reject_table;
 $duplicate_key_count
 end;
 -- Nothing is written yet, so the target is left as it was.
-if @weaver_rows_rejected > 0 and @fault_tolerant = 0
-begin
-$reject_refusal_assignment
-    if @return_refusal = 0
-        throw 51020, '$intolerant_message', 1;
-    return;
-end;
+$reject_refusal
 
 /*-- Staging becomes the accepted incoming state --*/
 
@@ -142,7 +136,11 @@ begin
             -- the refusal: an uncaught THROW returns no output values at all.
     $breach_result_assignment
             if @fault_tolerant = 0 and @return_refusal = 0
+            begin
+                -- THROW reads % as a format marker; doubled, each is raised as itself.
+                set @weaver_error = replace(@weaver_error, '%', '%%');
                 throw 51021, @weaver_error, 1;
+            end;
             return;
         end;
     end;
@@ -181,4 +179,5 @@ end;
 
 if @weaver_rows_rejected > 0 and @weaver_error is null
     set @weaver_error = cast(@weaver_rows_rejected as varchar(20))
+        + ' of ' + cast(@weaver_rows_read as varchar(20))
         + ' $tolerated_message';

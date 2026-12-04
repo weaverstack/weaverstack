@@ -60,6 +60,8 @@ class PlannedStage:
     follows: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: Action id to the ``(producer action id, result type)`` it consumes.
     results: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    #: What this stage does to the objects a person reads about in a dry run.
+    effects: tuple = ()
 
     def __post_init__(self) -> None:
         if self.phase not in _PHASE_RANK:
@@ -141,6 +143,7 @@ def merge_layer_stages(stages: Iterable[PlannedStage]) -> tuple[PlannedStage, ..
                 requires=_merged(stage.requires for stage in group),
                 follows=_merged(stage.follows for stage in group),
                 results={k: v for stage in group for k, v in stage.results.items()},
+                effects=tuple(e for stage in group for e in stage.effects),
             )
         )
     return tuple(merged)

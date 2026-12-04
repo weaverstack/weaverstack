@@ -181,18 +181,18 @@ def test_load_dag_crosses_targets_only_when_both_are_requested(estate):
 
 
 @weaver_test()
-def test_names_select_exact_nodes_without_dependencies_or_edges(estate):
+def test_names_select_exact_nodes_and_keep_the_edges_between_them(estate):
     dag = load_dag(
         estate,
         items=(PRODUCER,),
-        names=("Sales.Order", "Sales.Daily"),
+        names=("Sales.Daily", "Sales.Order"),
     )
 
-    assert set(node_ids(dag)) == {
+    assert node_ids(dag) == (
         "load:Lakehouse/Raw_LH/Tables/Sales.Order",
         "load:Lakehouse/Raw_LH/Tables/Sales.Daily",
-    }
-    assert dag.edges == ()
+    )
+    assert dag.edges == (node_ids(dag),)
 
 
 @weaver_test()

@@ -503,6 +503,8 @@ Description: Fabric File-key probe.
 Lineage: Controlled test files.
 
 File key: "*.csv"
+
+Reject percentage threshold: 100
 '''.strip(), language=PYTHON)
 
     def read(self):
@@ -666,8 +668,10 @@ def test_a_tolerant_file_key_rejection_is_enforced_through_the_fabric_mount(
     """The tolerant case, which is the one that shows every outcome at once.
 
     A bad file is rejected, a good file is published, and the change document
-    records the survivor. What ``fault_tolerant=False`` decides instead is a
-    semantic the core suite owns; both settle on the same reject table.
+    records the survivor. The probe declares a reject threshold of 100, so one
+    rejected file of two publishes. What ``fault_tolerant=False`` and a lower
+    threshold decide instead is a semantic the core suite owns; each settles on
+    the same reject table.
     """
 
     seen = fabric_lakehouse_estate.env.run_python(

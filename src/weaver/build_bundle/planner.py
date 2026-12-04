@@ -163,8 +163,13 @@ def generate_item_build_bundle(
                 f"inventory for {item} describes {inventory.target_id}, not {target.id}"
             )
 
+    from .legacy_signatures import upgrade_legacy_signatures
     from .reports import bind_reports
 
+    # Plans against current signatures; the upgrade stage rewrites the rows.
+    catalogue, legacy_signatures = upgrade_legacy_signatures(
+        catalogue, repository, items=by_item
+    )
     repository = bind_reports(repository, target_by_item, catalogue)
     registered = _registered_in(catalogue, by_item)
     selection = select_items(
@@ -208,7 +213,9 @@ def generate_item_build_bundle(
 
     from .catalogue_actions import render_catalogue_upgrade
 
-    upgrade = render_catalogue_upgrade(catalogue, catalogue_target=catalogue_target)
+    upgrade = render_catalogue_upgrade(
+        catalogue, catalogue_target=catalogue_target, signatures=legacy_signatures
+    )
     stages: list[PlannedStage] = (
         [upgrade.declaring(provides=(UPGRADED, PREPARED))]
         if upgrade is not None

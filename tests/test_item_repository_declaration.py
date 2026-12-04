@@ -213,7 +213,11 @@ def test_item_signature_covers_its_schema_document_and_support_files(tmp_path):
 
 
 @weaver_test()
-def test_python_document_signature_covers_only_its_transitive_lib_imports(tmp_path):
+def test_a_python_document_signs_its_own_file_and_not_the_helpers_it_imports(
+    tmp_path,
+):
+    """A helper is a runtime artefact of its own, so editing it rebuilds no table."""
+
     root = _estate(tmp_path)
     customer_path = root / "Lakehouse/Raw/Tables/Sales__Customer.py"
     customer_path.write_text(
@@ -223,33 +227,27 @@ def test_python_document_signature_covers_only_its_transitive_lib_imports(tmp_pa
         ),
         encoding="utf-8",
     )
-    _write(
-        root,
-        "Lakehouse/Raw/lib/entry.py",
-        "from .csv_helpers import rows\n",
-    )
-    _write(root, "Lakehouse/Raw/lib/unused.py", "VALUE = 1\n")
+    _write(root, "Lakehouse/Raw/lib/entry.py", "from .csv_helpers import rows\n")
 
     before = parse_item_repository(Location(str(root)))
     customer = WeaverDocumentId.parse("Lakehouse/Raw/Tables/Sales.Customer")
-    folder = WeaverDocumentId.parse("Lakehouse/Raw/Files/Sales.Customer")
-
-    _write(root, "Lakehouse/Raw/lib/unused.py", "VALUE = 2\n")
-    unused_changed = parse_item_repository(Location(str(root)))
-    assert (
-        unused_changed.source_documents[customer].effective_signature
-        == before.source_documents[customer].effective_signature
-    )
 
     _write(root, "Lakehouse/Raw/lib/csv_helpers.py", "def rows():\n    return [1]\n")
-    imported_changed = parse_item_repository(Location(str(root)))
+    after = parse_item_repository(Location(str(root)))
+
     assert (
-        imported_changed.source_documents[customer].effective_signature
-        != unused_changed.source_documents[customer].effective_signature
+        after.source_documents[customer].physical_signature
+        == before.source_documents[customer].physical_signature
     )
+    assert after["Lakehouse/Raw"].signature != before["Lakehouse/Raw"].signature
+
+    customer_path.write_text(
+        customer_path.read_text() + "\n# revised\n", encoding="utf-8"
+    )
+    edited = parse_item_repository(Location(str(root)))
     assert (
-        imported_changed.source_documents[folder].effective_signature
-        == unused_changed.source_documents[folder].effective_signature
+        edited.source_documents[customer].physical_signature
+        != after.source_documents[customer].physical_signature
     )
 
 

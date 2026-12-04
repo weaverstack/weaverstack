@@ -392,7 +392,7 @@ def test_direct_signature_upgrade_converges_after_one_selection(tmp_path):
     previous = dict(installed.registered)
     previous[identity] = replace(
         previous[identity],
-        signature=repository.source_documents[identity].effective_signature,
+        signature=repository.source_documents[identity].source_hash,
     )
     inventories = {
         item: FixtureInventory.from_repository(

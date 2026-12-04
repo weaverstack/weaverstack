@@ -167,7 +167,7 @@ def changed_semantic_validations(
         for identity in item_validated_objects(repository, item=item):
             key = (identity.object_id.schema, identity.object_id.object)
             source = repository.source_documents[identity]
-            if installed.get(key) != source.effective_signature:
+            if installed.get(key) != source.source_hash:
                 changed.add(identity)
     return frozenset(changed)
 

@@ -337,7 +337,7 @@ def test_a_keyed_table_is_signed_by_its_shape_as_well_as_its_source(tmp_path):
 
     keyed, _unkeyed = _keyed_and_unkeyed(tmp_path)
 
-    assert keyed.physical_signature != keyed.effective_signature
+    assert keyed.physical_signature != keyed.source_hash
 
 
 @weaver_test()
@@ -350,7 +350,7 @@ def test_an_unkeyed_table_uses_the_direct_implementation_version(tmp_path):
 
     assert unkeyed.implementation_version == 1
     assert unkeyed.physical_signature == salted_signature(
-        unkeyed.effective_signature, unkeyed.implementation_version
+        unkeyed.source_hash, unkeyed.implementation_version
     )
 
 
@@ -386,12 +386,10 @@ def test_a_keyed_table_whose_shape_version_moves_is_selected_for_rebuild(tmp_pat
         )
 
     declared = declared_signatures(repository, selected)
-    at_another_version = salted_signature(
-        keyed.effective_signature, KEYED_TABLE_VERSION + 1
-    )
+    at_another_version = salted_signature(keyed.source_hash, KEYED_TABLE_VERSION + 1)
 
     assert impact(declared[document_id("DWG.Customer")]).changed == ()
     # An installed table at the shape before the column existed, and one at any
     # other shape version, are both changes the walk carries.
-    assert impact(keyed.effective_signature).changed == (document_id("DWG.Customer"),)
+    assert impact(keyed.source_hash).changed == (document_id("DWG.Customer"),)
     assert impact(at_another_version).changed == (document_id("DWG.Customer"),)

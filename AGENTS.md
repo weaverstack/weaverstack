@@ -981,6 +981,7 @@ procedural Wipe and Mirror runs    create_onelake_shortcuts / await_addressable
 per-batch settlement chains        the native-session lane
 initialise(reports=...)            Power BI item creation in initialise
 SemanticModel/annotations          physical_summary / _summary_category
+build_signature (a Python document signed with the lib/ modules it imports)
 ```
 
 The `provision` scope went when the suite moved to fixed items. Standing the

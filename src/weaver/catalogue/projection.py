@@ -92,7 +92,7 @@ def _test_dictionary_rows(repository, scope, validations) -> list[dict]:
                 **_described(source, all_documents, repository),
                 # Assumptions have one side and therefore no correlation key.
                 "primary_key": column_set(document.primary_key) or None,
-                "signature": source.effective_signature,
+                "signature": source.source_hash,
             }
         )
     return rows
@@ -112,7 +112,7 @@ def _semantic_model_test_rows(repository, scope, validations) -> list[dict]:
             {
                 **_identity(scope, identity),
                 "definition": json_text(semantic_test_definition(source)),
-                "signature": source.effective_signature,
+                "signature": source.source_hash,
             }
         )
     return rows
@@ -152,7 +152,7 @@ def _dependency_rows(repository, scope, consumers) -> list[dict]:
                 "referenced_object_name": (
                     producer.object_id.object if producer is not None else None
                 ),
-                "signature": source.effective_signature,
+                "signature": source.source_hash,
             }
         )
     return rows

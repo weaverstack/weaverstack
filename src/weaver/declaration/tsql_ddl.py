@@ -23,11 +23,14 @@ from .tsql_program import parse_tsql_program, validate_query_contract
 TYPE_MAPPING_PATH = Path(__file__).resolve().parent / "warehouse_type_mapping.yml"
 
 
-def generate_tsql_table_script(document: SesDocument, body: str) -> str:
+def generate_tsql_table_script(
+    document: SesDocument, body: str, *, target: str | None = None
+) -> str:
     """Generate a script that builds the main table from its staging-query shape.
 
     A delete query is materialised separately and validated against the primary
-    key; it never contributes to table shape.
+    key; it never contributes to table shape. ``target`` creates the table
+    under another ``Schema.Object`` name, as the in-place shape check does.
     """
 
     mapping = _load_type_mapping()
@@ -54,10 +57,11 @@ def generate_tsql_table_script(document: SesDocument, body: str) -> str:
         )
     )
 
+    target = target or document.qualified
     if document.has_declared_schema:
-        create_sql = _render_declared_create(document, temp_table)
+        create_sql = _render_declared_create(document, temp_table, target)
     else:
-        create_sql = _render_inferred_create(document, temp_table, mapping)
+        create_sql = _render_inferred_create(document, temp_table, mapping, target)
 
     deletes = program.deletes is not None
     return (
@@ -146,9 +150,9 @@ def generate_tsql_view_script(document: SesDocument, body: str) -> str:
 
 
 def _render_inferred_create(
-    document: SesDocument, temp_table: str, mapping: dict
+    document: SesDocument, temp_table: str, mapping: dict, qualified: str
 ) -> str:
-    target = _quote_multipart(document.qualified)
+    target = _quote_multipart(qualified)
     temp_literal = _sql_literal(f"tempdb..{temp_table}")
     identity = document.identity_column
     return render_sql_template(
@@ -168,7 +172,7 @@ def _render_inferred_create(
         # Both are written into a literal that builds the statement, and an
         # object name may hold an apostrophe.
         quoted_target=_escape_literal(target),
-        quoted_pk_constraint=_escape_literal(_pk_constraint_name(document.qualified)),
+        quoted_pk_constraint=_escape_literal(_pk_constraint_name(qualified)),
     )
 
 
@@ -263,8 +267,10 @@ def _render_internal_guard(column, temp_literal: str, what: str | None = None) -
     )
 
 
-def _render_declared_create(document: SesDocument, temp_table: str) -> str:
-    target = _quote_multipart(document.qualified)
+def _render_declared_create(
+    document: SesDocument, temp_table: str, qualified: str
+) -> str:
+    target = _quote_multipart(qualified)
     temp_literal = _sql_literal(f"tempdb..{temp_table}")
     return render_sql_template(
         "ddl/declared_create_table",
@@ -274,7 +280,7 @@ def _render_declared_create(document: SesDocument, temp_table: str) -> str:
         declared_column_definitions=_render_declared_definitions(document),
         target_table=target,
         target_table_literal=_sql_literal(target),
-        pk_alter_sql=_render_declared_pk(document, target),
+        pk_alter_sql=_render_declared_pk(document, target, qualified),
     )
 
 
@@ -297,11 +303,11 @@ def _render_declared_columns_cte(document: SesDocument) -> str:
     )
 
 
-def _render_declared_pk(document: SesDocument, target: str) -> str:
+def _render_declared_pk(document: SesDocument, target: str, qualified: str) -> str:
     if not document.primary_key:
         return ""
     columns = ", ".join(_quote_part(name) for name in document.primary_key)
-    constraint = _pk_constraint_name(document.qualified)
+    constraint = _pk_constraint_name(qualified)
     return (
         f"\nalter table {target} add constraint {constraint} "
         f"primary key nonclustered ({columns}) not enforced;\n"

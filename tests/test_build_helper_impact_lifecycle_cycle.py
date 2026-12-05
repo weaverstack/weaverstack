@@ -560,8 +560,10 @@ def test_a_cut_on_a_helper_between_stops_only_the_paths_through_it(life):
 
 
 @weaver_test()
-def test_a_cut_on_an_importer_rebuilds_it_and_keeps_its_readers(life):
-    """Its code changed, so it is rebuilt; its pointer is refreshed in place."""
+def test_a_cut_on_an_importer_keeps_its_data_and_its_readers(life):
+    """No_impact alone updates it in place: the helper it runs is deployed,
+    its data and run state stay, and its readers are not impacted. Its
+    pointer is refreshed in place."""
 
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     preview = life.build(dry_run=True, no_impact=[r"Sales\.Orders"])
@@ -569,16 +571,21 @@ def test_a_cut_on_an_importer_rebuilds_it_and_keeps_its_readers(life):
         preview,
         {
             "Orders": "imports lib/dates.py, which changed; "
-            "impact stops here by --no-impact"
+            "updated in place by --no-impact (data kept)"
         },
+    )
+    assert not any(
+        effect.consequence == "dropped_data" and effect.name == "Sales.Orders"
+        for effect in preview.result.preview.effects
     )
     before = snapshot(life)
     step = life.build(no_impact=[r"Sales\.Orders"])
+    assert helper_deployed(step, "lib/dates.py")
     assert_outcome(
         life,
         before,
         step,
-        rebuilt=("Orders", "Ledger", "Close", "Both"),
+        rebuilt=("Ledger", "Close", "Both"),
         refreshed=("Portable",),
     )
     assert check_status(life) == "pending"

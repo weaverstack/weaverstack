@@ -605,10 +605,36 @@ first, so each impacted object records the root it came from
 (`Impact.origins`), which the dry run gives as its reason
 (`BuildSelection.cause`).
 
+How an object named in `rebuild` and/or `no_impact` is treated, when it has
+changed or been requested:
+
+| Named in | Itself | Downstream |
+|---|---|---|
+| neither | rebuilt if changed | full impact |
+| `rebuild` | dropped and rebuilt, as if its signature had changed | full impact |
+| `no_impact` | metadata and procedures only: its data is kept | not impacted |
+| both | dropped and rebuilt | not impacted |
+
 Impact passes through no `no_impact` object and no kept Prohibit rebuild
 object. A `no_impact` object impact reaches is held: its Registry row,
-certification, Bookmark and LoadStatus stay as they are. One that is itself
-changed or requested is rebuilt and impacts nothing. A cut stops the path
+certification, Bookmark and LoadStatus stay as they are. A changed Table or
+Folder `no_impact` alone names, Prohibit rebuild or not, is updated in place
+(`BuildSelection.in_place`, `build_bundle.in_place`): nothing drops or creates
+it, so its rows, Delta history, Bookmark and LoadStatus stay, while
+publication brings its Registry row and catalogue entries up to the new
+document and its load procedure or module redeploys as a changed runtime
+artefact. Its certification follows the new document once the Build
+succeeds; LoadStatus is not reset, because the data did not change. A change
+to its physical shape is refused before any work: the plan refuses another
+kind of object, a changed primary key, Not null list or identity column (from
+`_.TableDictionary`), and a query-inferred shape over an object the same Build
+rebuilds; a shape check (`verify_table`) that every other action waits for,
+decertification included, compares what the document would create with the
+installed object in Fabric: a Delta Table's column names, order and types,
+partitioning and declared protocol minima, and a Warehouse table's every
+`sys.columns` attribute, through a table created beside it and dropped. A
+changed View named the same way is redefined (`redefined`). `rebuild` takes
+precedence. A changed object in both is rebuilt and impacts nothing. A cut stops the path
 through it only; another path still reaches what lies beyond. A Prohibit
 rebuild object impact reaches is kept and passes nothing on, since what reads
 it still reads what it read. `rebuild` is the one override, and the CLI and
@@ -631,8 +657,8 @@ Pending. The importer records the helper as its origin, and the dry run says
 `imports lib/dates.py, which changed`. A helper in `no_impact` is still
 deployed, and stops the import paths through it: an object every path reaches
 it by crosses that cut is held, and one reached another way, or changed
-itself, is rebuilt. An importer in `no_impact` is rebuilt, like a changed
-object, and impacts nothing.
+itself, is rebuilt. An importer `no_impact` alone names keeps its data: the
+helper it runs is deployed, and it impacts nothing.
 
 Freshness (`stale_through_shortcuts`) compares a pointer with its readers in
 other items only. A reader in the pointer's own item dated before it was kept

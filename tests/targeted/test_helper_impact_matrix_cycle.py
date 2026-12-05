@@ -30,6 +30,8 @@ calls nothing in Weaver:
 5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names it.
    A ``no_impact`` table impact reaches that is not itself a root is held, and
    so is a table that would run a root only through a ``no_impact`` helper.
+6. A root table ``no_impact`` names and ``rebuild`` does not is updated in
+   place: neither dropped nor kept, Prohibit rebuild or not.
 """
 
 from __future__ import annotations
@@ -255,6 +257,7 @@ class Scenario:
 class Expected:
     rebuilt_tables: set[str]
     kept: set[str]
+    in_place: set[str]
     held: set[str]
     helpers: set[str]
     test: bool
@@ -336,10 +339,12 @@ def oracle(estate: Estate, scenario: Scenario) -> Expected:
         if table not in running and runs_root(estate, imports, helper_roots, set())
     }
     held = (held | cut_off) - impacted
-    kept = impacted & guarded
+    in_place = (roots & cut_tables) - set(scenario.rebuild_tables)
+    kept = (impacted & guarded) - in_place
     return Expected(
-        rebuilt_tables=impacted - kept,
+        rebuilt_tables=impacted - kept - in_place,
         kept=kept,
+        in_place=in_place,
         held=held,
         helpers=helper_roots,
         test=runs_root(estate, estate.test_imports, helper_roots, cut_helpers),
@@ -472,6 +477,9 @@ def test_selection_matches_the_oracle(estates, seed):
         assert set(selection.prohibited) == {table_id(t) for t in expected.kept}, (
             context
         )
+        assert set(selection.in_place) == {
+            table_id(t) for t in expected.in_place
+        }, context
         assert set(selection.impact.held) == {table_id(t) for t in expected.held}, (
             context
         )

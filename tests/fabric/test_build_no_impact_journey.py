@@ -1,0 +1,385 @@
+"""``no_impact`` alone updates a Table in place in Fabric, and never drops data.
+
+One Lakehouse Table and one Warehouse table, each with a reader, are built and
+loaded. Then, in sequence:
+
+.. code-block:: text
+
+    in place    both change only their comparison key under no_impact: rows,
+                Delta history and the Warehouse object stay, the procedure and
+                module are the new ones, the readers are untouched, the next
+                Build is a no-op, and a load compares by the new key
+    refused     both change a column's type under no_impact: Fabric's in-place
+                check refuses before any work, naming the column, and nothing
+                changes
+    both        both are named in rebuild and no_impact: each is rebuilt and
+                emptied, and its reader is not
+
+The fast matrix in ``tests/test_build_no_impact_matrix_cycle.py`` proves what
+Weaver decides; this proves what Fabric does with it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from support.weaver_test import weaver_test
+
+import weaver
+from weaver.targets import ItemRef, WarehouseTarget
+
+SCHEMA = "InPlace"
+LAKE = "Lakehouse/InPlaceLake"
+HOUSE = "Warehouse/InPlaceHouse"
+SOURCE = "InPlaceSource"
+CUT = r"InPlace\.(Lake|House)"
+
+
+def _lake(*, exclusions=False, amount="bigint", described="Rows kept in place."):
+    excluded = "Comparison exclusions: Note\n\n" if exclusions else ""
+    return f'''"""
+Table ID: {SCHEMA}.Lake
+
+Description: {described}
+
+Lineage: The source in dbo.
+
+Dependencies: []
+
+Primary key: Id
+
+{excluded}Schema:
+  Id: string
+  Amount: {amount}
+  Note: string
+"""
+
+from weaver import Table
+
+
+class {SCHEMA}__Lake(Table):
+    def read(self):
+        rows = self.spark.table(self.lakehouse.qualify("dbo", "{SOURCE}"))
+        return rows.selectExpr("Id", "cast(Amount as {amount}) as Amount", "Note"), []
+'''
+
+
+def _lake_reader():
+    return f'''"""
+Table ID: {SCHEMA}.LakeReader
+
+Description: What reads the in-place Table.
+
+Lineage: $InPlace.Lake
+
+Dependencies:
+  - {SCHEMA}.Lake
+
+Primary key: Id
+
+Schema:
+  Id: string
+"""
+
+from weaver import Table
+
+
+class {SCHEMA}__LakeReader(Table):
+    def read(self):
+        rows = self.spark.table(self.lakehouse.qualify("{SCHEMA}", "Lake"))
+        return rows.select("Id"), []
+'''
+
+
+def _house(*, exclusions=False, amount="bigint", described="Rows kept in place."):
+    excluded = "Comparison exclusions: Note\n\n" if exclusions else ""
+    return f"""/*
+Table ID: {SCHEMA}.House
+
+Description: {described}
+
+Lineage: The source in dbo.
+
+Dependencies: []
+
+Primary key: Id
+
+{excluded}*/
+select cast(Id as varchar(16)) as Id
+     , cast(Amount as {amount}) as Amount
+     , cast(Note as varchar(64)) as Note
+  from [dbo].[{SOURCE}]
+"""
+
+
+def _house_reader():
+    return f"""/*
+View ID: {SCHEMA}.HouseReader
+
+Description: What reads the in-place table.
+
+Lineage: $InPlace.House
+
+Dependencies:
+  - {SCHEMA}.House
+*/
+select Id from {SCHEMA}.House
+"""
+
+
+def write_repository(root: Path, **options) -> Path:
+    lake_options = dict(options)
+    for kind, item in (("Lakehouse", LAKE), ("Warehouse", HOUSE)):
+        schema = root / kind / item.split("/")[1] / "schemas" / f"{SCHEMA}.yml"
+        schema.parent.mkdir(parents=True, exist_ok=True)
+        schema.write_text(
+            f"Schema ID: {SCHEMA}\nDescription: Tables kept in place.\n",
+            encoding="utf-8",
+        )
+    tables = root / "Lakehouse" / LAKE.split("/")[1] / "Tables"
+    tables.mkdir(parents=True, exist_ok=True)
+    (tables / f"{SCHEMA}__Lake.py").write_text(_lake(**lake_options), "utf-8")
+    (tables / f"{SCHEMA}__LakeReader.py").write_text(_lake_reader(), "utf-8")
+    house = root / "Warehouse" / HOUSE.split("/")[1]
+    house_options = dict(options)
+    if house_options.get("amount") == "string":
+        house_options["amount"] = "varchar(32)"
+    (house / f"{SCHEMA}.House.sql").write_text(_house(**house_options), "utf-8")
+    (house / f"{SCHEMA}.HouseReader.sql").write_text(_house_reader(), "utf-8")
+    return root
+
+
+class Estate:
+    def __init__(self, *, session, livy, workspace, lakehouse, warehouse, catalogue):
+        self.session = session
+        self.livy = livy
+        self.lakehouse = lakehouse
+        self.warehouse = warehouse
+        self.catalogue = catalogue
+        self.items = [
+            f"{LAKE}=Lakehouse/{lakehouse}",
+            f"{HOUSE}=Warehouse/{warehouse.item.name}",
+        ]
+        self.dbo = f"`{workspace.workspace}`.`{lakehouse}`.`dbo`"
+        self.table = f"`{workspace.workspace}`.`{lakehouse}`.`{SCHEMA}`.`Lake`"
+
+    def seed(self, rows) -> None:
+        """Replace both engines' source with ``(Id, Amount, Note)`` rows."""
+
+        values = ", ".join(f"('{i}', {a}, '{n}')" for i, a, n in rows)
+        self.livy.run(
+            f"spark.sql('CREATE SCHEMA IF NOT EXISTS {self.dbo}')\n"
+            f"spark.sql('''CREATE OR REPLACE TABLE {self.dbo}.`{SOURCE}` USING delta "
+            f"AS SELECT * FROM VALUES {values} AS t(Id, Amount, Note)''')\n"
+            "emit({'seeded': True})\n"
+        )
+        self.warehouse.executor.execute_script(
+            f"drop table if exists [dbo].[{SOURCE}];\n"
+            f"create table [dbo].[{SOURCE}] (Id varchar(16), Amount bigint, "
+            "Note varchar(64));\n"
+            f"insert into [dbo].[{SOURCE}] values {values};\n"
+        )
+
+    def build(self, root: Path, **options):
+        return weaver.build(str(root), items=self.items, session=self.session, **options)
+
+    def load(self):
+        report = weaver.load([LAKE, HOUSE], session=self.session)
+        assert report.succeeded, report
+        return report
+
+    def observe(self) -> dict:
+        """Everything a case compares, at one moment."""
+
+        lake = self.livy.run(
+            f"rows = spark.sql('SELECT Id, Amount, Note FROM {self.table}').collect()\n"
+            f"history = spark.sql('DESCRIBE HISTORY {self.table}').collect()\n"
+            "emit({'rows': sorted([list(r) for r in rows]),\n"
+            "      'history': sorted([[r['version'], r['operation']] "
+            "for r in history])})\n"
+        ).payload
+        executor = self.warehouse.executor
+        house_rows = executor.query(
+            f"select Id, Amount, Note from [{SCHEMA}].[House] order by Id"
+        )
+        house_object = executor.query(
+            "select object_id, convert(varchar(30), create_date, 126) as created "
+            f"from sys.tables where object_id = object_id('[{SCHEMA}].[House]')"
+        )
+        procedure = executor.query(
+            "select m.definition from sys.sql_modules as m "
+            f"where m.[object_id] = object_id('[_].[Load {SCHEMA}.House]')"
+        )
+        registry = self.session.query_tsql(
+            "select [Item name] as item, [Schema name] as s, [Object name] as o, "
+            "[Object role] as role, [Signature] as signature, "
+            "convert(varchar(30), [Build datetime], 126) as built "
+            "from [_].[Registry] where [Item name] in (?, ?)",
+            target=WarehouseTarget(ItemRef(self.catalogue)),
+            parameters=[LAKE.split("/")[1], HOUSE.split("/")[1]],
+        )
+        return {
+            "lake_rows": [tuple(row) for row in lake["rows"]],
+            "lake_history": [tuple(entry) for entry in lake["history"]],
+            "house_rows": [(r["Id"], r["Amount"], r["Note"]) for r in house_rows],
+            "house_object": tuple(house_object[0].values()) if house_object else None,
+            "procedure": procedure[0]["definition"] if procedure else None,
+            "registry": {
+                (row["item"], row["s"], row["o"]): (row["signature"], row["built"])
+                for row in registry
+            },
+        }
+
+
+def _registered(seen, item, name):
+    """The Registry rows of ``name`` in ``item``, the object and its artefacts."""
+
+    return {
+        key: value
+        for key, value in seen["registry"].items()
+        if key[0] == item.split("/")[1] and name in f"{key[1]}.{key[2]}"
+    }
+
+
+ROWS = [("a", 1, "first"), ("b", 2, "second"), ("c", 3, "third")]
+#: ``a`` differs only in Note, which the new key excludes; ``b`` in Amount.
+CHANGED = [("a", 1, "renamed"), ("b", 20, "second"), ("c", 3, "third")]
+
+
+@pytest.fixture(scope="module")
+def journey(
+    tmp_path_factory,
+    weaver_session,
+    livy_session,
+    fabric_workspace,
+    fabric_catalogue,
+    fabric_target_lakehouse,
+    fabric_empty_lakehouse,
+    fabric_lakehouse_cleanup,
+    clean_disposable_warehouse,
+    fabric_initialise_catalogue,
+):
+    fabric_lakehouse_cleanup(fabric_target_lakehouse.name)
+    fabric_empty_lakehouse(fabric_target_lakehouse.name)
+    fabric_initialise_catalogue()
+    estate = Estate(
+        session=weaver_session,
+        livy=livy_session,
+        workspace=fabric_workspace,
+        lakehouse=fabric_target_lakehouse.name,
+        warehouse=clean_disposable_warehouse,
+        catalogue=fabric_catalogue.name,
+    )
+    root = tmp_path_factory.mktemp("in-place")
+    estate.seed(ROWS)
+    write_repository(root)
+    first = estate.build(root)
+    assert first.succeeded, first
+    estate.load()
+    found = {"settled": estate.observe()}
+
+    # In place: only the comparison key changes.
+    write_repository(root, exclusions=True)
+    found["preview"] = estate.build(root, dry_run=True, no_impact=[CUT])
+    found["in_place_build"] = estate.build(root, no_impact=[CUT])
+    found["in_place"] = estate.observe()
+    found["next"] = estate.build(root, dry_run=True)
+    estate.seed(CHANGED)
+    found["load"] = estate.load()
+    found["loaded"] = estate.observe()
+
+    # Refused: a column's type changes.
+    write_repository(root, exclusions=True, amount="string")
+    try:
+        found["refused_build"] = estate.build(root, no_impact=[CUT])
+        found["refused_error"] = None
+    except Exception as error:  # noqa: BLE001 - the test reads it
+        found["refused_build"] = None
+        found["refused_error"] = error
+    found["refused"] = estate.observe()
+
+    # Both: rebuilt alone, readers untouched.
+    write_repository(root, exclusions=True, described="Rebuilt alone.")
+    found["both_build"] = estate.build(root, rebuild=[CUT], no_impact=[CUT])
+    found["both"] = estate.observe()
+    return found
+
+
+@weaver_test(integration=True)
+def test_the_dry_run_says_in_place_and_drops_nothing(journey):
+    preview = journey["preview"]
+    effects = {e.name: e for e in preview.preview.effects}
+    for name in ("InPlace.Lake", "InPlace.House"):
+        assert "updated in place by --no-impact (data kept)" in effects[name].reason
+        assert effects[name].consequence == "updated"
+    assert not any(e.consequence == "dropped_data" for e in preview.preview.effects)
+
+
+@weaver_test(integration=True)
+def test_in_place_keeps_rows_history_and_the_warehouse_object(journey):
+    before, after = journey["settled"], journey["in_place"]
+    assert journey["in_place_build"].succeeded, journey["in_place_build"]
+    assert after["lake_rows"] == before["lake_rows"] and len(before["lake_rows"]) == 3
+    assert after["house_rows"] == before["house_rows"]
+    assert after["lake_history"] == before["lake_history"], "the Delta Table changed"
+    assert after["house_object"] == before["house_object"], "the table was recreated"
+
+
+@weaver_test(integration=True)
+def test_in_place_deploys_the_new_procedure_and_module(journey):
+    before, after = journey["settled"], journey["in_place"]
+    assert after["procedure"] != before["procedure"]
+    for item, name in ((LAKE, "Lake"), (HOUSE, "House")):
+        old = _registered(before, item, f"{SCHEMA}.{name}")
+        new = _registered(after, item, f"{SCHEMA}.{name}")
+        changed = {key for key in new if new[key][0] != old.get(key, (None,))[0]}
+        assert len(changed) >= 2, (item, old, new)  # the object and its artefact
+
+
+@weaver_test(integration=True)
+def test_in_place_leaves_the_readers_alone(journey):
+    before, after = journey["settled"], journey["in_place"]
+    for item, name in ((LAKE, "LakeReader"), (HOUSE, "HouseReader")):
+        assert _registered(after, item, name) == _registered(before, item, name)
+
+
+@weaver_test(integration=True)
+def test_the_next_build_is_a_no_op(journey):
+    selection = journey["next"].selection
+    assert not selection.selected_for_build, selection.selected_for_build
+    assert not selection.selected_for_drop
+
+
+@weaver_test(integration=True)
+def test_a_load_compares_by_the_new_key(journey):
+    report = journey["load"]
+    for node in report.nodes:
+        if node.logical_id.endswith(("InPlace.Lake", "InPlace.House")):
+            assert node.result.rows_updated == 1, (node.logical_id, node.result)
+    loaded = journey["loaded"]
+    lake = {row[0]: row for row in loaded["lake_rows"]}
+    house = {row[0]: row for row in loaded["house_rows"]}
+    assert lake["a"][2] == house["a"][2] == "first"  # Note alone is not compared
+    assert lake["b"][1] == house["b"][1] == 20
+
+
+@weaver_test(integration=True)
+def test_a_shape_change_is_refused_and_changes_nothing(journey):
+    build, error = journey["refused_build"], journey["refused_error"]
+    message = str(error) if error is not None else repr(build)
+    assert error is not None or not build.succeeded
+    assert "cannot be updated in place" in message, message
+    before, after = journey["loaded"], journey["refused"]
+    assert after == before
+
+
+@weaver_test(integration=True)
+def test_both_rebuilds_alone_and_leaves_the_readers(journey):
+    build = journey["both_build"]
+    assert build.succeeded, build
+    before, after = journey["refused"], journey["both"]
+    assert after["lake_rows"] == [] and after["house_rows"] == []
+    assert after["house_object"] != before["house_object"]
+    for item, name in ((LAKE, "LakeReader"), (HOUSE, "HouseReader")):
+        assert _registered(after, item, name) == _registered(before, item, name)

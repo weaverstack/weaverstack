@@ -198,6 +198,10 @@ def generate_item_build_bundle(
     selected_for_drop = set(selection.selected_for_drop)
     selected_for_build = set(selection.selected_for_build)
     removed = set(registered) - selected_ids
+    if selection.in_place:
+        from .in_place import refuse_shape_changes
+
+        refuse_shape_changes(repository, catalogue, selection, inventories)
 
     if catalogue_binding is None:
         return _semantic_bundle_without_catalogue(
@@ -236,8 +240,12 @@ def generate_item_build_bundle(
     upgrade = render_catalogue_upgrade(
         catalogue, catalogue_target=catalogue_target, signatures=legacy_signatures
     )
+    from .in_place import VERIFIED
+
+    # In-place shape checks run first: nothing, not even decertification,
+    # starts until each has passed.
     stages: list[PlannedStage] = (
-        [upgrade.declaring(provides=(UPGRADED, PREPARED))]
+        [upgrade.declaring(requires=(VERIFIED,), provides=(UPGRADED, PREPARED))]
         if upgrade is not None
         else []
     )
@@ -256,6 +264,13 @@ def generate_item_build_bundle(
     )
     effects.extend(
         held_effects(selection, target_by_item=target_by_item, inventories=inventories)
+    )
+    from .in_place import in_place_effects
+
+    effects.extend(
+        in_place_effects(
+            selection, target_by_item=target_by_item, inventories=inventories
+        )
     )
 
     # Decertify everything rebuilt, including pointers refreshed in place.
@@ -276,7 +291,7 @@ def generate_item_build_bundle(
     if catalogue_before is not None:
         stages.append(
             catalogue_before.declaring(
-                requires=(UPGRADED,), provides=(DECERTIFIED, PREPARED)
+                requires=(UPGRADED, VERIFIED), provides=(DECERTIFIED, PREPARED)
             )
         )
 
@@ -308,7 +323,7 @@ def generate_item_build_bundle(
     if reconciliation is not None:
         stages.append(
             reconciliation.declaring(
-                requires=(UPGRADED, DECERTIFIED), provides=(PREPARED,)
+                requires=(UPGRADED, DECERTIFIED, VERIFIED), provides=(PREPARED,)
             )
         )
 
@@ -341,6 +356,7 @@ def generate_item_build_bundle(
                 registered=registered,
                 catalogue_target=catalogue_target,
                 mirrored=catalogue.mirrors,
+                in_place=set(selection.in_place),
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
@@ -687,8 +703,14 @@ def plan_item_build(
     removed=(),
     shortcut_sources=None,
     mirrored=(),
+    in_place=(),
 ) -> PlannedItem:
-    """Plan one item's ordered physical stages from a selection and inventory."""
+    """Plan one item's ordered physical stages from a selection and inventory.
+
+    ``in_place`` are the Tables and Folders whose data the Build keeps while
+    it brings the rest up to their documents; each Table's shape is checked
+    before any other action in the plan (:mod:`.in_place`).
+    """
 
     arguments = dict(
         repository=repository,
@@ -706,6 +728,7 @@ def plan_item_build(
         removed=removed,
         shortcut_sources=shortcut_sources,
         mirrored=mirrored,
+        in_place=set(in_place),
     )
     if item.item_type == SEMANTIC_MODEL:
         from .semantic import semantic_readback_stage, semantic_stage
@@ -780,6 +803,7 @@ def _plan_item(
     removed,
     shortcut_sources,
     mirrored,
+    in_place,
     shortcut_planner,
     prune_planner,
     drop_planner,
@@ -863,6 +887,11 @@ def _plan_item(
             target=target,
         )
     )
+    from .in_place import verify_stage
+
+    verified = verify_stage(repository, in_place, item=item, target=target)
+    if verified is not None:
+        stages.append(verified)
 
     if endpoint_planner is not None:
         refresh = endpoint_planner(stages, item=item, target=target)

@@ -585,14 +585,20 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Stop impact at the objects this regular expression names, written as "
-            "--rebuild takes them. A changed "
-            "or rebuilt object brings down the installed objects that read it, "
-            "and a changed lib/ helper the objects that import it; "
-            "one named here is kept as installed when impact reaches it, and is "
-            "rebuilt without bringing down its readers when it changed itself. "
-            "A helper named here is still deployed, and the objects importing "
-            "it are kept. Other paths still impact. Repeat to name more."
+            "Say that a change to the objects this regular expression names, "
+            "written as --rebuild takes them, touches metadata and procedures, "
+            "not data. Their readers are not rebuilt, and one impact reaches is "
+            "kept as installed. One that changed itself is updated in place: "
+            "its data, Bookmark and LoadStatus stay, and its catalogue entries, "
+            "load procedure or module are brought up to the new document. A "
+            "change to its physical shape is refused before any work; add it to "
+            "--rebuild as well to drop and rebuild it without rebuilding its "
+            "readers. A View is redefined in place. A helper named here is still "
+            "deployed, and the objects importing it keep their data. Other paths "
+            "still impact. Repeat to name more. Neither: rebuilt if changed, "
+            "full impact. --rebuild: dropped and rebuilt, full impact. "
+            "--no-impact: updated in place, data kept, no impact. Both: dropped "
+            "and rebuilt, no impact."
         ),
     )
     build.add_argument(
@@ -601,8 +607,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help=(
             "YAML file with rebuild and no_impact lists of names, as the flags "
-            "take them. They combine with the flags and apply in full each time "
-            "the file is given."
+            "take them, with the same meaning: rebuild drops and rebuilds; "
+            "no_impact alone updates a changed object in place with its data "
+            "kept and leaves its readers alone; both rebuild the object alone. "
+            "They combine with the flags and apply in full each time the file "
+            "is given."
         ),
     )
     build.add_argument(

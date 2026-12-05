@@ -126,6 +126,12 @@ class BuildSelection:
 
     ``overridden`` are the Prohibit rebuild objects a ``rebuild`` instruction
     drops and rebuilds. ``directives`` is what the Build was asked, resolved.
+
+    ``in_place`` are changed Tables and Folders named in ``no_impact`` and not
+    in ``rebuild``: the Build keeps their data and brings everything else up
+    to the new document, so they are neither dropped nor built. ``redefined``
+    are changed Views named the same way, whose definitions are replaced.
+    Neither impacts its readers.
     """
 
     impact: Impact
@@ -134,6 +140,8 @@ class BuildSelection:
     selected_for_build: tuple[WeaverDocumentId, ...]
     overridden: tuple[WeaverDocumentId, ...] = ()
     directives: BuildDirectives = field(default_factory=BuildDirectives)
+    in_place: tuple[WeaverDocumentId, ...] = ()
+    redefined: tuple[WeaverDocumentId, ...] = ()
 
     def to_mapping(self) -> dict:
         return {
@@ -143,6 +151,8 @@ class BuildSelection:
             "selected_for_build": [str(value) for value in self.selected_for_build],
             "overridden": [str(value) for value in self.overridden],
             "directives": self.directives.to_mapping(),
+            "in_place": [str(value) for value in self.in_place],
+            "redefined": [str(value) for value in self.redefined],
         }
 
     @classmethod
@@ -166,6 +176,13 @@ class BuildSelection:
                 for value in mapping.get("overridden", ())
             ),
             directives=BuildDirectives.from_mapping(mapping.get("directives")),
+            in_place=tuple(
+                parse_installed_identity(value) for value in mapping.get("in_place", ())
+            ),
+            redefined=tuple(
+                parse_installed_identity(value)
+                for value in mapping.get("redefined", ())
+            ),
         )
 
     def cause(self, identity) -> str | None:
@@ -197,6 +214,10 @@ class BuildSelection:
         else:
             return None
         cut = directives.label(identity, NO_IMPACT)
+        if identity in self.in_place:
+            return f"{reason}; updated in place by {cut} (data kept)"
+        if identity in self.redefined:
+            return f"{reason}; redefined in place by {cut}"
         if cut is not None and identity not in self.prohibited:
             return f"{reason}; impact stops here by {cut}"
         return reason
@@ -392,8 +413,9 @@ def determine_impact(
     Impact passes through no object in ``no_impact`` or ``kept``. One impact
     reaches is held where it is: a ``no_impact`` object stays as installed, and
     a kept one is reported as impacted, for the caller to keep. A ``no_impact``
-    object that changed or was named in ``rebuild`` is rebuilt, and its readers
-    are not impacted.
+    object that changed or was named in ``rebuild`` impacts none of its
+    readers; :func:`select_build` rebuilds it when ``rebuild`` names it and
+    otherwise updates it in place.
 
     A ``lib/`` helper is not a graph node; what it changes is the code its
     importers run. A helper whose Registry row differs from its bytes, that
@@ -760,7 +782,14 @@ def select_build(
         kept=guarded,
     )
     requested = set(impact.requested)
-    prohibited = (set(impact.impacted) & guarded) - requested
+    in_place, redefined = updated_in_place(
+        repository,
+        impact,
+        directives,
+        registered=registered,
+        mirrored=mirrored,
+    )
+    prohibited = (set(impact.impacted) & guarded) - requested - in_place
     relinked = relinked_pointers(
         repository, impact, no_impact=directives.no_impact, selected=selected
     )
@@ -784,7 +813,9 @@ def select_build(
         if (isinstance(identity, WeaverDocumentId) and identity.shape == MODEL_SHAPE)
         or identity.item in repository.reports
     }
-    selected_for_drop = set(impact.impacted) - prohibited - untouched - models
+    selected_for_drop = (
+        set(impact.impacted) - prohibited - untouched - models - in_place
+    )
     refreshed = ((set(impact.impacted) & pointers) - prohibited) | set(relinked)
     return BuildSelection(
         impact=impact,
@@ -798,7 +829,40 @@ def select_build(
         ),
         overridden=_ordered(requested & guarded),
         directives=directives,
+        in_place=_ordered(in_place),
+        redefined=_ordered(redefined),
     )
+
+
+def updated_in_place(
+    repository, impact: Impact, directives: BuildDirectives, *, registered, mirrored
+) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId]]:
+    """The changed objects a ``no_impact`` instruction alone updates in place.
+
+    ``no_impact`` says a change touches metadata and procedures, not data. An
+    installed Table or Folder that changed, or runs a ``lib/`` helper that did,
+    and that ``no_impact`` names and ``rebuild`` does not, keeps its data: the
+    first set. A View named the same way has no data to keep, so its
+    definition is replaced: the second. A pointer, or a borrowed mirror, holds
+    no data of its own and is left to the ordinary rules.
+    """
+
+    from ..declaration.metadata import FOLDER, TABLE, VIEW
+
+    named = set(directives.no_impact) - set(directives.rebuild)
+    candidates = (set(impact.changed) | set(impact.imported)) & named
+    data, views = set(), set()
+    for identity in candidates:
+        source = repository.source_documents.get(identity)
+        if source is None or source.is_validation:
+            continue
+        if installed_as_pointer(registered, set(mirrored), identity):
+            continue
+        if source.kind in (TABLE, FOLDER):
+            data.add(identity)
+        elif source.kind == VIEW:
+            views.add(identity)
+    return data, views
 
 
 def _physical_types(repository, *, selected, inventories) -> dict:

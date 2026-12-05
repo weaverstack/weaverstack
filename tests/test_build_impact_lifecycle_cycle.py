@@ -464,9 +464,13 @@ class Single:
         return f"{self.subject}-{self.cause}-cut_{self.cut}"
 
 
+#: A changed object a cut alone names is updated in place, or refused when
+#: its shape changed; :mod:`test_build_no_impact_matrix_cycle` holds those
+#: cells beside every other directive, state, kind and route.
 SINGLES = [
     Single(subject, cause, cut)
     for subject, cause, cut in itertools.product(REACH, CAUSES, CUTS)
+    if (cause, cut) != ("changed", "self")
 ]
 
 

@@ -5,13 +5,17 @@ it, or runs a ``lib/`` helper that changed. A :class:`BuildRequest` adds two
 kinds of instruction, each a regular expression over object names in the
 selected items. ``rebuild`` drops and rebuilds the objects it names though
 nothing changed, and naming a Prohibit rebuild object there is what overrides
-its protection. ``no_impact`` stops impact at the objects it names: one impact
-reaches is kept as installed, and impact goes no further through it.
+its protection. ``no_impact`` says a change to the objects it names touches
+metadata and procedures, not data: one impact reaches is kept as installed,
+one that changed itself is updated in place with its data kept, and impact
+goes no further through either. Named in both, an object is rebuilt and
+impacts nothing.
 
 A helper is named by its path within its item, ``lib/dates.py``, or with the
 item, ``Lakehouse/Sales/lib/dates.py``. Named in ``no_impact``, it is still
 deployed when it changed, and the objects that run it through that import are
-kept. Named in ``rebuild``, it is deployed again and every object running it
+kept. An importer ``no_impact`` alone names keeps its data while the helper it
+runs is deployed. Named in ``rebuild``, it is deployed again and every object running it
 is rebuilt.
 
 Instructions come from the command line and from a build policy file, which

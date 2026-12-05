@@ -633,7 +633,10 @@ decertification included, compares what the document would create with the
 installed object in Fabric: a Delta Table's column names, order and types,
 partitioning and declared protocol minima, and a Warehouse table's every
 `sys.columns` attribute, through a table created beside it and dropped. A
-changed View named the same way is redefined (`redefined`). `rebuild` takes
+changed View named the same way is redefined (`redefined`). Stored row
+signatures were taken over the old comparison columns, so after an in-place
+change to them the first load finds every signature different and rewrites
+each row once from staging; later loads compare by the new columns. `rebuild` takes
 precedence. A changed object in both is rebuilt and impacts nothing. A cut stops the path
 through it only; another path still reaches what lies beyond. A Prohibit
 rebuild object impact reaches is kept and passes nothing on, since what reads

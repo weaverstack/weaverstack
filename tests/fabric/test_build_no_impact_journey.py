@@ -61,7 +61,7 @@ from weaver import Table
 class {SCHEMA}__Lake(Table):
     def read(self):
         rows = self.spark.table(self.lakehouse.qualify("dbo", "{SOURCE}"))
-        return rows.selectExpr("Id", "cast(Amount as {amount}) as Amount", "Note"), []
+        return rows.selectExpr("Id", "cast(Amount as {amount}) as Amount", "Note")
 '''
 
 
@@ -88,7 +88,7 @@ from weaver import Table
 class {SCHEMA}__LakeReader(Table):
     def read(self):
         rows = self.spark.table(self.lakehouse.qualify("{SCHEMA}", "Lake"))
-        return rows.select("Id"), []
+        return rows.select("Id")
 '''
 
 
@@ -245,6 +245,8 @@ def _registered(seen, item, name):
 ROWS = [("a", 1, "first"), ("b", 2, "second"), ("c", 3, "third")]
 #: ``a`` differs only in Note, which the new key excludes; ``b`` in Amount.
 CHANGED = [("a", 1, "renamed"), ("b", 20, "second"), ("c", 3, "third")]
+#: After the re-signing load, ``a`` again differs only in Note and ``b`` in Amount.
+AGAIN = [("a", 1, "again"), ("b", 21, "second"), ("c", 3, "third")]
 
 
 @pytest.fixture(scope="module")
@@ -286,6 +288,9 @@ def journey(
     found["in_place"] = estate.observe()
     found["next"] = estate.build(root, dry_run=True)
     estate.seed(CHANGED)
+    found["resign"] = estate.load()
+    found["resigned"] = estate.observe()
+    estate.seed(AGAIN)
     found["load"] = estate.load()
     found["loaded"] = estate.observe()
 
@@ -330,9 +335,13 @@ def test_in_place_keeps_rows_history_and_the_warehouse_object(journey):
 def test_in_place_deploys_the_new_procedure_and_module(journey):
     before, after = journey["settled"], journey["in_place"]
     assert after["procedure"] != before["procedure"]
-    for item, name in ((LAKE, "Lake"), (HOUSE, "House")):
-        old = _registered(before, item, f"{SCHEMA}.{name}")
-        new = _registered(after, item, f"{SCHEMA}.{name}")
+    # The Lakehouse module is deployed as a file named for the document's path.
+    for item, names in (
+        (LAKE, (f"{SCHEMA}.Lake", f"{SCHEMA}__Lake.py")),
+        (HOUSE, (f"{SCHEMA}.House",)),
+    ):
+        old = {k: v for n in names for k, v in _registered(before, item, n).items()}
+        new = {k: v for n in names for k, v in _registered(after, item, n).items()}
         changed = {key for key in new if new[key][0] != old.get(key, (None,))[0]}
         assert len(changed) >= 2, (item, old, new)  # the object and its artefact
 
@@ -351,17 +360,44 @@ def test_the_next_build_is_a_no_op(journey):
     assert not selection.selected_for_drop
 
 
+def _loaded(report):
+    return {
+        node.logical_id.rsplit("/", 1)[-1]: node.result
+        for node in report.nodes
+        if node.logical_id.endswith(("InPlace.Lake", "InPlace.House"))
+    }
+
+
+@weaver_test(integration=True)
+def test_the_first_load_re_signs_every_row_once(journey):
+    """Stored row signatures were taken over the old comparison columns.
+
+    So the first load after the change finds every signature different and
+    rewrites each row once, from staging, under the new signature. This is the
+    cost of changing a comparison key in place; the Build does not re-sign.
+    """
+
+    results = _loaded(journey["resign"])
+    assert len(results) == 2, results
+    for name, result in results.items():
+        assert (result.rows_inserted, result.rows_updated) == (0, 3), (name, result)
+    loaded = journey["resigned"]
+    for rows in (loaded["lake_rows"], loaded["house_rows"]):
+        by_id = {row[0]: row for row in rows}
+        assert by_id["a"][2] == "renamed" and by_id["b"][1] == 20
+
+
 @weaver_test(integration=True)
 def test_a_load_compares_by_the_new_key(journey):
-    report = journey["load"]
-    for node in report.nodes:
-        if node.logical_id.endswith(("InPlace.Lake", "InPlace.House")):
-            assert node.result.rows_updated == 1, (node.logical_id, node.result)
+    results = _loaded(journey["load"])
+    assert len(results) == 2, results
+    for name, result in results.items():
+        assert (result.rows_inserted, result.rows_updated) == (0, 1), (name, result)
     loaded = journey["loaded"]
     lake = {row[0]: row for row in loaded["lake_rows"]}
     house = {row[0]: row for row in loaded["house_rows"]}
-    assert lake["a"][2] == house["a"][2] == "first"  # Note alone is not compared
-    assert lake["b"][1] == house["b"][1] == 20
+    assert lake["a"][2] == house["a"][2] == "renamed"  # Note alone is not compared
+    assert lake["b"][1] == house["b"][1] == 21
 
 
 @weaver_test(integration=True)

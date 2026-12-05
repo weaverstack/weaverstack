@@ -366,10 +366,11 @@ def generate_item_build_bundle(
         if identity.item in repository.semantic_models
     }
     # Nothing about these is recorded: publication inserts their rows again
-    # with the build datetime they had.
+    # with the build datetime they had. One with no row has none to keep.
     kept_dates = {
         identity: catalogue.registered[identity].build_datetime
         for identity in selection.kept_date
+        if identity in catalogue.registered
     }
     publication = planned_publication(
         repository,

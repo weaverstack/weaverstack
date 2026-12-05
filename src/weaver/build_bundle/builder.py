@@ -27,7 +27,7 @@ class Builder:
     execution: ExecutionIdentity
     #: Receives each warning found while compiling the selection.
     warn: Callable[[str], None] | None = field(default=None, compare=False)
-    #: The Build's ``rebuild`` and ``no_impact`` instructions, unresolved.
+    #: The Build's directives, unresolved.
     request: Any = None
 
     def build(self, *, output: Location | None = None) -> BuildBundle:

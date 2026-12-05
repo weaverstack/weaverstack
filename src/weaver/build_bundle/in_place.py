@@ -1,34 +1,34 @@
-"""Update an object in place under ``no_impact``, and refuse what cannot be.
+"""Refuse, before any work, what cannot be altered with its data kept.
 
-An installed object that ``no_impact`` alone governs (changed, not named in
-``rebuild``, and reached by no other impact) keeps its data: a Table's or
-Folder's rows, Delta history, Bookmark and LoadStatus. Its load procedure or
-module, owned validations, Registry row and catalogue entries move to its
-document, and its build datetime stays. Nothing drops or creates it; a View,
-shortcut or ``lib/`` helper, which stores no data, is rebuilt with its date
-kept, and a mirror is copied in as it is.
+An installed object that is altered with its data kept, by Prohibit rebuild or
+``no_rebuild``, keeps a Table's or Folder's rows, Delta history and Bookmark;
+a mirror is first copied in. Its load procedure or module, owned validations,
+Registry row and catalogue entries move to its document, and it is set to
+load. Nothing drops or creates it.
 :func:`~weaver.build_bundle.incremental.outcome` decides that.
 
 Weaver never infers what kind of edit was made (R6), so the only refusals
 compare something declared, before any work:
 
-- :func:`refuse_ineligible`: the object is installed but its ``_.Registry`` row
-  is missing, or the row's kind (``object_type`` and ``object_role``) differs
-  from what the document declares or from what is installed. A mirror is
-  physically a shortcut or wrapper View over its source, so for it only the
-  document and the Registry are compared.
-- A Table's declared shape, which needs a recreate to change. Its primary key,
-  Not null list and identity column, recorded in ``_.TableDictionary``, are
-  compared while planning (:func:`refuse_shape_changes`). Its declared columns
-  are compared with what is installed in a check that runs before everything
-  else in the plan, decertification included (:func:`verify_stage`); for a
-  mirror, what is installed is the source the copy would bring in. Every other
-  action waits on it, so a refused check leaves the estate, the catalogue and
-  every certification as they were.
+- :func:`refuse_ineligible`: an object whose own change ``no_impact`` sets
+  aside is installed but its ``_.Registry`` row is missing, or the row's kind
+  (``object_type`` and ``object_role``) differs from what the document
+  declares or from what is installed. A mirror is physically a shortcut or
+  wrapper View over its source, so for it only the document and the Registry
+  are compared.
+- The declared shape of a Table altered with its data kept, whose document
+  changed. Its primary key, Not null list and identity column, recorded in
+  ``_.TableDictionary``, are compared while planning
+  (:func:`refuse_shape_changes`). Its declared columns are compared with what
+  is installed in a check that runs before everything else in the plan,
+  decertification included (:func:`verify_stage`); for a mirror, what is
+  installed is the source the copy would bring in. Every other action waits on
+  it, so a refused check leaves the estate, the catalogue and every
+  certification as they were.
 
 A shape Weaver has no record of, and a shape a query infers, are not checked:
-whoever names the object in ``no_impact`` carries the risk, which surfaces at
-column inference or at load.
+whoever keeps the object's data carries the risk, which surfaces at column
+inference or at load.
 
 A Delta Table's check compares column names, order and types, partitioning
 and the declared Delta protocol minima. It does not compare a column's
@@ -57,7 +57,7 @@ from .stages import BUILD, PlannedStage
 
 VERIFY_TABLE = "verify_table"
 
-#: Every in-place shape check has passed. Every root of the plan needs it.
+#: Every shape check has passed. Every root of the plan needs it.
 VERIFIED = "in-place:verified"
 
 #: Weaver's own error number for a Warehouse table whose shape differs.
@@ -65,8 +65,8 @@ SHAPE_ERROR = 51007
 
 #: What a person adds or removes when a shape change is refused.
 REMEDY = (
-    "Add it to rebuild to drop and rebuild it without impacting its readers, "
-    "or remove it from no_impact"
+    "To change its shape, name it in rebuild, and not in no_rebuild, to reset "
+    "its data; or keep its declared shape"
 )
 
 _DICTIONARY_SHAPE = (
@@ -187,7 +187,8 @@ def refuse_ineligible(
 ) -> None:
     """Refuse the Build before any work when a Registry row disagrees.
 
-    ``identities`` are the objects ``no_impact`` alone governs. Each whose
+    ``identities`` are the objects whose own change ``no_impact`` sets aside,
+    and that ``rebuild`` does not name. Each whose
     Registry row is missing, or records another kind than the document
     declares or than is installed, is named with what each of the three says.
     """
@@ -222,23 +223,32 @@ def refuse_ineligible(
         raise BuildError(f"{MISMATCH}:\n" + "\n".join(lines) + f"\n{MISMATCH_REMEDY}.")
 
 
-def refuse_shape_changes(repository, catalogue, selection) -> None:
-    """Refuse, before any work, a declared Table shape no_impact cannot keep.
+def kept_by(repository, identity, directives) -> str:
+    """What keeps ``identity``'s data, as a person reads it."""
 
-    :func:`refuse_ineligible` has already proved each object in
-    ``selection.alone`` keeps its kind. Only a Table has a shape. Its primary
-    key, Not null list and identity column, recorded in ``_.TableDictionary``,
-    must be unchanged. A Table the catalogue holds no record of is not
-    checked here.
+    from .incremental import prohibits_rebuild
+    from .policy import NO_REBUILD
+
+    if prohibits_rebuild(repository, identity):
+        return "kept by Prohibit rebuild"
+    return f"named in {directives.label(identity, NO_REBUILD)}"
+
+
+def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
+    """Refuse, before any work, a declared Table shape its kept data cannot have.
+
+    ``identities`` are altered with their data kept, and their documents
+    changed. Only a Table has a shape. Its primary key, Not null list and
+    identity column, recorded in ``_.TableDictionary``, must be unchanged. A
+    Table the catalogue holds no record of is not checked here.
     """
 
     from ..catalogue.claims import catalogue_columns
     from ..catalogue.projection import project_item_catalogue
     from ..catalogue.tables import TABLE_DICTIONARY
-    from .policy import NO_IMPACT
 
     refused = []
-    for identity in selection.alone:
+    for identity in sorted(identities, key=str):
         source = repository.source_documents.get(identity)
         if source is None or source.kind != TABLE:
             continue
@@ -272,15 +282,14 @@ def refuse_shape_changes(repository, catalogue, selection) -> None:
             if (current.get(column) or None) != (desired.get(column) or None)
         ]
         if differences:
-            label = selection.directives.label(identity, NO_IMPACT)
-            refused.append((identity, label, "; ".join(differences)))
+            refused.append(
+                f"  {identity}, {kept_by(repository, identity, directives)}: "
+                + "; ".join(differences)
+            )
     if refused:
-        lines = "\n".join(
-            f"  {identity}, named in {label}: {difference}"
-            for identity, label, difference in sorted(refused, key=lambda r: str(r[0]))
-        )
+        lines = "\n".join(refused)
         raise BuildError(
-            "These objects cannot be updated in place, because the new document "
+            "These objects cannot keep their data, because the new document "
             "changes their physical shape and their data would be kept under a "
             f"definition it does not match:\n{lines}\n{REMEDY}."
         )
@@ -354,7 +363,7 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
         phase=BUILD,
         index=0,
         slug="verify-in-place",
-        description="check that tables updated in place keep their shape",
+        description="check that tables keeping their data keep their shape",
         payloads=payloads,
         batches=(
             BuildBatch(
@@ -423,7 +432,7 @@ def warehouse_shape_check(source) -> str:
         )
 
     subject = literal(
-        f"weaver: {document.qualified} cannot be updated in place, because the "
+        f"weaver: {document.qualified} cannot keep its data, because the "
         "new document changes its shape: "
     )
     remedy = literal(f". {REMEDY}.")
@@ -591,18 +600,19 @@ def shape_differences(wanted, installed, detail, declared=None) -> list[str]:
 def refuse_data_loss(
     selection, *, inventories, target_by_item, effects, changes
 ) -> None:
-    """Fail, before any work, a plan that drops data an in-place object keeps.
+    """Fail, before any work, a plan that drops data the selection keeps.
 
-    Each Table or Folder in ``selection.in_place`` is checked against the
-    plan's effects and the physical changes its actions declare; one dropped
-    or removed is a defect in Weaver, never a plan to carry out.
+    Each Table or Folder altered with its data kept
+    (``selection.kept_data``) is checked against the plan's effects and the
+    physical changes its actions declare; one dropped or removed is a defect
+    in Weaver, never a plan to carry out.
     """
 
     from ..dry_run import DROPPED_DATA, PRUNED
     from .effects import DATA_LOST
 
     kept = {}
-    for identity in selection.in_place:
+    for identity in selection.kept_data:
         inventory = inventories.get(identity.item)
         target = target_by_item.get(identity.item)
         if inventory is None or target is None:
@@ -631,7 +641,7 @@ def refuse_data_loss(
                     lost.add(found)
     if lost:
         raise BuildError(
-            "Weaver planned to drop the data of objects it updates in place under "
-            "no_impact, which keeps their data. This is a defect in Weaver; "
-            "nothing was changed: " + ", ".join(sorted(map(str, lost)))
+            "Weaver planned to drop the data of objects it keeps, by Prohibit "
+            "rebuild or no_rebuild. This is a defect in Weaver; nothing was "
+            "changed: " + ", ".join(sorted(map(str, lost)))
         )

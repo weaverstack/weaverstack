@@ -131,18 +131,15 @@ class BuildSelection:
     """The complete, inspectable decision before bundle actions are rendered.
 
     Each set groups one :func:`outcome`; nothing downstream decides again.
-    ``prohibited`` are kept by Prohibit rebuild: in ``selected_for_build``, so
-    decertified and set Pending, but never dropped or created.
-    ``materialised`` are mirrors copied in: in ``selected_for_build``, never
-    dropped or created, their Bookmark kept. ``in_place`` are updated in place
-    under ``no_impact``: in neither set, so nothing physical happens and
-    publication merges their rows. ``alone`` are the objects ``no_impact``
-    alone governs: the refusals check them, and their LoadStatus, Bookmark and
-    build date stay. ``kept_date`` are decertified objects whose Registry row
-    is published again with its previous build datetime, because nothing about
-    them is recorded. ``overridden`` are the Prohibit rebuild objects a
-    ``rebuild`` instruction resets. ``deregistered`` are the mirrors that stop
-    being borrowed. ``directives`` is what the Build was asked, resolved.
+    ``prohibited`` are altered with their data kept, by Prohibit rebuild or
+    ``no_rebuild``: in ``selected_for_build``, so decertified and set Pending,
+    but never dropped or created. ``materialised`` are mirrors copied in: in
+    ``selected_for_build``, never dropped or created, their Bookmark kept.
+    ``kept_date`` are decertified objects whose Registry row is published again
+    with its previous build datetime, because their change goes no further.
+    ``overridden`` are the Prohibit rebuild objects a ``rebuild`` instruction
+    resets. ``deregistered`` are the mirrors that stop being borrowed.
+    ``directives`` is what the Build was asked, resolved.
     """
 
     impact: Impact
@@ -151,11 +148,15 @@ class BuildSelection:
     selected_for_build: tuple[WeaverDocumentId, ...]
     overridden: tuple[WeaverDocumentId, ...] = ()
     directives: BuildDirectives = field(default_factory=BuildDirectives)
-    in_place: tuple[WeaverDocumentId, ...] = ()
     kept_date: tuple[WeaverDocumentId, ...] = ()
     materialised: tuple[WeaverDocumentId, ...] = ()
-    alone: tuple[WeaverDocumentId, ...] = ()
     deregistered: tuple[WeaverDocumentId, ...] = ()
+
+    @property
+    def kept_data(self) -> tuple[WeaverDocumentId, ...]:
+        """Everything altered with its data kept: kept or copied in."""
+
+        return _ordered(set(self.prohibited) | set(self.materialised))
 
     def to_mapping(self) -> dict:
         return {
@@ -165,10 +166,8 @@ class BuildSelection:
             "selected_for_build": [str(value) for value in self.selected_for_build],
             "overridden": [str(value) for value in self.overridden],
             "directives": self.directives.to_mapping(),
-            "in_place": [str(value) for value in self.in_place],
             "kept_date": [str(value) for value in self.kept_date],
             "materialised": [str(value) for value in self.materialised],
-            "alone": [str(value) for value in self.alone],
             "deregistered": [str(value) for value in self.deregistered],
         }
 
@@ -186,10 +185,8 @@ class BuildSelection:
             selected_for_build=parsed("selected_for_build"),
             overridden=parsed("overridden"),
             directives=BuildDirectives.from_mapping(mapping.get("directives")),
-            in_place=parsed("in_place"),
             kept_date=parsed("kept_date"),
             materialised=parsed("materialised"),
-            alone=parsed("alone"),
             deregistered=parsed("deregistered"),
         )
 
@@ -619,31 +616,26 @@ def prohibits_rebuild(repository, identity) -> bool:
 
 
 #: What a Build does to one touched object; :func:`outcome` decides it.
-#: Dropped and built again (a pointer reached is refreshed in place).
+#: Reset: dropped and built again (a pointer reached is refreshed in place).
 REBUILT = "rebuilt"
-#: Kept by Prohibit rebuild: data and Bookmark kept, Pending, decertified.
+#: Altered with its data kept: data and Bookmark kept, Pending, decertified.
 KEPT = "kept"
-#: Copied in from its mirror source, Bookmark kept.
+#: A mirror whose data is kept: copied in from its source, then as :data:`KEPT`.
 MATERIALISED = "materialised"
-#: Under ``no_impact``: properties updated, data and definition untouched.
-IN_PLACE = "in place"
 
 
 @dataclass(frozen=True)
 class Outcome:
     """What a Build does to one touched object, as :func:`outcome` decides it.
 
-    ``action`` is :data:`REBUILT`, :data:`KEPT`, :data:`MATERIALISED` or
-    :data:`IN_PLACE`. ``recorded``: its impact is recorded, so its build date
-    moves (R3a); otherwise a rebuilt or copied object keeps its date.
-    ``alone``: ``no_impact`` alone governs it, so the refusals apply and its
-    LoadStatus, Bookmark and build date stay. ``asks_first``: ``rebuild``
-    overrides its Prohibit rebuild.
+    ``action`` is :data:`REBUILT`, :data:`KEPT` or :data:`MATERIALISED`.
+    ``recorded``: its change goes further, so its readers are impacted and its
+    build date moves; otherwise a rebuilt or kept object keeps its date.
+    ``asks_first``: ``rebuild`` resets data its Prohibit rebuild protects.
     """
 
     action: str
     recorded: bool
-    alone: bool = False
     asks_first: bool = False
 
 
@@ -652,46 +644,40 @@ def outcome(
     changed: bool,
     reached: bool,
     rebuild: bool,
+    no_rebuild: bool,
     no_impact: bool,
     prohibit_rebuild: bool,
     mirror: bool,
-    pointer: bool = False,
     stores_data: bool = True,
 ) -> Outcome | None:
-    """What a Build does to one installed object, by the rules in precedence order.
+    """What a Build does to one installed object: the truth table in AGENTS.md.
 
-    AGENTS.md, Build selection, states the rules this applies. ``changed``:
-    its document, or a ``lib/`` helper it runs, changed. ``reached``: impact
-    arrives at it from a changed ancestor; passing true for an object whose
-    own change counts gives the same result. ``prohibit_rebuild``: its
-    document says Prohibit rebuild. ``mirror``: ``_.Mirror`` records it as a
-    borrowed Table or Folder a copy can bring in. ``pointer``: where it is
-    installed it holds none of its own data (a shortcut, or anything
-    borrowed), so Prohibit rebuild keeps nothing. ``stores_data``: false for a
-    View, a shortcut and a ``lib/`` helper, whose definition is all they are.
+    ``changed``: its document, or a ``lib/`` helper it runs, changed.
+    ``reached``: impact arrives at it from a changed ancestor; passing true for
+    an object whose own change goes further gives the same result.
+    ``prohibit_rebuild``: its document says Prohibit rebuild. ``mirror``:
+    ``_.Mirror`` records it as a borrowed Table or Folder a copy can bring in.
+    ``stores_data``: keeping it keeps data. False for a View, a shortcut, a
+    ``lib/`` helper and anything installed as a pointer to another's data,
+    whose definition is all they are, so keeping one is rebuilding it.
+    ``rebuild`` and ``no_rebuild`` together are refused before this, by
+    :class:`~weaver.build_bundle.policy.BuildDirectives`.
 
     ``None`` for an object nothing touches.
     """
 
     if not (changed or rebuild or reached):
         return None
-    recorded = reached or not no_impact  # R3a: exactly when R3 applies
+    # Does its change go further? The build date follows this question only.
+    recorded = reached or not no_impact
+    # What happens to it: reset, or altered with its data kept?
     if rebuild:
-        # A mirror too: built fresh, not copied in.
-        return Outcome(
-            REBUILT, recorded, asks_first=prohibit_rebuild and (mirror or not pointer)
-        )
-    alone = no_impact and not reached
+        return Outcome(REBUILT, recorded, asks_first=prohibit_rebuild and stores_data)
+    keep = (no_rebuild or prohibit_rebuild) and stores_data
     if mirror:
-        # R4: what production keeps is copied in; what it drops is built fresh.
-        kept = alone or prohibit_rebuild
-        return Outcome(MATERIALISED if kept else REBUILT, recorded, alone=alone)
-    if alone:
-        # Rule 4. What stores no data is rebuilt with its new definition.
-        return Outcome(IN_PLACE if stores_data else REBUILT, recorded, alone=True)
-    if prohibit_rebuild and not pointer:
-        return Outcome(KEPT, recorded)  # R5
-    return Outcome(REBUILT, recorded)  # R3
+        # R4: what production keeps is copied in; what it resets is built fresh.
+        return Outcome(MATERIALISED if keep else REBUILT, recorded)
+    return Outcome(KEPT if keep else REBUILT, recorded)
 
 
 def select_build(
@@ -707,9 +693,9 @@ def select_build(
     """Decide what a Build creates, drops, keeps, copies in and rebuilds.
 
     :func:`determine_impact` walks impact once, :func:`outcome` decides each
-    touched object once, and this only groups the outcomes. An object
-    ``no_impact`` alone governs is refused before any work when its Registry
-    row disagrees with its kind
+    touched object once, and this only groups the outcomes. An object whose
+    own change ``no_impact`` sets aside is refused before any work when its
+    Registry row disagrees with its kind
     (:func:`~weaver.build_bundle.in_place.refuse_ineligible`).
     """
 
@@ -749,20 +735,24 @@ def select_build(
             changed=identity in changed,
             reached=identity in impacted,
             rebuild=identity in requested,
+            no_rebuild=identity in directives.no_rebuild,
             no_impact=identity in directives.no_impact,
             prohibit_rebuild=prohibits_rebuild(repository, identity),
             mirror=identity in mirrors,
-            pointer=installed_as_pointer(registered, mirrored, identity),
-            stores_data=identity not in definitions,
+            stores_data=identity not in definitions
+            and (
+                identity in mirrors
+                or not installed_as_pointer(registered, mirrored, identity)
+            ),
         )
         for identity in impacted | set(impact.set_aside)
     }
-    alone = {identity for identity, found in decided.items() if found.alone}
-    if alone:
+    set_aside = set(impact.set_aside) - requested
+    if set_aside:
         from .in_place import refuse_ineligible
 
         refuse_ineligible(
-            alone,
+            set_aside,
             repository=repository,
             registered=registered,
             inventories=inventories,
@@ -776,8 +766,7 @@ def select_build(
             identity for identity, found in decided.items() if found.action == action
         }
 
-    rebuilt, kept = having(REBUILT), having(KEPT)
-    in_place, materialised = having(IN_PLACE), having(MATERIALISED)
+    rebuilt, kept, materialised = having(REBUILT), having(KEPT), having(MATERIALISED)
     # A reached pointer is refreshed over its address, not dropped.
     refreshed = set(impact.impacted_descendants) & pointers
     models = {
@@ -797,14 +786,12 @@ def select_build(
             identity for identity, found in decided.items() if found.asks_first
         ),
         directives=directives,
-        in_place=_ordered(in_place),
         kept_date=_ordered(
             identity
             for identity, found in decided.items()
             if not found.recorded and identity in selected_for_build
         ),
         materialised=_ordered(materialised),
-        alone=_ordered(alone),
         # Copied in or built fresh, a mirror stops being borrowed.
         deregistered=_ordered(selected_for_build & mirrored),
     )

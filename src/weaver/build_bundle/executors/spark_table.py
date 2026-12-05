@@ -193,7 +193,7 @@ class SparkTableExecutor:
         )
         if differences:
             raise InstallError(
-                f"{qualified} cannot be updated in place, because the new document "
+                f"{qualified} cannot keep its data, because the new document "
                 f"changes its shape: {'; '.join(differences)}. {REMEDY}."
             )
         return {**details, "in_place": True}

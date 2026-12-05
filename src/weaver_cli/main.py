@@ -567,16 +567,24 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Drop and rebuild the objects whose whole name matches this regular "
-            "expression, though unchanged. A name is the full identity, such as "
-            "Lakehouse/Sales/Tables/Sales.Order or Warehouse/Reporting/Sales.Order, "
-            "or a shorter Tables/Schema.Object, Files/Schema.Object or "
-            "Schema.Object where that names one object. A lib/ helper is named "
-            "by its path, such as lib/dates.py. Each is reset as though its "
-            "definition had changed: its data is dropped and its readers are "
-            "rebuilt too; the next load refills them. A mirrored one is built "
-            "fresh, not copied in. Naming a Prohibit rebuild object here "
-            "rebuilds it, after a confirmation. Repeat to name more."
+            "Reset its data, so the next load fills it under the new definition. "
+            "NAME is a regular expression over whole names: the full identity, "
+            "such as Lakehouse/Sales/Tables/Sales.Order or "
+            "Warehouse/Reporting/Sales.Order, or a shorter Tables/Schema.Object, "
+            "Files/Schema.Object or Schema.Object where that names one object. A "
+            "lib/ helper is named by its path, such as lib/dates.py. Naming a "
+            "Prohibit rebuild Table or Folder asks first. Repeat to name more."
+        ),
+    )
+    build.add_argument(
+        "--no-rebuild",
+        dest="no_rebuild",
+        action="append",
+        metavar="NAME",
+        help=(
+            "Keep its data; its new definition still applies (as Prohibit "
+            "rebuild, for this Build). NAME is written as --rebuild takes it. "
+            "Repeat to name more."
         ),
     )
     build.add_argument(
@@ -585,19 +593,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Set aside the impact of the own change of the objects this regular "
-            "expression names, written as --rebuild takes them. A changed Table "
-            "or Folder keeps its data and build date, while its _.Registry row, "
-            "catalogue entries, load procedure and module move; a changed View, "
-            "shortcut or lib/ helper is rebuilt with its build date kept; a "
-            "changed mirror is copied in as it is. Its readers are not "
-            "impacted. Impact that reaches one from a changed object above it "
-            "still applies. Refused before any work if its _.Registry type "
-            "differs from its declared or installed type, or its declared "
-            "shape changed. Named in --rebuild too, it is rebuilt, keeps its "
-            "build date and impacts nothing. Keep giving it until a Build with "
-            "it has succeeded. AGENTS.md, Build selection, has the rules. "
-            "Repeat to name more."
+            "Its change goes no further; nothing below it is rebuilt, and its "
+            "build date stays. NAME is written as --rebuild takes it. Repeat to "
+            "name more."
         ),
     )
     build.add_argument(
@@ -605,10 +603,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="build_policy",
         metavar="FILE",
         help=(
-            "YAML file with rebuild and no_impact lists of names, meaning what "
-            "--rebuild and --no-impact mean. They combine with the flags and "
-            "apply in full each time the file is given. Keep no_impact in the "
-            "policy until a Build with it has succeeded."
+            "YAML file with rebuild, no_rebuild and no_impact lists of names, "
+            "meaning what --rebuild, --no-rebuild and --no-impact mean. They "
+            "combine with the flags and apply in full each time the file is "
+            "given. Keep no_impact in the policy until a Build with it has "
+            "succeeded."
         ),
     )
     build.add_argument(
@@ -2670,6 +2669,7 @@ def _build_once(args: argparse.Namespace) -> int:
                 bundle_path=args.bundle_path,
                 concurrency=args.concurrency,
                 rebuild=getattr(args, "rebuild", None),
+                no_rebuild=getattr(args, "no_rebuild", None),
                 no_impact=getattr(args, "no_impact", None),
                 build_policy=getattr(args, "build_policy", None),
                 confirm=lambda objects: _confirm_overrides(args, objects),
@@ -2750,8 +2750,6 @@ def _print_build(result) -> None:
         print("Bundle prepared")
         print(f"  selected for build    {len(selection.selected_for_build):>4}")
         print(f"  selected for removal  {len(selection.selected_for_drop):>4}")
-        if selection.in_place:
-            print(f"  updated in place      {len(selection.in_place):>4}")
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")

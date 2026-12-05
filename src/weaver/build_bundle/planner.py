@@ -106,9 +106,9 @@ def generate_item_build_bundle(
 ) -> BuildBundle:
     """Plan a Build of ``bindings`` as a sealed bundle.
 
-    ``request`` holds the Build's ``rebuild`` and ``no_impact`` instructions,
-    from flags and a build policy. They resolve against the selected items
-    here, and the plan freezes the result.
+    ``request`` holds the Build's ``rebuild``, ``no_rebuild`` and
+    ``no_impact`` instructions, from flags and a build policy. They resolve
+    against the selected items here, and the plan freezes the result.
     """
 
     if catalogue_binding is None:
@@ -185,8 +185,8 @@ def generate_item_build_bundle(
     directives = resolve(request, repository=repository, by_item=by_item)
     if catalogue_binding is None and directives.directives:
         raise BuildError(
-            "--rebuild, --no-impact and a build policy need a Weaver catalogue. "
-            "A Build without one deploys every selected semantic model"
+            "--rebuild, --no-rebuild, --no-impact and a build policy need a Weaver "
+            "catalogue. A Build without one deploys every selected semantic model"
         )
     selection = select_items(
         repository,
@@ -198,10 +198,13 @@ def generate_item_build_bundle(
     selected_for_drop = set(selection.selected_for_drop)
     selected_for_build = set(selection.selected_for_build)
     removed = set(registered) - selected_ids
-    if selection.alone:
+    # What is altered with its data kept, and whose document changed, must
+    # keep its declared shape.
+    checked = set(selection.kept_data) & set(selection.impact.changed)
+    if checked:
         from .in_place import refuse_shape_changes
 
-        refuse_shape_changes(repository, catalogue, selection)
+        refuse_shape_changes(repository, catalogue, checked, selection.directives)
 
     if catalogue_binding is None:
         return _semantic_bundle_without_catalogue(
@@ -242,7 +245,7 @@ def generate_item_build_bundle(
     )
     from .in_place import VERIFIED
 
-    # In-place shape checks run first: nothing, not even decertification,
+    # Shape checks of kept tables run first: nothing, not even decertification,
     # starts until each has passed.
     stages: list[PlannedStage] = (
         [upgrade.declaring(requires=(VERIFIED,), provides=(UPGRADED, PREPARED))]
@@ -257,7 +260,12 @@ def generate_item_build_bundle(
     }
     preserved = set(selection.prohibited) | set(materialised)
     effects: list[PlannedEffect] = list(
-        kept_effects(selection, target_by_item=target_by_item, inventories=inventories)
+        kept_effects(
+            selection,
+            repository=repository,
+            target_by_item=target_by_item,
+            inventories=inventories,
+        )
     )
 
     # Decertify everything rebuilt, including pointers refreshed in place.
@@ -299,8 +307,6 @@ def generate_item_build_bundle(
         | changed_semantic_validations(repository, catalogue, items=target_by_item),
         holds_table=_catalogue_holds(inventories),
         preserved_data=preserved,
-        # What no_impact alone governs keeps its LoadStatus.
-        kept_status=selection.alone,
     )
     reconciliation = render_runtime_state_reconciliation(
         runtime_state,
@@ -345,7 +351,7 @@ def generate_item_build_bundle(
                 mirrored=catalogue.mirrors,
                 preserved=preserved,
                 materialised=materialised,
-                checked=set(selection.alone),
+                checked=checked,
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
@@ -716,9 +722,9 @@ def plan_item_build(
 
     ``preserved`` are selected for build but never dropped or created: kept
     by Prohibit rebuild, or ``materialised``, which maps each mirror the Build
-    copies in to its ``_.Mirror`` row. ``checked`` are the objects
-    ``no_impact`` alone governs, whose declared Table shapes are checked
-    before any other action.
+    copies in to its ``_.Mirror`` row. ``checked`` are the objects altered
+    with their data kept whose documents changed: their declared Table shapes
+    are checked before any other action.
     """
 
     arguments = dict(
@@ -1134,33 +1140,38 @@ def deployment_effects(stages, target) -> tuple[PlannedEffect, ...]:
 
 
 def kept_effects(
-    selection, *, target_by_item, inventories
+    selection, *, repository, target_by_item, inventories
 ) -> tuple[PlannedEffect, ...]:
-    """The objects a Build keeps without dropping them.
+    """The objects a Build alters with their data kept, without dropping them.
 
-    Prohibit rebuild keeps its object's data and sets it to load. An object
-    updated in place under ``no_impact`` keeps its data and definition.
+    Prohibit rebuild, or ``no_rebuild`` for this Build, keeps an object's data
+    and sets it to load.
     """
 
-    from ..dry_run import KEPT, PROHIBIT_REBUILD, UPDATED
+    from ..dry_run import KEPT, PROHIBIT_REBUILD
+    from .incremental import prohibits_rebuild
+    from .policy import NO_REBUILD
 
     effects = []
-    for identity in (*selection.prohibited, *selection.in_place):
+    for identity in selection.prohibited:
         target = target_by_item.get(identity.item)
         if target is None:
             continue
         kind = inventories[identity.item].physical_type(identity) or (
             "folder" if identity.is_files else "table"
         )
-        prohibited = identity in selection.prohibited
+        protected = prohibits_rebuild(repository, identity)
         effects.append(
             PlannedEffect(
                 target.id,
-                KEPT if prohibited else UPDATED,
+                KEPT,
                 kind,
                 identity.object_id.qualified,
-                PROHIBIT_REBUILD if prohibited else CONTENT_KEPT,
-                protected=prohibited,
+                PROHIBIT_REBUILD
+                if protected
+                else f"{CONTENT_KEPT} by "
+                f"{selection.directives.label(identity, NO_REBUILD)}",
+                protected=protected,
                 reason=selection.cause(identity),
             )
         )

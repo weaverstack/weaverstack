@@ -109,6 +109,7 @@ def build(
     bundle_path: str | Path | None = None,
     concurrency: int | None = None,
     rebuild: str | Sequence[str] | None = None,
+    no_rebuild: str | Sequence[str] | None = None,
     no_impact: str | Sequence[str] | None = None,
     build_policy=None,
     confirm=None,
@@ -130,16 +131,19 @@ def build(
 
     A Build rebuilds what changed and every installed object that reads it,
     or imports a ``lib/`` helper that changed, directly or through another
-    helper. ``rebuild`` names objects to reset as though their definitions had
-    changed, each a regular expression over names in the selected items,
-    written as ``load`` takes them: a full identity, or a shorter name that
-    reaches one object; a helper is named by its path, ``lib/dates.py``.
-    Naming a Prohibit rebuild object there is what overrides its protection.
-    ``no_impact`` names objects whose own change starts no impact: their
-    properties move to their documents and their data stays. AGENTS.md, Build
-    selection, has the rules. ``build_policy`` is a YAML file, or the mapping
-    it holds, with ``rebuild`` and ``no_impact`` lists. They combine with the
-    keywords, and apply in full every time they are given.
+    helper. Three directives name objects, each a regular expression over
+    names in the selected items, written as ``load`` takes them: a full
+    identity, or a shorter name that reaches one object; a helper is named by
+    its path, ``lib/dates.py``. ``rebuild`` resets their data, so the next load
+    fills them under the new definition; naming a Prohibit rebuild object there
+    is what overrides its protection. ``no_rebuild`` keeps their data while
+    their new definitions still apply, as Prohibit rebuild does, for this
+    Build; naming an object in both is refused. ``no_impact`` says their change
+    goes no further: nothing below them is rebuilt, and their build dates stay.
+    AGENTS.md, Build selection, has the rules. ``build_policy`` is a YAML file,
+    or the mapping it holds, with ``rebuild``, ``no_rebuild`` and ``no_impact``
+    lists. They combine with the keywords, and apply in full every time they
+    are given.
 
     ``confirm`` is asked, with the Prohibit rebuild objects ``rebuild``
     overrides, before anything is installed or a bundle is written; a false
@@ -160,7 +164,10 @@ def build(
     from ..build_bundle.policy import BuildRequest
 
     request = BuildRequest.of(
-        rebuild=rebuild, no_impact=no_impact, build_policy=build_policy
+        rebuild=rebuild,
+        no_rebuild=no_rebuild,
+        no_impact=no_impact,
+        build_policy=build_policy,
     )
 
     resolved_workspace = operation_workspace(
@@ -617,7 +624,6 @@ def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
         ),
         ("prohibited", selection.prohibited),
         ("Prohibit rebuild overridden", selection.overridden),
-        ("updated in place", selection.in_place),
         ("selected for build", selection.selected_for_build),
         ("selected for removal", selection.selected_for_drop),
     )

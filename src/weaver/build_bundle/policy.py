@@ -1,13 +1,15 @@
-"""What a Build is asked to rebuild, and whose own change starts no impact.
+"""What a Build is asked to rebuild or keep, and whose own change goes no further.
 
 A Build rebuilds what changed and, by impact, every installed object that reads
-it, or runs a ``lib/`` helper that changed. A :class:`BuildRequest` adds two
+it, or runs a ``lib/`` helper that changed. A :class:`BuildRequest` adds three
 kinds of instruction, each a regular expression over object names in the
-selected items. ``rebuild`` resets the objects it names as though their
-definitions had changed, overriding Prohibit rebuild after asking. ``no_impact``
-sets aside the impact of a named object's own change: its properties move to
-its document, its data stays, and nothing about it is recorded. It does not set
-aside impact that reaches the object from a changed ancestor. AGENTS.md, Build
+selected items. Two answer what happens to the object itself: ``rebuild``
+resets its data as though its definition had changed, overriding Prohibit
+rebuild after asking, and ``no_rebuild`` keeps its data while its new
+definition applies, as Prohibit rebuild does, for this Build. Naming one object
+in both is refused. ``no_impact`` answers whether its own change goes further:
+its readers are not impacted and its build date stays. It does not set aside
+impact that reaches the object from a changed ancestor. AGENTS.md, Build
 selection, states the rules; :func:`~weaver.build_bundle.incremental.outcome`
 applies them.
 
@@ -30,16 +32,17 @@ from ..declaration.model import WeaverDocumentId, parse_installed_identity
 from ..errors import BuildError
 
 REBUILD = "rebuild"
+NO_REBUILD = "no_rebuild"
 NO_IMPACT = "no_impact"
-KINDS = (REBUILD, NO_IMPACT)
+KINDS = (REBUILD, NO_REBUILD, NO_IMPACT)
 
 #: How a command line spells each kind.
-FLAGS = {REBUILD: "--rebuild", NO_IMPACT: "--no-impact"}
+FLAGS = {REBUILD: "--rebuild", NO_REBUILD: "--no-rebuild", NO_IMPACT: "--no-impact"}
 
 
 @dataclass(frozen=True)
 class PolicyEntry:
-    """One ``rebuild`` or ``no_impact`` pattern in a policy file."""
+    """One ``rebuild``, ``no_rebuild`` or ``no_impact`` pattern in a policy file."""
 
     kind: str
     pattern: str
@@ -47,7 +50,7 @@ class PolicyEntry:
 
 @dataclass(frozen=True)
 class BuildPolicy:
-    """The ``rebuild`` and ``no_impact`` lists of a build policy file.
+    """The ``rebuild``, ``no_rebuild`` and ``no_impact`` lists of a build policy file.
 
     ``source`` says where it was read, for messages.
     """
@@ -65,7 +68,8 @@ class BuildPolicy:
 def read_build_policy(value) -> BuildPolicy:
     """Read a policy from a YAML file path or from a mapping already loaded.
 
-    The file gives at least one ``rebuild`` or ``no_impact`` pattern, as lists;
+    The file gives at least one ``rebuild``, ``no_rebuild`` or ``no_impact``
+    pattern, as lists;
     anything else in it is an error.
     """
 
@@ -91,12 +95,14 @@ def read_build_policy(value) -> BuildPolicy:
             ) from None
     where = f"build policy {source}" if source else "build policy"
     if not isinstance(value, Mapping):
-        raise BuildError(f"{where} must be a mapping of rebuild and no_impact lists")
+        raise BuildError(
+            f"{where} must be a mapping of rebuild, no_rebuild and no_impact lists"
+        )
     unknown = sorted(str(key) for key in value if key not in KINDS)
     if unknown:
         raise BuildError(
             f"{where} has unknown keys: {', '.join(unknown)}. A build policy holds "
-            "rebuild and no_impact lists"
+            "rebuild, no_rebuild and no_impact lists"
         )
     entries = []
     for kind in KINDS:
@@ -112,7 +118,7 @@ def read_build_policy(value) -> BuildPolicy:
             seen.add(pattern)
             entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
     if not entries:
-        raise BuildError(f"{where} names nothing in rebuild or no_impact")
+        raise BuildError(f"{where} names nothing in rebuild, no_rebuild or no_impact")
     return BuildPolicy(tuple(entries), source)
 
 
@@ -129,6 +135,7 @@ class BuildRequest:
     """Command-line instructions and an optional policy, before resolution."""
 
     rebuild: tuple[str, ...] = ()
+    no_rebuild: tuple[str, ...] = ()
     no_impact: tuple[str, ...] = ()
     policy: BuildPolicy | None = None
 
@@ -139,21 +146,34 @@ class BuildRequest:
 
         policy = () if self.policy is None else self.policy.entries
         name_patterns(
-            (*self.rebuild, *self.no_impact, *(entry.pattern for entry in policy)),
+            (
+                *self.rebuild,
+                *self.no_rebuild,
+                *self.no_impact,
+                *(entry.pattern for entry in policy),
+            ),
             error=BuildError,
         )
 
     @classmethod
-    def of(cls, *, rebuild=None, no_impact=None, build_policy=None) -> "BuildRequest":
+    def of(
+        cls, *, rebuild=None, no_rebuild=None, no_impact=None, build_policy=None
+    ) -> "BuildRequest":
         return cls(
             rebuild=_patterns(rebuild),
+            no_rebuild=_patterns(no_rebuild),
             no_impact=_patterns(no_impact),
             policy=None if build_policy is None else read_build_policy(build_policy),
         )
 
     @property
     def empty(self) -> bool:
-        return not self.rebuild and not self.no_impact and self.policy is None
+        return (
+            not self.rebuild
+            and not self.no_rebuild
+            and not self.no_impact
+            and self.policy is None
+        )
 
 
 def _patterns(values) -> tuple[str, ...]:
@@ -210,13 +230,35 @@ class Directive:
 
 @dataclass(frozen=True)
 class BuildDirectives:
-    """Every instruction a Build was given, resolved against its items."""
+    """Every instruction a Build was given, resolved against its items.
+
+    ``rebuild`` and ``no_rebuild`` naming one object contradict each other,
+    one resetting its data and the other keeping it, and are refused here,
+    before any work.
+    """
 
     directives: tuple[Directive, ...] = ()
+
+    def __post_init__(self) -> None:
+        both = sorted(self.rebuild & self.no_rebuild, key=str)
+        if both:
+            lines = "\n".join(
+                f"  {identity}: {self.label(identity, REBUILD)} resets its data "
+                f"and {self.label(identity, NO_REBUILD)} keeps it"
+                for identity in both
+            )
+            raise BuildError(
+                f"rebuild and no_rebuild both name these objects:\n{lines}\n"
+                "Name each in one of them only."
+            )
 
     @property
     def rebuild(self) -> frozenset[WeaverDocumentId]:
         return self._named(REBUILD)
+
+    @property
+    def no_rebuild(self) -> frozenset[WeaverDocumentId]:
+        return self._named(NO_REBUILD)
 
     @property
     def no_impact(self) -> frozenset[WeaverDocumentId]:
@@ -257,7 +299,7 @@ class BuildDirectives:
 
 
 def policy_candidates(repository, by_item) -> tuple[WeaverDocumentId, ...]:
-    """The objects ``rebuild`` and ``no_impact`` can name in the selected items.
+    """The objects the directives can name in the selected items.
 
     Tables, Views, Folders and shortcuts a project declares, and its Python
     ``lib/`` helpers. Weaver's own catalogue and its ``_`` schema are never

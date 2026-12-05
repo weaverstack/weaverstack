@@ -111,22 +111,16 @@ def runtime_state_establishment(
     selected_for_build: Iterable[WeaverDocumentId],
     holds_table=None,
     preserved_data=(),
-    kept_status=(),
 ) -> tuple[RuntimeStateEstablishment, ...]:
     """Return state written before physical work for selected objects only.
 
     ``holds_table`` says whether the catalogue already has a table. This runs
     before catalogue tables are created, so an initial build writes only to
-    tables already present. ``preserved_data`` keep their Bookmark, and
-    ``kept_status`` their LoadStatus too.
+    tables already present.
     """
 
     scoped = sorted({item for item in items if not _is_builtin(item)}, key=str)
     selected = set(selected_for_build)
-    kept = {
-        BOOKMARK.name: set(preserved_data) | set(kept_status),
-        LOAD_STATUS.name: set(kept_status),
-    }
     established = []
     for table in CURRENT_STATE_TABLES:
         if holds_table is not None and not holds_table(table):
@@ -137,7 +131,9 @@ def runtime_state_establishment(
             for row in _ESTABLISHED[table.name](
                 repository,
                 item=item,
-                selected=selected - kept.get(table.name, set()),
+                selected=selected - set(preserved_data)
+                if table.name == BOOKMARK.name
+                else selected,
             )
         ]
         if rows:

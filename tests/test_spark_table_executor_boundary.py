@@ -451,6 +451,41 @@ def test_declared_table_uses_declared_types_and_nullability_not_the_query():
 
 
 @weaver_test()
+def test_the_in_place_check_compares_the_declared_shape_and_reads_no_query():
+    """R6: under ``no_impact`` only the declared shape is compared with what is
+    installed. The query, which may read something the Build rebuilds, is not
+    described, and nothing is created."""
+
+    installed = [("CustomerId", "bigint"), ("CustomerName", "string")]
+
+    class Installed(_Capability):
+        def many(self, statements, *, exact_case=False):
+            ordered = list(statements)
+            self.calls.append((ordered, exact_case))
+            if ordered[-1].startswith("DESCRIBE TABLE"):
+                columns = installed + [(name, kind) for name, kind, _ in AUDIT]
+                return [{"col_name": n, "data_type": t} for n, t in columns]
+            return [{}]
+
+    capability = Installed([], describe_error=AssertionError("query described"))
+    declared = [["CustomerId", "bigint", True], ["CustomerName", "string", False]]
+    found = _run(
+        capability,
+        _payload(schema_mode="declared", declared_columns=declared, in_place=True),
+    )
+    assert found["in_place"] is True
+    assert not any(one.upper().startswith(DESCRIBE) for one in capability.statements)
+    assert not capability.creations
+
+    installed[1] = ("CustomerName", "int")
+    with pytest.raises(InstallError, match="cannot be updated in place"):
+        _run(
+            capability,
+            _payload(schema_mode="declared", declared_columns=declared, in_place=True),
+        )
+
+
+@weaver_test()
 def test_column_names_are_case_sensitive_against_the_declaration():
     capability = _Capability([("customerid", "int")])
     with pytest.raises(BuildError, match="does not return these declared columns"):

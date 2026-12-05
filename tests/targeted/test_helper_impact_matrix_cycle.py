@@ -31,9 +31,9 @@ the rules in AGENTS.md, Build selection. It calls nothing in Weaver:
 5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names
    it. A table with its own change that ``no_impact`` names and impact does not
    reach is updated in place. Every other table impact reaches is rebuilt.
-6. A helper ``rebuild`` names, or one that changed and ``no_impact`` does not
-   name, is redeployed by drop and create. A changed helper ``no_impact`` names
-   is deployed with its build date kept.
+6. A helper ``rebuild`` names, or one that changed, is redeployed by drop and
+   create. A changed helper ``no_impact`` names stores no data, so it is
+   redeployed like a View, with its build date kept.
 """
 
 from __future__ import annotations
@@ -329,7 +329,7 @@ def oracle(estate: Estate, scenario: Scenario) -> Expected:
         set_aside_tables=own - impacted,
         set_aside_helpers=named_helpers & set(scenario.cut_helpers),
         roots=helper_roots,
-        redeployed=helper_roots | set(scenario.rebuild_helpers),
+        redeployed=named_helpers,
         test=runs_root(estate, estate.test_imports, helper_roots),
         imported=running - set(scenario.changed_tables | scenario.rebuild_tables),
     )
@@ -467,7 +467,7 @@ def test_selection_matches_the_oracle(estates, seed):
             helper_id(estate, h) for h in expected.set_aside_helpers
         }
         assert set(selection.impact.set_aside) == set_aside, context
-        # A set-aside helper is deployed; its build date is kept.
+        # A set-aside helper is redeployed; its build date is kept.
         assert set(selection.kept_date) == {
             helper_id(estate, h) for h in expected.set_aside_helpers
         }, context

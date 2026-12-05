@@ -12,15 +12,14 @@ saying Pending with the bookmark sentinel, and nothing else does.
 The estate mixes an authored change, a dependency impact, a borrowed object, a
 Folder, a View, a table Weaver does not load, a Static table and a table that
 refuses rebuild, so a shape that falls out of the establishment population
-shows up here as a rebuilt object with no row. Every borrowed table is reset
-by ``rebuild``: without it, a mirror is materialised (R4), which keeps its
-Bookmark, and the second half checks that.
+shows up here as a rebuilt object with no row. A borrowed table follows
+production (R4): one that is not Prohibit rebuild is built fresh, and the
+Prohibit rebuild one is copied in, keeping its Bookmark.
 """
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -42,7 +41,6 @@ from warehouse_mirror import (
 )
 
 from weaver.build_bundle import WarehouseBinding, generate_item_build_bundle
-from weaver.build_bundle.policy import BuildRequest
 from weaver.build_bundle.runtime_tables import RECONCILE_SLUG
 from weaver.catalogue.builtin import BUILTIN_ITEM
 from weaver.catalogue.state import Catalogue, reconcile_catalogue_state
@@ -70,8 +68,8 @@ BORROWED = (
     "Protected",
 )
 
-#: Named in ``rebuild``: every borrowed table but the Prohibit rebuild one.
-RESET = ("Source", "Aggregate", "Report", "Unloaded", "Frozen")
+#: Every borrowed table but the Prohibit rebuild one, which production drops.
+FRESH = ("Source", "Aggregate", "Report", "Unloaded", "Frozen")
 
 #: The action kinds that mean the object at that address was physically touched.
 REBUILDING = frozenset(
@@ -211,7 +209,8 @@ def _settled(catalogue: Catalogue, repository) -> Catalogue:
     )
 
 
-def _build(tmp_path, *, request=None):
+@pytest.fixture
+def rebuilt(tmp_path):
     """A build of a changed ``Sales.Source`` over a fully borrowed, settled estate."""
 
     installed = _estate(tmp_path / "installed")
@@ -236,27 +235,7 @@ def _build(tmp_path, *, request=None):
         catalogue_binding=WarehouseBinding(
             ItemRef("Weaver_Control"), workspace_name=WORKSPACE
         ),
-        request=request,
     )
-
-
-@pytest.fixture
-def rebuilt(tmp_path):
-    """The borrowed tables but ``Protected`` named in ``rebuild``."""
-
-    return _build(
-        tmp_path,
-        request=BuildRequest.of(
-            rebuild=[f"{re.escape(ITEM)}/Sales\\.{name}" for name in RESET]
-        ),
-    )
-
-
-@pytest.fixture
-def materialised(tmp_path):
-    """The same change with no instruction."""
-
-    return _build(tmp_path)
 
 
 def _materialised(bundle) -> set[str]:
@@ -417,17 +396,18 @@ def test_the_shapes_this_estate_is_here_to_cover_all_reach_the_build(rebuilt):
 
 
 @weaver_test()
-def test_without_rebuild_every_touched_mirror_is_materialised_and_kept(materialised):
-    """R4: no borrowed loadable is dropped; each is Pending with its Bookmark."""
+def test_each_touched_mirror_follows_production(rebuilt):
+    """R4: production keeps the Prohibit rebuild table, so it alone is copied in,
+    Pending with its Bookmark; the others are built fresh, with no copy."""
 
-    established = _established(materialised)
+    established = _established(rebuilt)
     statuses = established.get(LOAD_STATUS.name, {})
     bookmarks = established.get(BOOKMARK.name, {})
-    copied = _names(_materialised(materialised))
 
-    assert not _names(_physically_rebuilt(materialised)) & DECLARED_LOADABLES
-    assert copied == {*RESET, "Protected"}
-    kept = (copied | {"Owned"}) & DECLARED_LOADABLES
+    assert _names(_materialised(rebuilt)) == {"Protected"}
+    assert set(FRESH) <= _names(_physically_rebuilt(rebuilt))
+    kept = {"Protected", "Owned"}
     assert {name for name in kept if statuses[name]["result"] == PENDING} == kept
     assert not kept & set(bookmarks)
+    assert {*FRESH} & DECLARED_LOADABLES <= set(bookmarks)
     assert "Reference" not in statuses

@@ -347,8 +347,12 @@ def test_a_pointer_re_dated_by_a_build_takes_the_mirrors_behind_it(tmp_path):
     assert _object("Order") in selection.selected_for_build
     assert _object("OrderReport") in selection.selected_for_build
     assert _object("Region") not in selection.selected_for_build
-    # The mirrored table is materialised (R4); the View over it is rebuilt.
-    assert set(selection.selected_for_drop) == {_object("OrderReport")}
+    # Production drops and reloads a table that is not Prohibit rebuild, so
+    # the mirrored one is built fresh (R4), like the View over it, and
+    # neither stays borrowed.
+    rebuilt = {_object("Order"), _object("OrderReport")}
+    assert set(selection.selected_for_drop) == rebuilt
+    assert set(selection.deregistered) == rebuilt
 
 
 def _rebuilt(catalogue: Catalogue, identity) -> Catalogue:

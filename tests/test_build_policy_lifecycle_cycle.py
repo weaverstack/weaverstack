@@ -418,19 +418,43 @@ def test_a_borrowed_protected_object_is_materialised_without_asking(life):
 
 
 @weaver_test()
-def test_a_borrowed_object_impact_reaches_is_materialised_and_re_dated(life):
-    """R4: copied in, Pending, its readers rebuilt; R3a: its date moves."""
+def test_a_reached_borrowed_protected_object_is_copied_in_and_re_dated(life):
+    """R4: production keeps it, so it is copied in, Pending with its Bookmark,
+    its readers rebuilt; R3a: its date moves."""
+
+    borrow(life, "Guard")
+    change(life, "P1")
+    before = snapshot(life)
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    guard = NODES["Guard"]
+    assert f"materialise-{identity('Guard').replace('/', '--')}" in step.calls
+    assert life.content(guard.target, "tables", guard.name) == "copied"
+    assert life.status(guard.identity) == ("pending", before.status["Guard"][1])
+    assert (
+        life.registered(guard.identity)["build_datetime"]
+        != (before.registry["Guard"]["build_datetime"])
+    )
+    assert life.content(NODES["P3"].target, "tables", name("P3")) == "empty"
+    assert not life.table_rows("Mirror")
+    assert_settled(life)
+
+
+@weaver_test()
+@pytest.mark.parametrize("cause", ["changed", "reached"])
+def test_a_borrowed_object_production_reloads_is_built_fresh(life, cause):
+    """R4: not Prohibit rebuild, so production drops and reloads it: no copy."""
 
     borrow(life, "B")
-    change(life, "Solo")
-    life.edit(NODES["A"].path, NODES["A"].write(True))
+    change(life, "B" if cause == "changed" else "A")
     before = snapshot(life)
     step = life.build()
     assert step.error is None and step.result.succeeded, step.statuses
     b = NODES["B"]
-    assert f"materialise-{identity('B').replace('/', '--')}" in step.calls
-    assert life.content(b.target, "tables", b.name) == "copied"
-    assert life.status(b.identity)[0] == "pending"
+    assert f"materialise-{identity('B').replace('/', '--')}" not in step.calls
+    assert life.content(b.target, "tables", b.name) == "empty"
+    result, bookmark = life.status(b.identity)
+    assert result == "pending" and is_sentinel(bookmark)
     assert (
         life.registered(b.identity)["build_datetime"]
         != (before.registry["B"]["build_datetime"])
@@ -441,8 +465,9 @@ def test_a_borrowed_object_impact_reaches_is_materialised_and_re_dated(life):
 
 
 @weaver_test()
-def test_a_borrowed_object_under_no_impact_is_materialised_with_its_date(life):
-    """Rule 1 before rule 4: copied in, its readers not impacted, its date kept."""
+def test_a_borrowed_object_under_no_impact_is_copied_in_untouched(life):
+    """Rule 1: copied in as it is, its run state and date kept, readers not
+    impacted; its properties move to its document."""
 
     borrow(life, "B")
     describe(life, "B")
@@ -450,11 +475,15 @@ def test_a_borrowed_object_under_no_impact_is_materialised_with_its_date(life):
     step = life.build(no_impact=[name("B")])
     assert step.error is None and step.result.succeeded, step.statuses
     b = NODES["B"]
+    slug = b.identity.replace("/", "--")
+    # Its declared shape is checked against its source before anything else.
+    assert step.calls[0] == f"verify-{slug}"
+    assert f"materialise-{slug}" in step.calls
     assert life.content(b.target, "tables", b.name) == "copied"
-    assert (
-        life.registered(b.identity)["build_datetime"]
-        == (before.registry["B"]["build_datetime"])
-    )
+    assert life.status(b.identity) == before.status["B"]
+    row = life.registered(b.identity)
+    assert row["build_datetime"] == before.registry["B"]["build_datetime"]
+    assert row["signature"] != before.registry["B"]["signature"]
     assert life.content(NODES["C"].target, "tables", name("C")) == "loaded"
     assert not life.table_rows("Mirror")
     assert_settled(life)
@@ -523,14 +552,16 @@ def test_a_policy_acts_as_its_flags_would(life, tmp_path):
 
     before = snapshot(life)
     step = life.build(build_policy=path)
+    rebuilt = ("Solo", "A", *A_REACH)
     assert_outcome(
         life,
         before,
         step,
-        rebuilt=("Solo", "A", *A_REACH),
+        # A View stores nothing: rebuilt under no_impact, its date kept.
+        rebuilt=(*rebuilt, "Recent"),
         refreshed=A_POINTERS,
         kept=A_KEPT,
-        in_place=("Recent",),
+        dated={*rebuilt, *A_POINTERS, *A_KEPT},
     )
     assert_settled(life)
 

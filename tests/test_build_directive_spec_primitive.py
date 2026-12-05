@@ -14,7 +14,10 @@ That is 64 cases. Each is selected by
 :func:`weaver.build_bundle.incremental.select_build` and compared with what
 :func:`expected` derives from the rules, written in the specification's own
 precedence order. Three things are compared: what happens to ``X``, whether
-its reader ``R`` is impacted, and whether ``X``'s build date moves.
+its reader ``R`` is impacted, and whether ``X``'s build date moves. A mirror
+follows the table under hierarchy rule 1: copied in untouched when
+``no_impact`` alone touches it, copied in and Pending when it is impacted and
+Prohibit rebuild, and built fresh otherwise.
 
 The second half is the Registry refusal: :func:`~weaver.build_bundle.in_place.eligible`
 over each disagreement between the document, the Registry and what is
@@ -49,6 +52,7 @@ CASES = [
 
 #: What a Build does to ``X``.
 UNTOUCHED = "untouched"
+COPIED = "copied in untouched: data, Bookmark, LoadStatus and date as they are"
 MATERIALISED = "materialised: copied in, Pending, Bookmark kept"
 REBUILT = "rebuilt: dropped, created and Pending"
 KEPT = "kept by Prohibit rebuild: Pending, Bookmark kept, never dropped"
@@ -69,10 +73,12 @@ def expected(
     impacted = reached or ((changed or rebuild) and not no_impact)
     # Rule 4's subject: changed, named in no_impact and not rebuild, not reached.
     alone = changed and no_impact and not rebuild and not reached
-    if mirror and not rebuild:
-        decided = MATERIALISED  # 1. a touched mirror is materialised (R4)
-    elif rebuild:
-        decided = REBUILT  # 2. rebuild, overriding Prohibit rebuild
+    if rebuild:
+        decided = REBUILT  # 1, 2. rebuild, overriding Prohibit rebuild; a mirror too
+    elif mirror:
+        # 1. A mirror follows production (R4): what prod keeps is copied in,
+        # what prod drops and reloads is built fresh.
+        decided = COPIED if alone else MATERIALISED if prohibit_rebuild else REBUILT
     elif prohibit_rebuild and not alone:
         decided = KEPT  # 3. Prohibit rebuild (R5); its exception is rule 4
     elif alone:
@@ -150,14 +156,15 @@ def observed(selection) -> tuple[str, bool, bool]:
     built, dropped = set(selection.selected_for_build), set(selection.selected_for_drop)
     if x in selection.in_place:
         decided = IN_PLACE
+    elif x in selection.materialised:
+        assert x in built and x not in dropped
+        decided = COPIED if x in selection.alone else MATERIALISED
     elif x in selection.prohibited:
         assert x in built and x not in dropped
         decided = KEPT
     elif x in dropped:
         assert x in built
         decided = REBUILT
-    elif x in built:
-        decided = MATERIALISED
     else:
         decided = UNTOUCHED
     # Decertified and published again with a new date, unless it is kept.
@@ -174,6 +181,11 @@ def test_the_rules_decide_each_combination(estates, case):
     # Rebuilding a Prohibit rebuild object, a mirror's included, asks first.
     asks = case["rebuild"] and case["prohibit_rebuild"]
     assert (document_id(X) in selection.overridden) == asks
+    # Copied in or built fresh, a mirror stops being borrowed.
+    x = document_id(X)
+    assert (x in selection.deregistered) == (
+        case["mirror"] and x in selection.selected_for_build
+    )
 
 
 @weaver_test()

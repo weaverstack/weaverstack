@@ -470,10 +470,10 @@ class Lifecycle:
         if any(a.startswith("deregister-mirrors") for a in succeeded):
             from .bundles import build_metadata
 
-            # Every mirror the Build materialised or reset stops being borrowed.
+            # Every mirror the Build copied in or built fresh stops being borrowed.
             built = {
                 str(identity)
-                for identity in build_metadata(step.plan).selection.selected_for_build
+                for identity in build_metadata(step.plan).selection.deregistered
             }
             for tables in self.rows.values():
                 if MIRROR.name in tables:

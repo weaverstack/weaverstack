@@ -4,9 +4,10 @@ The rules are AGENTS.md's, Build selection. A Build rebuilds what changed and,
 by impact, every installed object that reads it: nothing stops impact.
 ``rebuild`` treats an object as though its definition changed, and is the one
 override of Prohibit rebuild. ``no_impact`` sets aside an object's own change:
-named alone, the object is updated in place, its data, definition and build
-date kept, unless its physical shape changes, which is refused; named with
-``rebuild``, it is rebuilt with its date kept. Either way its readers are not
+named alone, a Table or Folder is updated in place, its data, definition and
+build date kept, unless its declared shape changes, which is refused, and a
+View or pointer, which stores nothing, is rebuilt with its date kept; named
+with ``rebuild``, it is rebuilt with its date kept. Either way its readers are not
 impacted. A Prohibit rebuild object impact reaches is kept: never touched,
 Pending with its Bookmark kept, its date moved, and its readers impacted.
 
@@ -472,9 +473,8 @@ REACH = {
 
 #: Objects whose edit changes their declared key, so ``no_impact`` alone
 #: cannot leave their data in place and the Build is refused before any work.
-#: ``WSum``'s edit widens a column, which only the installed table can show:
-#: the shape check that runs first on Fabric refuses it there
-#: (``test_in_place_shape_boundary``); here no executor reads a table.
+#: ``WSum``'s edit widens a column its query infers, which no check compares
+#: (R6): it is updated in place, and a load shows any problem.
 RESHAPED = {"Solo", "B", "Root", "Base", "Back", "A", "P1", "Kept"}
 
 CAUSES = ("changed", "rebuild")
@@ -560,7 +560,13 @@ def test_one_object_its_cause_and_its_no_impact(life, case):
         )
 
     step = life.build(**arguments)
-    if alone:
+    if alone and not subject.data:
+        # A View or pointer stores nothing: rebuilt, its date kept.
+        assert_outcome(life, before, step, rebuilt=(case.subject,), dated=())
+        assert object_actions(step, case.subject) or (
+            subject.pointer and any(c.startswith("shortcuts-") for c in step.calls)
+        ), step.calls
+    elif alone:
         assert_outcome(life, before, step, in_place=(case.subject,))
         assert life.registered(subject.identity) != before.registry[case.subject]
     elif guarded:

@@ -156,7 +156,8 @@ def test_the_warehouse_check_creates_beside_compares_and_drops():
     source = read_source_document(
         "Sales.Order.sql",
         b"/*\nTable ID: Sales.Order\n\nDescription: Orders.\n\nLineage: A file.\n\n"
-        b"Dependencies: []\n\nPrimary key: Id\n*/\nselect cast(1 as int) as Id\n",
+        b"Dependencies:\n  - Sales.Source\n\nPrimary key: Id\n\n"
+        b"Schema:\n  Id: int\n*/\nselect cast(Id as int) as Id from Sales.Source\n",
         "Warehouse",
     )
     script = warehouse_shape_check(source)
@@ -166,6 +167,9 @@ def test_the_warehouse_check_creates_beside_compares_and_drops():
     quoted = "[_].[" + scratch.removeprefix("_.") + "]"
     assert script.count(f"drop table if exists {quoted}") == 2
     assert f"create table {quoted}" in script
+    # Only the declared columns are compared (R6): the query is never run.
+    assert "[Id] int" in script
+    assert "Sales.Source" not in script and "#weaver_shape" not in script
     assert "c.collation_name" in script
     assert "object_id(N'[Sales].[Order]')" in script
     assert f"throw {SHAPE_ERROR}" in script

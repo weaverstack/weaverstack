@@ -195,6 +195,9 @@ class Case:
     rebuilt: tuple[str, ...] = ()
     #: Pointers re-dated in place.
     refreshed: tuple[str, ...] = ()
+    #: Whose build date moves, when not every rebuilt and refreshed object's:
+    #: ``rebuild`` with ``no_impact`` keeps it.
+    dated: tuple[str, ...] | None = None
     #: Fragments of the refusal; a refused Build touches nothing.
     refused: tuple[str, ...] = ()
     #: The Prohibit rebuild objects the Build asks to override.
@@ -248,7 +251,7 @@ CASES = [
         refused=("names more than one object",),
     ),
     Case(
-        "ambiguous-cut",
+        "ambiguous-no-impact",
         changed=("Seed",),
         no_impact=("Sales.Order",),
         refused=("--no-impact 'Sales.Order' names more than one object",),
@@ -386,54 +389,52 @@ CASES = [
         },
     ),
     # --- a helper is named by its path, or with its item ------------------------
-    Case("helper-path-cut-on-an-unchanged-helper", no_impact=(r"lib/helpers\.py",)),
     Case(
-        "helper-full-name-cut-on-an-unchanged-helper",
+        "helper-path-no-impact-on-an-unchanged-helper",
+        no_impact=(r"lib/helpers\.py",),
+    ),
+    Case(
+        "helper-full-name-no-impact-on-an-unchanged-helper",
         no_impact=(r"Lakehouse/Sales/lib/helpers\.py",),
     ),
-    # --- cuts ---------------------------------------------------------------------
+    # --- no_impact names: they set aside only the named object's own change -------
     Case(
-        "full-name-cut-in-another-item",
+        "full-name-no-impact-in-another-item",
         changed=("Seed",),
         no_impact=("Warehouse/Reporting/Sales.Order",),
-        rebuilt=("Seed",),
+        rebuilt=("Seed", "WOrder", "WView"),
         refreshed=("Src",),
-        printed={
-            SALES: {"changed": 2},
-            REPORTING: {"dependency impacts": 1, "impact held": 1},
-        },
+        printed={SALES: {"changed": 2}, REPORTING: {"dependency impacts": 3}},
     ),
     Case(
-        "short-name-cut-unique-in-its-item",
+        "short-name-no-impact-unique-in-its-item",
         changed=("SalesOrder",),
         no_impact=("Tables/Sales.OrderLine",),
-        rebuilt=("SalesOrder", "SalesView"),
-        printed={SALES: {"changed": 2, "dependency impacts": 1, "impact held": 1}},
+        rebuilt=("SalesOrder", *SALES_ORDER_READERS),
+        printed={SALES: {"changed": 2, "dependency impacts": 2}},
     ),
     Case(
-        "rebuild-and-cut-one-object-by-two-spellings",
+        "rebuild-and-no-impact-on-one-object-by-two-spellings",
         rebuild=("Files/Sales.Order", "Lakehouse/Sales/Tables/Sales.Order"),
         no_impact=("lakehouse/sales/tables/sales.order",),
         rebuilt=("SalesDrop", "SalesOrder"),
+        dated=("SalesDrop",),
         printed={SALES: {"rebuild requested": 2}},
     ),
     Case(
-        "cut-on-an-object-impact-never-reaches",
+        "no-impact-on-an-object-impact-never-reaches",
         rebuild=("Lakehouse/Sales/Tables/Sales.Order",),
         no_impact=("Lakehouse/Archive/Tables/Sales.Order",),
         rebuilt=("SalesOrder", *SALES_ORDER_READERS),
         printed={SALES: {"rebuild requested": 1, "dependency impacts": 2}},
     ),
     Case(
-        "pattern-cut-over-full-names",
+        "pattern-no-impact-over-full-names",
         changed=("Seed",),
         no_impact=(r"Warehouse/Reporting/Sales\.Order.*",),
-        rebuilt=("Seed",),
+        rebuilt=("Seed", "WOrder", "WView"),
         refreshed=("Src",),
-        printed={
-            SALES: {"changed": 2},
-            REPORTING: {"dependency impacts": 1, "impact held": 1},
-        },
+        printed={SALES: {"changed": 2}, REPORTING: {"dependency impacts": 3}},
     ),
 ]
 
@@ -476,7 +477,11 @@ def assert_outcome(life, before, step, case: Case) -> None:
         row = life.registered(node.identity)
         assert row is not None, f"{short} is no longer certified"
         if short in case.rebuilt or short in case.refreshed:
-            assert row["build_datetime"] != registry["build_datetime"], short
+            dated = (
+                (*case.rebuilt, *case.refreshed) if case.dated is None else case.dated
+            )
+            moved = row["build_datetime"] != registry["build_datetime"]
+            assert moved == (short in dated), short
             if node.data:
                 assert life.content(node.target, node.area, node.name) == "empty", short
                 result, bookmark = life.status(node.identity)

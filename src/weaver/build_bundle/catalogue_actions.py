@@ -417,9 +417,15 @@ def planned_publication(
     current,
     selected_models=(),
     materialised=(),
+    kept_dates=None,
     warn=None,
 ):
-    """Share the catalogue row decisions between rendering and presentation."""
+    """Share the catalogue row decisions between rendering and presentation.
+
+    ``kept_dates`` maps each object whose Registry row keeps its build
+    datetime to that datetime.
+    """
+    from ..catalogue.claims import catalogue_columns
     from .semantic import publication_catalogues
 
     desired = desired_catalogue(
@@ -433,10 +439,18 @@ def planned_publication(
     current, desired = publication_catalogues(
         current or Catalogue(rows={}), desired, selected_models
     )
-    return publish(current, desired)
+    return publish(
+        current,
+        desired,
+        kept_dates={
+            (identity.item.item_type, identity.item.item_name)
+            + catalogue_columns(identity): value
+            for identity, value in (kept_dates or {}).items()
+        },
+    )
 
 
-def publication_facts(publication, claims):
+def publication_facts(publication, claims, *, kept_dates=None):
     """Describe the exact Registry and logical-validation row decisions."""
     from ..catalogue.tables import TEST_DICTIONARY
     from ..declaration.model import ObjectId, WeaverItemId
@@ -475,6 +489,18 @@ def publication_facts(publication, claims):
             ),
             "publish_after_success": registry_ids(publication.registry.changed_rows),
             "remove_on_publication": registry_ids(publication.registry.removed_rows),
+            **(
+                {
+                    "keep_build_datetime": {
+                        str(identity): None if value is None else str(value)
+                        for identity, value in sorted(
+                            kept_dates.items(), key=lambda pair: str(pair[0])
+                        )
+                    }
+                }
+                if kept_dates
+                else {}
+            ),
         },
         "validation_definitions": {
             "publish": validations(definitions.changed_rows),

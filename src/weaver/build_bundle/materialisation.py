@@ -1,4 +1,4 @@
-"""Plan preservation of protected contents borrowed through a mirror."""
+"""Plan the copy that brings a borrowed object's contents into its own item."""
 
 from __future__ import annotations
 
@@ -16,15 +16,20 @@ from .stages import BUILD, PlannedStage
 MATERIALISE_MIRROR = "materialise_mirror"
 
 
-def protected_mirrors(repository, selected, mirrored):
+def materialisable(repository, selected, mirrored) -> set:
+    """The selected borrowed Tables and Folders a copy can bring in.
+
+    A touched one is materialised (R4,
+    :func:`~weaver.build_bundle.incremental.outcome`).
+    """
+
     return {
-        identity: mirrored[identity]
+        identity
         for identity in selected
         if identity in mirrored
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)
         and identity in repository.source_documents
         and repository.source_documents[identity].kind in (FOLDER, TABLE)
-        and repository.source_documents[identity].document.prohibit_rebuild
     }
 
 

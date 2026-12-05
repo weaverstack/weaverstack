@@ -414,23 +414,17 @@ class Graph:
 
     # --- traversal --------------------------------------------------------
 
-    def descendants(self, node: str, *, stop=None) -> tuple[str, ...]:
-        """Everything reachable downstream, in dependency order.
+    def descendants(self, node: str) -> tuple[str, ...]:
+        """Everything reachable downstream, in dependency order."""
 
-        ``stop(name)`` true makes a node reachable but not passed through: what
-        lies beyond it is reached only along another path.
-        """
-
-        return self._reach(node, self._downstream, stop=stop)
+        return self._reach(node, self._downstream)
 
     def ancestors(self, node: str) -> tuple[str, ...]:
         """Everything reachable upstream, in dependency order."""
 
         return self._reach(node, self._upstream)
 
-    def _reach(
-        self, node: str, adjacency: Mapping[str, list[str]], *, stop=None
-    ) -> tuple[str, ...]:
+    def _reach(self, node: str, adjacency: Mapping[str, list[str]]) -> tuple[str, ...]:
         self._require(node)
         found: set[str] = set()
         pending = list(adjacency[node])
@@ -439,8 +433,7 @@ class Graph:
             if current in found:
                 continue
             found.add(current)
-            if stop is None or not stop(current):
-                pending.extend(adjacency[current])
+            pending.extend(adjacency[current])
         found.discard(node)
         return tuple(candidate for candidate in self._order if candidate in found)
 

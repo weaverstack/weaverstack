@@ -25,7 +25,6 @@ from weaver.locations import Location
 SALES = "Lakehouse/Sales"
 ITEM = WeaverItemId.parse(SALES)
 TABLE = WeaverDocumentId.parse(f"{SALES}/Tables/Sales.Orders")
-DATES = helper_identity(ITEM, "lib/dates.py")
 
 
 def table(imports: str) -> str:
@@ -59,11 +58,9 @@ def repository(tmp_path, *, imports: str = "", helpers=None):
     return parse_item_repository(Location(str(tmp_path)))
 
 
-def reached(repository, *roots: str, cut=()) -> set[str]:
-    found, _ = helper_reach(
-        repository,
-        roots={helper_identity(ITEM, root) for root in roots},
-        cut={helper_identity(ITEM, path) for path in cut},
+def reached(repository, *roots: str) -> set[str]:
+    found = helper_reach(
+        repository, roots={helper_identity(ITEM, root) for root in roots}
     )
     return {str(identity) for identity in found}
 
@@ -177,13 +174,10 @@ def test_helpers_importing_each_other_in_a_cycle_end_the_walk(tmp_path):
         ("lib", "ring_b"),
         ("lib", "ring_c"),
     )
-    # A cut anywhere on the only path stops it; the cycle does not route round.
-    assert reached(found, "lib/dates.py", cut=("lib/ring_b.py",)) == set()
-    assert reached(found, "lib/dates.py", cut=("lib/ring_c.py",)) == set()
 
 
 @weaver_test()
-def test_a_diamond_reaches_once_and_a_cut_on_one_side_leaves_the_other(tmp_path):
+def test_a_diamond_reaches_once(tmp_path):
     found = repository(
         tmp_path,
         imports="import lib.top",
@@ -194,17 +188,6 @@ def test_a_diamond_reaches_once_and_a_cut_on_one_side_leaves_the_other(tmp_path)
         },
     )
     assert reached(found, "lib/dates.py") == {str(TABLE)}
-    assert reached(found, "lib/dates.py", cut=("lib/left.py",)) == {str(TABLE)}
-    assert reached(found, "lib/dates.py", cut=("lib/left.py", "lib/right.py")) == set()
-    _, held = helper_reach(
-        found,
-        roots={DATES},
-        cut={
-            helper_identity(ITEM, "lib/left.py"),
-            helper_identity(ITEM, "lib/right.py"),
-        },
-    )
-    assert {str(identity) for identity in held} == {str(TABLE)}
 
 
 @weaver_test()

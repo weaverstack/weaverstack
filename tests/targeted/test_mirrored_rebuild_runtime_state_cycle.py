@@ -1,10 +1,12 @@
-"""What a build owes a mirrored object it physically rebuilds.
+"""What a build owes a mirrored object it rebuilds or materialises.
 
 A mirror leaves the destination reading another catalogue's rows, including its
-``_.LoadStatus`` and ``_.Bookmark``. When a build reconstructs one of those
-objects locally, the state it inherited describes the previous incarnation. The
-build establishes ``Pending`` and the bookmark sentinel before the drop, and
-stops recording the object as borrowed only once the local table is built.
+``_.LoadStatus`` and ``_.Bookmark``. When ``rebuild`` resets one of those
+objects as a local one, the state it inherited describes the previous
+incarnation. The build establishes ``Pending`` and the bookmark sentinel before
+the drop, and stops recording the object as borrowed only once the local table
+is built. A mirror impact reaches without ``rebuild`` is materialised instead
+(R4): its data and Bookmark are copied in and it is left ``Pending``.
 
 The topology is ``Source -> Aggregate -> Report``, with every object borrowed
 and only ``Source`` changed, so the claim is about a dependency impact rather
@@ -18,6 +20,7 @@ The second half reads the catalogue such a build leaves and asks what
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -46,6 +49,8 @@ from warehouse_mirror import (
 
 from weaver.build_bundle import WarehouseBinding, generate_item_build_bundle
 from weaver.build_bundle.catalogue_actions import DEREGISTER_MIRROR_SLUG
+from weaver.build_bundle.materialisation import MATERIALISE_MIRROR
+from weaver.build_bundle.policy import BuildRequest
 from weaver.catalogue.builtin import BUILTIN_ITEM
 from weaver.catalogue.state import Catalogue, reconcile_catalogue_state
 from weaver.catalogue.tables import (
@@ -121,7 +126,7 @@ def _settled(catalogue: Catalogue, *names: str) -> Catalogue:
     )
 
 
-def _build(repository, output: Path, *, catalogue, inventory):
+def _build(repository, output: Path, *, catalogue, inventory, request=None):
     inventories = {
         item_id(ITEM): inventory,
         BUILTIN_ITEM: catalogue_inventory(holding=True),
@@ -138,11 +143,15 @@ def _build(repository, output: Path, *, catalogue, inventory):
         catalogue_binding=WarehouseBinding(
             ItemRef("Weaver_Control"), workspace_name=WORKSPACE
         ),
+        request=request,
     )
 
 
-@pytest.fixture
-def rebuilt(tmp_path):
+#: Named in ``rebuild``, so reset rather than materialised.
+RESET = ("Source", "Aggregate", "Report")
+
+
+def _changed(tmp_path, *, request=None):
     """A build of a changed ``Sales.Source`` over a fully borrowed estate."""
 
     installed = _estate(tmp_path / "installed")
@@ -155,7 +164,27 @@ def rebuilt(tmp_path):
             *BORROWED,
         ),
         inventory=mirror_inventory(installed, borrowed=BORROWED),
+        request=request,
     )
+
+
+@pytest.fixture
+def rebuilt(tmp_path):
+    """The changed ``Sales.Source`` and its dependants, named in ``rebuild``."""
+
+    return _changed(
+        tmp_path,
+        request=BuildRequest.of(
+            rebuild=[re.escape(str(mirror_object(name))) for name in RESET]
+        ),
+    )
+
+
+@pytest.fixture
+def materialised(tmp_path):
+    """The same change with no instruction: every touched mirror is copied in."""
+
+    return _changed(tmp_path)
 
 
 def _established(bundle, table) -> dict[str, dict]:
@@ -173,10 +202,12 @@ def _established(bundle, table) -> dict[str, dict]:
 
 
 @weaver_test()
-def test_a_changed_source_carries_its_borrowed_dependants_into_the_build(rebuilt):
-    """The dependency impact, which is the reason these objects are rebuilt."""
+def test_a_changed_source_carries_its_borrowed_dependants_into_the_build(
+    materialised,
+):
+    """The dependency impact, which is the reason these objects are copied in."""
 
-    selection = build_metadata(rebuilt.plan).selection
+    selection = build_metadata(materialised.plan).selection
     changed = {str(identity) for identity in selection.impact.changed}
     descendants = {str(identity) for identity in selection.impact.impacted_descendants}
     selected = {str(identity) for identity in selection.selected_for_build}
@@ -279,6 +310,46 @@ def test_the_mirror_row_goes_only_after_the_local_table_is_built(rebuilt):
     ]
 
     assert max(built) < at_deregistration
+
+
+# --- materialised, not rebuilt -----------------------------------------------
+
+
+@weaver_test()
+def test_a_reached_mirror_is_materialised_pending_with_its_bookmark_kept(
+    materialised,
+):
+    """R4: copied in, never dropped; the next load continues from its Bookmark."""
+
+    selection = build_metadata(materialised.plan).selection
+    statuses = _established(materialised, LOAD_STATUS)
+    bookmarks = _established(materialised, BOOKMARK)
+    copied = {
+        action.resource_node_id
+        for action in plan_actions(materialised)
+        if action.kind == MATERIALISE_MIRROR
+    }
+
+    # Only the changed Source's load procedure is redeployed.
+    assert not [each for each in selection.selected_for_drop if each.shape == "object"]
+    assert copied == {str(mirror_object(name)) for name in RESET}
+    for name in RESET:
+        assert statuses[name]["result"] == PENDING
+        assert name not in bookmarks
+    assert "Reference" not in statuses
+
+
+@weaver_test()
+def test_a_materialised_mirror_stops_being_borrowed_once_copied_in(materialised):
+    ordered = [action.id for action in plan_actions(materialised)]
+    kinds = {action.id: action.kind for action in plan_actions(materialised)}
+    copied = [
+        position
+        for position, name in enumerate(ordered)
+        if kinds[name] == MATERIALISE_MIRROR
+    ]
+
+    assert max(copied) < ordered.index(DEREGISTER_MIRROR_SLUG)
 
 
 # --- what a stale load then does ----------------------------------------------

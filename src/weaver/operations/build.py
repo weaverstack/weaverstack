@@ -130,17 +130,16 @@ def build(
 
     A Build rebuilds what changed and every installed object that reads it,
     or imports a ``lib/`` helper that changed, directly or through another
-    helper. ``rebuild`` names objects to drop and rebuild though unchanged,
-    each a regular expression over names in the selected items, written as
-    ``load`` takes them: a full identity, or a shorter name that reaches one
-    object; a helper is named by its path, ``lib/dates.py``. Naming a Prohibit
-    rebuild object there is what overrides its protection.
-    ``no_impact`` names objects impact does not pass: one impact reaches is kept
-    as installed, and one that is itself rebuilt does not impact its readers. A
-    helper named there is still deployed, and what imports it is kept.
-    ``build_policy`` is a YAML file, or the mapping it holds, with ``rebuild``
-    and ``no_impact`` lists. They combine with the keywords, and apply in full
-    every time they are given.
+    helper. ``rebuild`` names objects to reset as though their definitions had
+    changed, each a regular expression over names in the selected items,
+    written as ``load`` takes them: a full identity, or a shorter name that
+    reaches one object; a helper is named by its path, ``lib/dates.py``.
+    Naming a Prohibit rebuild object there is what overrides its protection.
+    ``no_impact`` names objects whose own change starts no impact: their
+    properties move to their documents and their data stays. AGENTS.md, Build
+    selection, has the rules. ``build_policy`` is a YAML file, or the mapping
+    it holds, with ``rebuild`` and ``no_impact`` lists. They combine with the
+    keywords, and apply in full every time they are given.
 
     ``confirm`` is asked, with the Prohibit rebuild objects ``rebuild``
     overrides, before anything is installed or a bundle is written; a false
@@ -224,7 +223,6 @@ def build(
                 },
             )
         validate_build_request(repository, bindings, catalogue_binding=control)
-        _check_request(request, repository, bindings, catalogued=control is not None)
         preflight = _preflight(resolved_workspace, bindings, session=session)
         with use_or_create_session(session, workspace=resolved_workspace) as opened:
             # Fabric requires a Lakehouse attachment before Spark starts, and
@@ -262,36 +260,6 @@ def build(
                 result = _run_build(resolved_workspace, session=opened, **arguments)
                 frame.failed = not result.succeeded
                 return result
-
-
-def _check_request(request, repository, bindings, *, catalogued: bool) -> None:
-    """Refuse instructions this Build cannot act on, before anything is read.
-
-    Every name, from the keywords or the policy, must match an object in the
-    selected items.
-    """
-
-    if request.empty:
-        return
-    from ..build_bundle.policy import FLAGS, match, policy_candidates
-
-    if not catalogued:
-        raise CommandError(
-            "--rebuild, --no-impact and --build-policy need a Weaver catalogue. "
-            "A Build without one deploys every selected semantic model"
-        )
-    candidates = policy_candidates(repository, bindings.by_item)
-    if not candidates:
-        raise CommandError(
-            "--rebuild, --no-impact and --build-policy name Lakehouse and Warehouse "
-            "objects, and the selected items hold none. Build Power BI items "
-            "without them"
-        )
-    for kind, flag in FLAGS.items():
-        for text in getattr(request, kind):
-            match(text, candidates, described=flag)
-    for entry in () if request.policy is None else request.policy.entries:
-        match(entry.pattern, candidates, described=f"{entry.kind} in build policy")
 
 
 def _confirm_overrides(selection, confirm) -> None:
@@ -649,7 +617,7 @@ def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
         ),
         ("prohibited", selection.prohibited),
         ("Prohibit rebuild overridden", selection.overridden),
-        ("impact held", selection.impact.held),
+        ("updated in place", selection.in_place),
         ("selected for build", selection.selected_for_build),
         ("selected for removal", selection.selected_for_drop),
     )

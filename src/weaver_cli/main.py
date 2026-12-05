@@ -572,10 +572,10 @@ def build_parser() -> argparse.ArgumentParser:
             "Lakehouse/Sales/Tables/Sales.Order or Warehouse/Reporting/Sales.Order, "
             "or a shorter Tables/Schema.Object, Files/Schema.Object or "
             "Schema.Object where that names one object. A lib/ helper is named "
-            "by its path, such as lib/dates.py. Their data is "
-            "dropped, and their readers are rebuilt too; the next load refills "
-            "them. A helper is deployed again and the objects that import it "
-            "are rebuilt. Naming a Prohibit rebuild object here rebuilds it, "
+            "by its path, such as lib/dates.py. Each is reset as though its "
+            "definition had changed: its data is dropped and its readers are "
+            "rebuilt too; the next load refills them. A mirrored one is reset, "
+            "not copied in. Naming a Prohibit rebuild object here rebuilds it, "
             "after a confirmation. Repeat to name more."
         ),
     )
@@ -585,14 +585,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Stop impact at the objects this regular expression names, written as "
-            "--rebuild takes them. A changed "
-            "or rebuilt object brings down the installed objects that read it, "
-            "and a changed lib/ helper the objects that import it; "
-            "one named here is kept as installed when impact reaches it, and is "
-            "rebuilt without bringing down its readers when it changed itself. "
-            "A helper named here is still deployed, and the objects importing "
-            "it are kept. Other paths still impact. Repeat to name more."
+            "Set aside the impact of the own change of the objects this regular "
+            "expression names, written as --rebuild takes them. A changed one "
+            "keeps its data, definition and build date, while its _.Registry "
+            "row, catalogue entries, load procedure and module move; its "
+            "readers are not impacted. A changed lib/ helper named here is "
+            "deployed and changes none of its importers. Impact that reaches "
+            "one from a changed object above it still applies. Refused before "
+            "any work if its _.Registry type differs from its declared or "
+            "installed type, or its shape changed. Named in --rebuild too, it "
+            "is rebuilt, keeps its build date and impacts nothing. Keep giving "
+            "it until a Build with it has succeeded. AGENTS.md, Build "
+            "selection, has the rules. Repeat to name more."
         ),
     )
     build.add_argument(
@@ -600,9 +604,10 @@ def build_parser() -> argparse.ArgumentParser:
         dest="build_policy",
         metavar="FILE",
         help=(
-            "YAML file with rebuild and no_impact lists of names, as the flags "
-            "take them. They combine with the flags and apply in full each time "
-            "the file is given."
+            "YAML file with rebuild and no_impact lists of names, meaning what "
+            "--rebuild and --no-impact mean. They combine with the flags and "
+            "apply in full each time the file is given. Keep no_impact in the "
+            "policy until a Build with it has succeeded."
         ),
     )
     build.add_argument(
@@ -2744,6 +2749,8 @@ def _print_build(result) -> None:
         print("Bundle prepared")
         print(f"  selected for build    {len(selection.selected_for_build):>4}")
         print(f"  selected for removal  {len(selection.selected_for_drop):>4}")
+        if selection.in_place:
+            print(f"  updated in place      {len(selection.in_place):>4}")
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")

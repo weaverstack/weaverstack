@@ -17,19 +17,23 @@ makes: :func:`weaver.build_bundle.planner.select_items`, with instructions
 resolved as a Build resolves them. A change is a Registry signature that no
 longer matches the source, which is what an edit looks like to selection.
 
-The oracle computes the expected outcome from the generated edges alone. It
-calls nothing in Weaver:
+The oracle computes the expected outcome from the generated edges alone, by
+the rules in AGENTS.md, Build selection. It calls nothing in Weaver:
 
-1. A helper root is a helper that changed or that ``rebuild`` names.
-2. A table or Test runs a root when an import path from it reaches the root
-   through helpers none of which, the root included, ``no_impact`` names.
-3. A table is a root when it changed, ``rebuild`` names it, or it runs a root.
-4. Impact walks from each root to its readers, along dependencies. It enters a
-   table ``no_impact`` names, or a Prohibit rebuild table ``rebuild`` does not
-   name, and goes no further; it starts from neither.
-5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names it.
-   A ``no_impact`` table impact reaches that is not itself a root is held, and
-   so is a table that would run a root only through a ``no_impact`` helper.
+1. A helper root is a helper that changed or that ``rebuild`` names, unless
+   ``no_impact`` names it: that sets aside its own change only.
+2. A table or Test runs a root when an import path from it reaches the root,
+   through any helpers.
+3. A table's own change is that it changed, ``rebuild`` names it, or it runs a
+   root. It is a root unless ``no_impact`` names it.
+4. Impact walks from each root to every reader, along dependencies. Nothing
+   stops it.
+5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names
+   it. A table with its own change that ``no_impact`` names and impact does not
+   reach is updated in place. Every other table impact reaches is rebuilt.
+6. A helper ``rebuild`` names, or one that changed and ``no_impact`` does not
+   name, is redeployed by drop and create. A changed helper ``no_impact`` names
+   is deployed with its build date kept.
 """
 
 from __future__ import annotations
@@ -255,8 +259,11 @@ class Scenario:
 class Expected:
     rebuilt_tables: set[str]
     kept: set[str]
-    held: set[str]
-    helpers: set[str]
+    in_place: set[str]
+    set_aside_tables: set[str]
+    set_aside_helpers: set[str]
+    roots: set[str]  # helper roots
+    redeployed: set[str]  # helpers dropped and created
     test: bool
     imported: set[str]
 
@@ -280,11 +287,10 @@ def scenarios(estate: Estate, seed: int):
         )
 
 
-def runs_root(estate, start: set[str], roots: set[str], cut: set[str]) -> bool:
-    """Whether a file importing ``start`` reaches a root through uncut helpers."""
+def runs_root(estate, start: set[str], roots: set[str]) -> bool:
+    """Whether a file importing ``start`` reaches a root through helpers."""
 
-    pending = [helper for helper in start if helper not in cut]
-    seen = set()
+    pending, seen = list(start), set()
     while pending:
         helper = pending.pop()
         if helper in seen:
@@ -292,57 +298,39 @@ def runs_root(estate, start: set[str], roots: set[str], cut: set[str]) -> bool:
         seen.add(helper)
         if helper in roots:
             return True
-        pending.extend(
-            target for target in estate.helper_imports[helper] if target not in cut
-        )
+        pending.extend(estate.helper_imports[helper])
     return False
 
 
 def oracle(estate: Estate, scenario: Scenario) -> Expected:
-    helper_roots = set(scenario.changed_helpers | scenario.rebuild_helpers)
-    cut_helpers = set(scenario.cut_helpers)
-    cut_tables = set(scenario.cut_tables)
+    named_helpers = set(scenario.changed_helpers | scenario.rebuild_helpers)
+    helper_roots = named_helpers - set(scenario.cut_helpers)
     running = {
         table
         for table, imports in estate.table_imports.items()
-        if runs_root(estate, imports, helper_roots, cut_helpers)
+        if runs_root(estate, imports, helper_roots)
     }
-    roots = set(scenario.changed_tables | scenario.rebuild_tables) | running
-    guarded = set(estate.protected) - set(scenario.rebuild_tables)
-    stops = cut_tables | guarded
+    own = set(scenario.changed_tables | scenario.rebuild_tables) | running
+    roots = own - set(scenario.cut_tables)
     readers = {table: set() for table in estate.depends}
     for table, deps in estate.depends.items():
         for dep in deps:
             readers[dep].add(table)
-    impacted, held = set(roots), set()
-    for root in roots:
-        if root in stops:
-            continue
-        pending, seen = list(readers[root]), set()
-        while pending:
-            table = pending.pop()
-            if table in seen:
-                continue
-            seen.add(table)
-            if table in cut_tables and table not in roots:
-                held.add(table)
-                continue
-            impacted.add(table)
-            if table not in stops:
-                pending.extend(readers[table])
-    cut_off = {
-        table
-        for table, imports in estate.table_imports.items()
-        if table not in running and runs_root(estate, imports, helper_roots, set())
-    }
-    held = (held | cut_off) - impacted
-    kept = impacted & guarded
+    impacted, pending = set(roots), list(roots)
+    while pending:
+        for reader in readers[pending.pop()] - impacted:
+            impacted.add(reader)
+            pending.append(reader)
+    kept = (impacted & estate.protected) - set(scenario.rebuild_tables)
     return Expected(
         rebuilt_tables=impacted - kept,
         kept=kept,
-        held=held,
-        helpers=helper_roots,
-        test=runs_root(estate, estate.test_imports, helper_roots, cut_helpers),
+        in_place=(own & set(scenario.cut_tables)) - impacted,
+        set_aside_tables=own - impacted,
+        set_aside_helpers=named_helpers & set(scenario.cut_helpers),
+        roots=helper_roots,
+        redeployed=helper_roots | set(scenario.rebuild_helpers),
+        test=runs_root(estate, estate.test_imports, helper_roots),
         imported=running - set(scenario.changed_tables | scenario.rebuild_tables),
     )
 
@@ -466,19 +454,27 @@ def test_selection_matches_the_oracle(estates, seed):
         dropped = set(selection.selected_for_drop)
         assert dropped == (
             {table_id(t) for t in expected.rebuilt_tables}
-            | {helper_id(estate, h) for h in expected.helpers}
+            | {helper_id(estate, h) for h in expected.redeployed}
             | ({TEST_MODULE} if expected.test else set())
         ), context
         assert set(selection.prohibited) == {table_id(t) for t in expected.kept}, (
             context
         )
-        assert set(selection.impact.held) == {table_id(t) for t in expected.held}, (
+        assert set(selection.in_place) == {table_id(t) for t in expected.in_place}, (
             context
         )
+        set_aside = {table_id(t) for t in expected.set_aside_tables} | {
+            helper_id(estate, h) for h in expected.set_aside_helpers
+        }
+        assert set(selection.impact.set_aside) == set_aside, context
+        # A set-aside helper is deployed; its build date is kept.
+        assert set(selection.kept_date) == {
+            helper_id(estate, h) for h in expected.set_aside_helpers
+        }, context
+        assert set(selection.kept_date) <= set(selection.selected_for_build)
         # The other item's helpers and tables share every path and name.
         assert not any(
-            str(identity.item) == STOCK
-            for identity in dropped | set(selection.impact.held)
+            str(identity.item) == STOCK for identity in dropped | set_aside
         ), context
 
         imported = {table_id(t) for t in expected.imported}
@@ -489,15 +485,15 @@ def test_selection_matches_the_oracle(estates, seed):
             cause = selection.cause(identity)
             assert cause.startswith("imports lib/"), (context, identity, cause)
             origin = selection.impact.origins[identity]
-            assert origin in {helper_id(estate, h) for h in expected.helpers}
+            assert origin in {helper_id(estate, h) for h in expected.roots}
             through = selection.impact.through.get(identity)
             if through is not None and identity != TEST_MODULE:
                 table = identity.object_id.object
                 assert through in {
                     helper_id(estate, h) for h in estate.table_imports[table]
                 }, context
-        for identity in set(selection.impact.held):
-            assert "--no-impact" in selection.cause(identity), context
+        for identity in set_aside:
+            assert "--no-impact" in selection.cause(identity), (context, identity)
 
         again = select(repository, catalogue, inventories, estate, scenario)
         assert again.to_mapping() == selection.to_mapping(), context

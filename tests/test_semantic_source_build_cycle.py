@@ -165,8 +165,8 @@ def capture_publication(monkeypatch, session):
     captured = []
     original = render._merge_statement
 
-    def recording(table, rows, *, scope):
-        statement = original(table, rows, scope=scope)
+    def recording(table, rows, *, scope, **options):
+        statement = original(table, rows, scope=scope, **options)
         captured.append((table, copy.deepcopy(rows), statement))
         return statement
 

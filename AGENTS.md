@@ -598,58 +598,145 @@ suite deleted files through the store directly and looked like it was testing
 ## Build selection
 
 `weaver.build_bundle.incremental.select_build` decides what a Build drops,
-rebuilds, refreshes and keeps. Its roots are changed objects, stale readers,
-installed objects `rebuild` names and the selected semantic models. Impact
-walks each root's descendants (`Graph.descendants(stop=...)`), nearest root
-first, so each impacted object records the root it came from
-(`Impact.origins`), which the dry run gives as its reason
-(`BuildSelection.cause`).
+rebuilds, keeps and copies in. It works to the definitions and rules below,
+and everything else in this section derives from them. Where code, a test or
+a docstring disagrees, the rules win.
 
-Impact passes through no `no_impact` object and no kept Prohibit rebuild
-object. A `no_impact` object impact reaches is held: its Registry row,
-certification, Bookmark and LoadStatus stay as they are. One that is itself
-changed or requested is rebuilt and impacts nothing. A cut stops the path
-through it only; another path still reaches what lies beyond. A Prohibit
-rebuild object impact reaches is kept and passes nothing on, since what reads
-it still reads what it read. `rebuild` is the one override, and the CLI and
-`weaver.build(confirm=...)` ask before it drops one; a dry run never asks. A
-borrowed mirror is materialised, not overridden, so it asks nothing. A pointer
-impact reaches is refreshed in place; one that a cut holds, or that stands
-directly on a cut object that is rebuilt, is refreshed too, so it reads the
-rebuilt object while impact stops.
+**Definitions.**
+
+- An **object** has a definition (its file), data (rows, files, or a View's
+  logic) and properties (its Registry row and signature, descriptions and
+  catalogue entries, and load artefacts: procedures, modules, validations).
+- A **dependency** is a statement in a definition that a change in one
+  object's data must propagate to another's.
+- A **load** populates an object's data from its sources under its current
+  definition. An object that needs loading is Pending.
+- A **rebuild** resets an object's data to empty, so that a future load
+  populates it under the latest definition. It implies data loss.
+- **Prohibit rebuild** is a property of an object: its data is never reset
+  unless `rebuild` names it.
+- A **mirror** is an object in a development workspace that points, by
+  shortcut or View, to another environment's copy of its data (`_.Mirror`).
+- To **materialise** a mirror is to bring it into the workspace identically to
+  its source, data and properties alike: a copy, not a load.
+- The **impact record** is the Registry `build_datetime`, where a Build records
+  that an object was impacted. It is inserted only, never updated
+  (`catalogue.render`), and read only to carry change downstream: across items
+  through shortcuts (`stale_through_shortcuts`) and in load health.
+
+**Rules.**
+
+- **R1.** Changing data changes properties. Properties can change without
+  changing data.
+- **R2.** After every Build, every object's properties match its declared
+  definition.
+- **R3.** A change to X's definition impacts X and all its descendants. Each
+  impacted object is rebuilt, and so set to load.
+- **R3a.** Impact is durable. It is recorded, and the record reaches
+  descendants in other items and in later Builds. It is recorded only when R3
+  applies.
+- **R4.** Development is as close to production as possible. A mirror that
+  would need loading is materialised during the Build: one whose data is
+  impacted or whose load properties change. Apart from `rebuild`, a mirror is
+  never reset or loaded from its sources.
+- **R5.** An impacted Prohibit rebuild object is not reset. It is set to load,
+  and its rows, history and Bookmark are kept. Its descendants are impacted,
+  and its impact is recorded.
+
+**Directives.**
+
+- **`rebuild` X** rebuilds X as though its definition had changed (R3),
+  overriding Prohibit rebuild; the CLI and `weaver.build(confirm=...)` ask
+  first, and a dry run never asks. A mirror is reset, not materialised: it
+  becomes an empty local object a load fills from its sources, and asks first
+  when it is Prohibit rebuild.
+- **`no_impact` X** sets aside R3 for X's own change. R1, R2 and R4 still hold:
+  X's properties move to its document, its data (a View's logic included) is
+  untouched, and nothing about it is recorded. It does not set aside an
+  ancestor's impact that reaches X. When R2 cannot be met without changing X's
+  data, the Build is refused.
+- **Both** rebuilds X, does not impact its readers, and keeps its build date.
+
+**The decision.** `determine_impact` walks once. An installed object is
+changed when its Registry signature differs from its document, or when it runs
+a `lib/` helper that changed. The roots are changed objects and installed
+objects `rebuild` names, less those `no_impact` names, plus stale readers and
+the selected semantic models. Every installed, selected descendant of a root is
+impacted, nearest root first, so each records the root it came from
+(`Impact.origins`), which the dry run gives as its reason
+(`BuildSelection.cause`). Nothing in between stops impact. A changed or
+requested object no impact reaches and `no_impact` names is set aside
+(`Impact.set_aside`).
+
+`outcome` then decides each touched object once, in this order, and
+`select_build` only groups the results:
+
+| | When | Outcome | Physical | LoadStatus, Bookmark | Build date | Readers |
+|---|---|---|---|---|---|---|
+| 1 | `rebuild` names it | rebuilt | dropped and created; a mirror is reset and stops being borrowed | Pending, sentinel | new; kept when `no_impact` names it too and nothing reached it | impacted, unless `no_impact` names it and nothing reached it |
+| 2 | a borrowed Table or Folder | materialised | copied in: SHALLOW CLONE, Folder copy or CTAS | Pending, Bookmark kept | new when impacted; kept when only `no_impact` touched it | impacted when it is |
+| 3 | `no_impact` names it, it changed and nothing reached it | in place | none; a View's definition and a pointer's address stay | untouched | untouched | not impacted |
+| 4 | Prohibit rebuild | kept | none | Pending, Bookmark kept | new | impacted |
+| 5 | otherwise | rebuilt | dropped and created; a reached pointer is refreshed over its address | Pending, sentinel | new | impacted |
+
+Row 3 includes a Prohibit rebuild object: `no_impact` decides whether its own
+change counts, and both keep its data. A `no_impact` object something else
+reached follows row 4 or 5. A Prohibit rebuild View is never dropped, so its
+new definition waits for `rebuild`. In place, Build republishes the Registry
+row and catalogue entries, whose MERGE leaves the build date, and redeploys
+the load procedure, module and validations as the runtime artefacts they are.
+A kept build date (rows 1 and 2) is decertified like any other, so a failed
+Build never leaves it certified, and publication inserts its previous value
+again (`BuildSelection.kept_date`), as a catalogue fork copies a row.
+
+Before any work, `no_impact` is refused for an object it alone governs, one
+that changed, that `rebuild` does not name and that nothing reached, a mirror
+included (`in_place`):
+
+- when its Registry row is missing, or records another kind than the document
+  declares or than is installed; for a mirror, the document and the Registry
+  only (`refuse_ineligible`). Use `rebuild` for a real change of kind; to
+  recover a row, mark the object Prohibit rebuild and run an ordinary Build;
+- when an in-place Table's shape changes: its primary key, Not null list or
+  identity column, from `_.TableDictionary` while planning
+  (`refuse_shape_changes`); its Delta columns, order, types, partitioning and
+  protocol minima, or its Warehouse `sys.columns`, in a check every other
+  action waits on (`verify_stage`, `VERIFIED`).
+
+A plan that drops an in-place object's data fails before any work
+(`refuse_data_loss`). A new object is built normally under any `no_impact`
+pattern.
 
 A Python document signs its own file only; a `lib/` helper is a runtime
 artefact signed by its own bytes, and no graph node. What a helper changes is
 the code its importers run, so a helper whose Registry row differs from its
-bytes, that has none, that `rebuild` names or that was removed makes every
-installed object running it a root, as though its own file had changed
+bytes, that has none, that `rebuild` names or that was removed changes every
+installed object running it, as though its own file had changed
 (`helper_reach`). Imports are read statically from every file of the item
 (`WeaverRepository.helper_imports`, which the 0.11 signature upgrade reads
 too), followed through other helpers, cycles included. A Python validation
 running a changed helper has its module redeployed, which sets its TestStatus
 Pending. The importer records the helper as its origin, and the dry run says
-`imports lib/dates.py, which changed`. A helper in `no_impact` is still
-deployed, and stops the import paths through it: an object every path reaches
-it by crosses that cut is held, and one reached another way, or changed
-itself, is rebuilt. An importer in `no_impact` is rebuilt, like a changed
-object, and impacts nothing.
+`imports lib/dates.py, which changed`. A helper `no_impact` names is still
+deployed, keeping its build date, and changes none of its importers; a path
+through it from another changed helper still does.
 
-Freshness (`stale_through_shortcuts`) compares a pointer with its readers in
-other items only. A reader in the pointer's own item dated before it was kept
-deliberately, because a Build that refreshes a pointer either rebuilds every
-reader in its item that impact reaches or publishes nothing; the walk stops
-there, so what reads the pointer only through a kept reader stays kept too.
-Behind `Warehouse/_weaver` every reader is compared, because the pointer's age
-is all there is.
+Freshness (`stale_through_shortcuts`) makes a pointer older than its source,
+and a reader older than its pointer, a root. Behind `Warehouse/_weaver` the
+source comparison is skipped, because a fork records its own time.
 
 `rebuild` and `no_impact` match `Schema.Object` names in the selected items as
 Load `--name` does (`weaver.selection.matching_objects`), and a helper by its
 path in its item, `lib/dates.py`, or with the item,
-`Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any work. `--build-policy` (`build_bundle.policy`) is the
-same lists written in a YAML file. They combine with the flags and apply in
-full each time they are given. `resolve` turns them into `BuildDirectives`,
-which the plan's Build envelope freezes, so a bundle-only Build carries its
-decisions to install.
+`Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any
+work. `--build-policy` (`build_bundle.policy`) is the same lists written in a
+YAML file. They combine with the flags and apply in full each time they are
+given. `resolve` turns them into `BuildDirectives`, which the plan's Build
+envelope freezes, so a bundle-only Build carries its decisions to install.
+Keep a `no_impact` instruction or policy in force until a Build with it has
+succeeded. The first load after an in-place comparison change re-signs every
+row; where that breaches the update stability gate, run that one load with
+`--ignore-stability-threshold`.
 
 ## Archived Lakehouse installation
 
@@ -1125,8 +1212,8 @@ missing required column, refuses the mirror before the first wipe. Anything
 else that cannot copy fails in the copy itself, one server-side
 `INSERT ... SELECT` per table.
 
-Build materialises selected edited borrowed objects marked Prohibit Rebuild through
-ordinary DAG actions. The development destination is disposable; the source remains
+Build materialises every borrowed Table and Folder it touches (R4, Build
+selection) through ordinary DAG actions. The development destination is disposable; the source remains
 unchanged. Lakehouse Folders and Tables remove the destination shortcut through the
 shortcut API and await release of its OneLake path before materialising. Folders
 recursively copy through NotebookUtils fastcp, falling back to native cp
@@ -1136,11 +1223,11 @@ local, while the clone initially references source data files: source VACUUM and
 retention can invalidate those references. This is not a physical deep copy.
 Warehouse Tables drop the local wrapper View and CTAS source rows into a local
 Table, using the qualified source Warehouse in the same workspace. Views use
-ordinary definition Build. Retained bookmarks stay unchanged; a changed Load
-definition becomes Pending. Failed physical materialisation blocks catalogue
-certification. Unchanged mirrors remain borrowed; unprotected mirrors retain reset
-semantics. Materialisation uses no private staging, file proof receipts or recovery
-cutover protocol.
+ordinary definition Build. Retained bookmarks stay unchanged, and the object
+becomes Pending. Failed physical materialisation blocks catalogue
+certification. Unchanged mirrors remain borrowed; a mirror `rebuild` names is
+reset as an empty local object. Materialisation uses no private staging, file
+proof receipts or recovery cutover protocol.
 
 One disposition, one meaning. `REMOVE` takes the catalogue last, `UNBIND` keeps
 it and deletes its claims for the targets emptied and is never handed it as a

@@ -1,15 +1,18 @@
-"""Mirrors follow production, and what stores no data is rebuilt under ``no_impact``.
+"""Mirrors follow production; a View or shortcut kept is rebuilt; refusals compare
+only something declared.
 
-The scenarios the round 8 review raised, over the estate of
-:mod:`test_build_impact_lifecycle_cycle`, through the public ``weaver.build``:
+Scenarios over the estate of :mod:`test_build_impact_lifecycle_cycle`, through
+the public ``weaver.build``:
 
-- a mirror named in ``no_impact`` is copied in as it is, whatever the edit,
-  unless its declared shape changes, which is refused (hierarchy rule 1);
+- a mirror whose data is kept is copied in and set to load, whatever the
+  edit, unless its declared shape changes, which is refused (table 4);
 - a View or shortcut named in ``no_impact`` and changed is rebuilt with its
   new definition, its date kept and its readers not impacted, and a later
   change to its new source reaches it and its readers; an unchanged object
-  below a ``no_impact`` object is not touched (rule 4);
-- Builds narrowed to one item leave the next Build only what impact recorded.
+  below a ``no_impact`` object is not touched;
+- Builds narrowed to one item leave the next Build only what impact recorded;
+- a Table kept with its data has its declared shape checked first, and an
+  inferred one not at all (R6).
 
 Expectations are written out by hand from the rules.
 """
@@ -91,9 +94,10 @@ def borrow_folder(life) -> None:
 
 @weaver_test()
 @pytest.mark.parametrize("edit", ["description", "file key"])
-def test_a_mirrored_folder_under_no_impact_is_copied_in_as_it_is(life, edit):
-    """Whatever the edit (R6): data, Bookmark, LoadStatus and date as they are,
-    its module redeployed, and no longer borrowed."""
+def test_a_kept_mirrored_folder_is_copied_in_and_set_to_load(life, edit):
+    """Whatever the edit (R6), under ``no_rebuild`` and ``no_impact``: copied
+    in with its Bookmark, set to load, its date kept, its module redeployed,
+    and no longer borrowed."""
 
     borrow_folder(life)
     node = NODES["Drops"]
@@ -105,13 +109,13 @@ def test_a_mirrored_folder_under_no_impact_is_copied_in_as_it_is(life, edit):
     else:
         change(life, "Drops")
     before = snapshot(life)
-    step = life.build(no_impact=[name("Drops")])
+    step = life.build(no_rebuild=[name("Drops")], no_impact=[name("Drops")])
     assert step.error is None and step.result.succeeded, step.error
     slug = node.identity.replace("/", "--")
     assert f"materialise-{slug}" in step.calls
     assert any(c.startswith("runtime-") and "Raw__Drops" in c for c in step.calls)
     assert life.content(node.target, "folders", node.name) == "copied"
-    assert life.status(node.identity) == before.status["Drops"]
+    assert life.status(node.identity) == ("pending", before.status["Drops"][1])
     row = life.registered(node.identity)
     assert row["build_datetime"] == before.registry["Drops"]["build_datetime"]
     assert row["signature"] != before.registry["Drops"]["signature"]
@@ -120,7 +124,7 @@ def test_a_mirrored_folder_under_no_impact_is_copied_in_as_it_is(life, edit):
 
 
 @weaver_test()
-def test_a_mirror_whose_declared_key_changes_under_no_impact_is_refused(life):
+def test_a_kept_mirror_whose_declared_key_changes_is_refused(life):
     """The shape checks apply to a mirror too, before any work."""
 
     from test_build_policy_lifecycle_cycle import borrow
@@ -129,8 +133,8 @@ def test_a_mirror_whose_declared_key_changes_under_no_impact_is_refused(life):
     change(life, "B")
     before = snapshot(life)
     for dry_run in (True, False):
-        step = life.build(dry_run=dry_run, no_impact=[name("B")])
-        assert "cannot be updated in place" in str(step.error), step.error
+        step = life.build(dry_run=dry_run, no_rebuild=[name("B")])
+        assert "cannot keep their data" in str(step.error), step.error
         assert "primary key Id becomes Key" in str(step.error)
     assert snapshot(life) == before
     assert life.table_rows("Mirror")
@@ -219,8 +223,8 @@ def test_an_unchanged_view_or_pointer_below_a_no_impact_table_is_untouched(
         node.write(False).replace("Description: A table.", "Description: Ed."),
     )
     before = snapshot(life)
-    step = life.build(no_impact=[name(table)])
-    assert_outcome(life, before, step, in_place=(table,))
+    step = life.build(no_rebuild=[name(table)], no_impact=[name(table)])
+    assert_outcome(life, before, step, kept=(table,), dated=())
     assert not rebuilt(step, below), step.calls
     assert_settled(life)
 
@@ -288,7 +292,7 @@ def test_an_inferred_shape_over_something_rebuilt_is_not_refused(life, record):
     """``WSum``'s columns are inferred from a query over ``Portable``, which this
     Build rebuilds. Weaver cannot tell what its edit does, so nothing compares
     its columns, and with no ``_.TableDictionary`` row nothing compares its key:
-    it is updated in place, and a load shows any problem."""
+    it keeps its data, and a load shows any problem."""
 
     from weaver.catalogue.tables import TABLE_DICTIONARY
 
@@ -303,10 +307,12 @@ def test_an_inferred_shape_over_something_rebuilt_is_not_refused(life, record):
     change(life, "WSum")
     before = snapshot(life)
     step = life.build(
-        rebuild=[name("Portable")], no_impact=[name("Portable"), name("WSum")]
+        rebuild=[name("Portable")],
+        no_rebuild=[name("WSum")],
+        no_impact=[name("Portable"), name("WSum")],
     )
     assert_outcome(
-        life, before, step, refreshed=("Portable",), in_place=("WSum",), dated=()
+        life, before, step, refreshed=("Portable",), kept=("WSum",), dated=()
     )
     assert not [call for call in step.calls if call.startswith("verify-")], step.calls
 
@@ -318,7 +324,7 @@ def test_a_declared_shape_is_checked_before_any_work(life):
         node.path,
         node.write(False).replace("Description: A table.", "Description: Ed."),
     )
-    step = life.build(no_impact=[name("B")])
+    step = life.build(no_rebuild=[name("B")])
     assert step.error is None and step.result.succeeded, step.error
     assert [call for call in step.calls if call.startswith("verify-")] == [
         f"verify-{node.identity.replace('/', '--')}"

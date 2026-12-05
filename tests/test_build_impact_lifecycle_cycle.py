@@ -3,13 +3,11 @@
 The rules are AGENTS.md's, Build selection. A Build rebuilds what changed and,
 by impact, every installed object that reads it: nothing stops impact.
 ``rebuild`` treats an object as though its definition changed, and is the one
-override of Prohibit rebuild. ``no_impact`` sets aside an object's own change:
-named alone, a Table or Folder is updated in place, its data, definition and
-build date kept, unless its declared shape changes, which is refused, and a
-View or pointer, which stores nothing, is rebuilt with its date kept; named
-with ``rebuild``, it is rebuilt with its date kept. Either way its readers are not
-impacted. A Prohibit rebuild object impact reaches is kept: never touched,
-Pending with its Bookmark kept, its date moved, and its readers impacted.
+override of Prohibit rebuild. ``no_impact`` says an object's own change goes
+no further: it is rebuilt with its build date kept, and its readers are not
+impacted. A Prohibit rebuild object impact reaches is kept: never dropped,
+Pending with its Bookmark kept, its date moved, and its readers impacted; one
+whose edit changes its declared key is refused before any work.
 
 Every case drives the public ``weaver.build`` over one estate through the real
 planner and executor (:mod:`support.build_lifecycle`), and asserts what the
@@ -367,17 +365,16 @@ def object_actions(step, short) -> list[str]:
 
 
 def assert_outcome(
-    life, before, step, *, rebuilt=(), refreshed=(), kept=(), in_place=(), dated=None
+    life, before, step, *, rebuilt=(), refreshed=(), kept=(), dated=None
 ):
     """Every authored object's outcome, read off the estate the Build left.
 
     ``rebuilt`` lose their data and are certified again, Pending with the
     bookmark reset; ``refreshed`` pointers hold no data; ``kept`` keep their
-    data and Bookmark untouched and go Pending; ``in_place`` keep their data,
-    run state and build date, and run no action but a read of their shape.
-    The build date moves for
-    ``dated``, by default every rebuilt, refreshed and kept object.
-    Everything else keeps its data, Registry row and run state exactly.
+    data and Bookmark untouched, go Pending, and run no action but a read of
+    their shape. The build date moves for ``dated``, by default every rebuilt,
+    refreshed and kept object. Everything else keeps its data, Registry row
+    and run state exactly.
     """
 
     assert step.error is None, step.error
@@ -401,17 +398,15 @@ def assert_outcome(
             assert content == "loaded", short
             result, bookmark = life.status(node.identity)
             assert (result, bookmark) == ("pending", before.status[short][1]), short
-            assert not object_actions(step, short), short
+            # A kept table's installed shape is only read first.
+            actions = object_actions(step, short)
+            assert all(a.startswith("verify-") for a in actions), (short, actions)
         else:
-            if short not in in_place:
-                assert row == old, f"{short} was re-certified"
+            assert row == old, f"{short} was re-certified"
             if node.data:
                 assert content == "loaded", short
                 assert life.status(node.identity) == before.status[short], short
-            # In place, a table's installed shape is only read first.
-            actions = object_actions(step, short)
-            assert all(a.startswith("verify-") for a in actions), (short, actions)
-            assert not actions or short in in_place, short
+            assert not object_actions(step, short), short
 
 
 def assert_previewed(preview, *, reasons=None, kept=None):
@@ -471,11 +466,6 @@ REACH = {
     "Kept": (("KeptChild",), (), ()),
 }
 
-#: Objects whose edit changes their declared key, so ``no_impact`` alone
-#: cannot leave their data in place and the Build is refused before any work.
-#: ``WSum``'s edit widens a column its query infers, which no check compares
-#: (R6): it is updated in place, and a load shows any problem.
-RESHAPED = {"Solo", "B", "Root", "Base", "Back", "A", "P1", "Kept"}
 
 CAUSES = ("changed", "rebuild")
 NO_IMPACT = ("none", "self")
@@ -519,10 +509,11 @@ def test_one_object_its_cause_and_its_no_impact(life, case):
     guarded = case.subject in PROTECTED and case.cause == "changed"
     before = snapshot(life)
 
-    if alone and case.subject in RESHAPED:
-        # Rule 4 cannot keep the data, so nothing is done.
+    if guarded:
+        # Kept by Prohibit rebuild, Kept would hold its data under the new
+        # primary key its edit declares, so nothing is done.
         step = life.build(**arguments)
-        assert "cannot be updated in place" in str(step.error), step.error
+        assert "cannot keep their data" in str(step.error), step.error
         assert snapshot(life) == before
         return
 
@@ -536,14 +527,10 @@ def test_one_object_its_cause_and_its_no_impact(life, case):
     preview = life.build(dry_run=True, **arguments)
     assert preview.error is None, preview.error
     reasons = {short: "impact from" for short in descendants}
-    if not alone and not guarded:
+    if not alone:
         reasons[case.subject] = cause
     assert_previewed(
-        preview,
-        reasons=reasons,
-        kept={
-            short: "Prohibit rebuild" for short in (*kept, *[case.subject] * guarded)
-        },
+        preview, reasons=reasons, kept={short: "Prohibit rebuild" for short in kept}
     )
     if case.no_impact == "self":
         assert "readers not impacted, by --no-impact" in " ".join(
@@ -560,38 +547,21 @@ def test_one_object_its_cause_and_its_no_impact(life, case):
         )
 
     step = life.build(**arguments)
-    if alone and not subject.data:
-        # A View or pointer stores nothing: rebuilt, its date kept.
-        assert_outcome(life, before, step, rebuilt=(case.subject,), dated=())
-        assert object_actions(step, case.subject) or (
-            subject.pointer and any(c.startswith("shortcuts-") for c in step.calls)
-        ), step.calls
-    elif alone:
-        assert_outcome(life, before, step, in_place=(case.subject,))
-        assert life.registered(subject.identity) != before.registry[case.subject]
-    elif guarded:
-        assert_outcome(
-            life,
-            before,
-            step,
-            rebuilt=descendants,
-            refreshed=pointers,
-            kept=(case.subject, *kept),
-        )
-    else:
-        rebuilt = (case.subject, *descendants)
-        assert_outcome(
-            life,
-            before,
-            step,
-            rebuilt=rebuilt,
-            refreshed=pointers,
-            kept=kept,
-            # Both directives: rebuilt, its date kept (R3a).
-            dated=None
-            if case.no_impact == "none"
-            else set(rebuilt + pointers + kept) - {case.subject},
-        )
+    rebuilt = (case.subject, *descendants)
+    assert_outcome(
+        life,
+        before,
+        step,
+        rebuilt=rebuilt,
+        refreshed=pointers,
+        kept=kept,
+        # Under no_impact its change goes no further: rebuilt, its date kept.
+        dated=None
+        if case.no_impact == "none"
+        else set(rebuilt + pointers + kept) - {case.subject},
+    )
+    if subject.pointer:
+        assert any(c.startswith("shortcuts-") for c in step.calls), step.calls
     assert_settled(life)
 
 

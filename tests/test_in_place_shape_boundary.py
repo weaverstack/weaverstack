@@ -1,4 +1,4 @@
-"""What the in-place shape check counts as a shape change, without a tenant.
+"""What the shape check of a kept Table counts as a shape change, without a tenant.
 
 The check itself runs in Fabric (``tests/fabric/test_build_no_impact_journey``).
 Here: the comparison a Delta Table's check makes over what ``DESCRIBE TABLE``
@@ -173,7 +173,7 @@ def test_the_warehouse_check_creates_beside_compares_and_drops():
     assert "c.collation_name" in script
     assert "object_id(N'[Sales].[Order]')" in script
     assert f"throw {SHAPE_ERROR}" in script
-    assert "add it to rebuild".lower() in script.lower()
+    assert "name it in rebuild" in script
     # The installed table is never created, altered or dropped.
     assert "create table [Sales].[Order]" not in script
     assert "drop table if exists [Sales].[Order];" not in script

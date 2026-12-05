@@ -310,7 +310,6 @@ def assert_outcome(
     refreshed=(),
     copied=(),
     kept=(),
-    in_place=(),
     dated=None,
 ):
     """Every authored object's outcome, read off the estate the Build left.
@@ -318,8 +317,8 @@ def assert_outcome(
     ``rebuilt`` lose their data and are certified again with LoadStatus Pending
     and the bookmark reset; ``refreshed`` pointers hold no data; ``copied``
     are borrowed objects materialised from their source; ``kept`` keep their
-    data and Bookmark and go Pending; ``in_place`` keep their data, run state
-    and build date. The build date moves for ``dated``, by default every
+    data and Bookmark and go Pending. The build date moves for ``dated``, by
+    default every
     rebuilt, refreshed, copied and kept object. Everything else keeps its
     data, Registry row and run state exactly.
     """
@@ -345,8 +344,7 @@ def assert_outcome(
             assert found == content, short
             assert life.status(node.identity) == ("pending", status[1]), short
         else:
-            if short not in in_place:
-                assert row == registry, f"{short} was re-certified"
+            assert row == registry, f"{short} was re-certified"
             assert life.status(node.identity) == status, short
             assert found == content, short
 
@@ -612,8 +610,9 @@ def test_no_impact_on_an_unchanged_helper_between_sets_nothing_aside(life):
 
 
 @weaver_test()
-def test_no_impact_on_an_importer_updates_it_in_place_and_spares_its_readers(life):
-    """What it runs changed, set aside: rule 4, its data and date kept."""
+def test_no_impact_on_an_importer_keeps_its_date_and_spares_its_readers(life):
+    """What it runs changed, and that change goes no further: it is rebuilt
+    with its date kept."""
 
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     preview = life.build(dry_run=True, no_impact=[r"Sales\.Orders"])
@@ -630,9 +629,9 @@ def test_no_impact_on_an_importer_updates_it_in_place_and_spares_its_readers(lif
         life,
         before,
         step,
-        rebuilt=("Ledger", "Close", "Both", "Audit"),
+        rebuilt=("Orders", "Ledger", "Close", "Both", "Audit"),
         kept=DATES_KEPT,
-        in_place=("Orders",),
+        dated={"Ledger", "Close", "Both", "Audit", *DATES_KEPT},
     )
     assert check_status(life) == "pending"
     assert_settled(life)

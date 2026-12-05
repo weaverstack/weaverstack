@@ -166,7 +166,10 @@ def test_a_changed_prohibit_rebuild_object_is_kept_pending_and_re_registered(
     assert (identity in withdrawn) == certified
     assert identity in mapping["certification"]["publish_after_success"]
     assert "keep_build_datetime" not in mapping["certification"]
-    assert not [a for a in mapping["actions"] if a["resource_node_id"] == identity]
+    # Its changed document's declared shape is only read, before any work.
+    assert [
+        a["id"] for a in mapping["actions"] if a["resource_node_id"] == identity
+    ] == ["verify-Lakehouse--Sales--Tables--DWG.Customer"]
 
 
 @weaver_test()

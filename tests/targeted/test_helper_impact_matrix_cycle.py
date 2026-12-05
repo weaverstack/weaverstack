@@ -28,9 +28,11 @@ the rules in AGENTS.md, Build selection. It calls nothing in Weaver:
    root. It is a root unless ``no_impact`` names it.
 4. Impact walks from each root to every reader, along dependencies. Nothing
    stops it.
-5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names
-   it. A table with its own change that ``no_impact`` names and impact does not
-   reach is updated in place. Every other table impact reaches is rebuilt.
+5. A table is touched when impact reaches it or it has its own change. A
+   touched Prohibit rebuild table is kept, its data with it, unless
+   ``rebuild`` names it; every other touched table is rebuilt. A table whose
+   own change ``no_impact`` names and impact does not reach keeps its build
+   date.
 6. A helper ``rebuild`` names, or one that changed, is redeployed by drop and
    create. A changed helper ``no_impact`` names stores no data, so it is
    redeployed like a View, with its build date kept.
@@ -259,7 +261,6 @@ class Scenario:
 class Expected:
     rebuilt_tables: set[str]
     kept: set[str]
-    in_place: set[str]
     set_aside_tables: set[str]
     set_aside_helpers: set[str]
     roots: set[str]  # helper roots
@@ -321,11 +322,11 @@ def oracle(estate: Estate, scenario: Scenario) -> Expected:
         for reader in readers[pending.pop()] - impacted:
             impacted.add(reader)
             pending.append(reader)
-    kept = (impacted & estate.protected) - set(scenario.rebuild_tables)
+    touched = impacted | own
+    kept = (touched & estate.protected) - set(scenario.rebuild_tables)
     return Expected(
-        rebuilt_tables=impacted - kept,
+        rebuilt_tables=touched - kept,
         kept=kept,
-        in_place=(own & set(scenario.cut_tables)) - impacted,
         set_aside_tables=own - impacted,
         set_aside_helpers=named_helpers & set(scenario.cut_helpers),
         roots=helper_roots,
@@ -460,17 +461,12 @@ def test_selection_matches_the_oracle(estates, seed):
         assert set(selection.prohibited) == {table_id(t) for t in expected.kept}, (
             context
         )
-        assert set(selection.in_place) == {table_id(t) for t in expected.in_place}, (
-            context
-        )
         set_aside = {table_id(t) for t in expected.set_aside_tables} | {
             helper_id(estate, h) for h in expected.set_aside_helpers
         }
         assert set(selection.impact.set_aside) == set_aside, context
-        # A set-aside helper is redeployed; its build date is kept.
-        assert set(selection.kept_date) == {
-            helper_id(estate, h) for h in expected.set_aside_helpers
-        }, context
+        # What is set aside is rebuilt or kept, and keeps its build date.
+        assert set(selection.kept_date) == set_aside, context
         assert set(selection.kept_date) <= set(selection.selected_for_build)
         # The other item's helpers and tables share every path and name.
         assert not any(

@@ -452,8 +452,8 @@ def test_declared_table_uses_declared_types_and_nullability_not_the_query():
 
 @weaver_test()
 def test_the_in_place_check_compares_the_declared_shape_and_reads_no_query():
-    """R6: under ``no_impact`` only the declared shape is compared with what is
-    installed. The query, which may read something the Build rebuilds, is not
+    """R6: for a Table that keeps its data, only the declared shape is compared
+    with what is installed. The query, which may read something the Build rebuilds, is not
     described, and nothing is created."""
 
     installed = [("CustomerId", "bigint"), ("CustomerName", "string")]
@@ -478,7 +478,7 @@ def test_the_in_place_check_compares_the_declared_shape_and_reads_no_query():
     assert not capability.creations
 
     installed[1] = ("CustomerName", "int")
-    with pytest.raises(InstallError, match="cannot be updated in place"):
+    with pytest.raises(InstallError, match="cannot keep its data"):
         _run(
             capability,
             _payload(schema_mode="declared", declared_columns=declared, in_place=True),

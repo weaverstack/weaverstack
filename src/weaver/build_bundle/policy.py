@@ -112,7 +112,7 @@ def read_build_policy(value) -> BuildPolicy:
             seen.add(pattern)
             entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
     if not entries:
-        raise BuildError(f"{where} names nothing to rebuild and no impact to stop")
+        raise BuildError(f"{where} names nothing in rebuild or no_impact")
     return BuildPolicy(tuple(entries), source)
 
 

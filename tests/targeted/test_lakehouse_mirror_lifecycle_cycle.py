@@ -15,7 +15,6 @@ Pure Python, through the two functions a build runs.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -35,7 +34,6 @@ from support.workspaces import WORKSPACE
 
 from weaver.build_bundle import WarehouseBinding, generate_item_build_bundle
 from weaver.build_bundle.catalogue_actions import DEREGISTER_MIRROR_SLUG
-from weaver.build_bundle.policy import BuildRequest
 from weaver.build_bundle.shortcuts import ResolvedShortcutSource
 from weaver.catalogue.state import Catalogue, reconcile_catalogue_state
 from weaver.catalogue.tables import (
@@ -145,7 +143,7 @@ def _inventory(repository):
     )
 
 
-def _build(repository, output: Path, *, catalogue, inventory, request=None):
+def _build(repository, output: Path, *, catalogue, inventory):
     """One bundle, through the reconciliation a build runs before planning."""
 
     inventories = {item_id(ITEM): inventory}
@@ -161,7 +159,6 @@ def _build(repository, output: Path, *, catalogue, inventory, request=None):
         catalogue_binding=WarehouseBinding(
             ItemRef("Weaver_Control"), workspace_name=WORKSPACE
         ),
-        request=request,
         shortcut_sources=RUNTIME_SOURCES,
     )
     return reconciliation, bundle
@@ -172,11 +169,8 @@ def _payload(bundle, action):
     return json.loads(content.decode("utf-8"))
 
 
-def _selective(tmp_path: Path, *, rebuild: bool = False):
-    """A build of a changed ``DWG.Customer`` over a fully borrowed estate.
-
-    A touched mirror is materialised (R4); ``rebuild`` resets it instead.
-    """
+def _selective(tmp_path: Path):
+    """A build of a changed ``DWG.Customer`` over a fully borrowed estate."""
 
     installed = _estate(tmp_path / "installed")
     changed = _estate(tmp_path / "changed", changed=True)
@@ -185,9 +179,6 @@ def _selective(tmp_path: Path, *, rebuild: bool = False):
         tmp_path / "bundle",
         catalogue=_borrowing(built_catalogue(installed, _bindings())),
         inventory=_inventory(installed),
-        request=BuildRequest.of(rebuild=[re.escape(str(_object(MATERIALISED)))])
-        if rebuild
-        else None,
     )
 
 
@@ -236,9 +227,9 @@ def test_an_unchanged_build_over_a_mirrored_lakehouse_plans_nothing(tmp_path):
 
 @weaver_test()
 def test_a_borrowed_table_comes_off_as_a_shortcut(tmp_path):
-    """Reset by ``rebuild``: a Spark drop would reach the storage the source owns."""
+    """A Spark drop would reach the storage the source owns."""
 
-    _reconciled, bundle = _selective(tmp_path, rebuild=True)
+    _reconciled, bundle = _selective(tmp_path)
     dropped = [
         action for action in plan_actions(bundle) if action.kind == "drop_shortcut"
     ]
@@ -257,27 +248,12 @@ def test_a_borrowed_table_comes_off_as_a_shortcut(tmp_path):
 def test_the_name_is_waited_on_before_an_owned_object_takes_it(tmp_path):
     """Fabric stops listing the shortcut before OneLake releases its namespace."""
 
-    _reconciled, bundle = _selective(tmp_path, rebuild=True)
+    _reconciled, bundle = _selective(tmp_path)
     ((dropped,),) = (
         [action for action in plan_actions(bundle) if action.kind == "drop_shortcut"],
     )
 
     assert dropped.awaits_name_release
-
-
-@weaver_test()
-def test_a_changed_borrowed_table_is_materialised_not_dropped(tmp_path):
-    """R4: copied in over its shortcut, its data and Bookmark kept."""
-
-    _reconciled, bundle = _selective(tmp_path)
-    kinds = {
-        action.kind
-        for action in plan_actions(bundle)
-        if action.resource_node_id == str(_object(MATERIALISED))
-    }
-
-    assert "materialise_mirror" in kinds
-    assert not kinds & {"drop_shortcut", "drop_table", "build_table"}
 
 
 @weaver_test()

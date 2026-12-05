@@ -321,15 +321,13 @@ DEREGISTER_MIRROR_SLUG = "deregister-mirrors"
 
 
 def render_mirror_deregistration(
-    catalogue: Catalogue,
-    built_ids: Iterable[WeaverDocumentId],
+    deregistered: Iterable[WeaverDocumentId],
     *,
     catalogue_target,
 ) -> PlannedStage | None:
-    materialised = sorted(
-        (identity for identity in built_ids if identity in catalogue.mirrors),
-        key=str,
-    )
+    """Stop recording as borrowed the mirrors a Build copied in or built fresh."""
+
+    materialised = sorted(deregistered, key=str)
     if not materialised:
         return None
     return _stage(

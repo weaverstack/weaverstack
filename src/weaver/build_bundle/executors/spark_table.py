@@ -99,6 +99,9 @@ class SparkTableExecutor:
         references = tuple(
             (label, column) for label, column in instruction["references"]
         )
+        if instruction.get("in_place") and declared_names is not None:
+            # The in-place check compares the declared shape; it reads no source.
+            query = None
         if query is None:
             if declared_names is None:
                 raise InstallError(

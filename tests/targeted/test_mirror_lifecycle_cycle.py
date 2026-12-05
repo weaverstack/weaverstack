@@ -10,7 +10,6 @@ Pure Python, through the two functions a build runs:
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from factories import (
@@ -35,7 +34,6 @@ from warehouse_mirror import (
 
 from weaver.build_bundle import WarehouseBinding, generate_item_build_bundle
 from weaver.build_bundle.catalogue_actions import DEREGISTER_MIRROR_SLUG
-from weaver.build_bundle.policy import BuildRequest
 from weaver.catalogue.state import Catalogue, reconcile_catalogue_state
 from weaver.declaration import parse_item_repository
 from weaver.locations import Location
@@ -76,7 +74,7 @@ def _estate(root: Path, *, customer: str = "select cast(1 as int) as CustomerId"
     return parse_item_repository(Location(str(root)))
 
 
-def _build(repository, output: Path, *, catalogue, inventory, request=None):
+def _build(repository, output: Path, *, catalogue, inventory):
     """One bundle, through the reconciliation a build runs before planning."""
 
     inventories = {item_id(ITEM): inventory}
@@ -92,7 +90,6 @@ def _build(repository, output: Path, *, catalogue, inventory, request=None):
         catalogue_binding=WarehouseBinding(
             ItemRef("Weaver_Control"), workspace_name=WORKSPACE
         ),
-        request=request,
     )
     return reconciliation, bundle
 
@@ -182,11 +179,8 @@ def test_the_first_build_of_this_estate_does_do_work(tmp_path):
 # --- a changed declaration ----------------------------------------------------
 
 
-def _selective(tmp_path: Path, *, rebuild: bool = False):
-    """A build of a changed ``Sales.Customer`` over a fully borrowed estate.
-
-    A touched mirror is materialised (R4); ``rebuild`` resets it instead.
-    """
+def _selective(tmp_path: Path):
+    """A build of a changed ``Sales.Customer`` over a fully borrowed estate."""
 
     installed = _estate(tmp_path / "installed")
     changed = _estate(tmp_path / "changed", customer=CHANGED)
@@ -197,9 +191,6 @@ def _selective(tmp_path: Path, *, rebuild: bool = False):
             built_catalogue(installed, mirror_bindings()), *BORROWED
         ),
         inventory=mirror_inventory(installed, borrowed=BORROWED),
-        request=BuildRequest.of(rebuild=[re.escape(str(mirror_object("Customer")))])
-        if rebuild
-        else None,
     )
 
 
@@ -218,9 +209,9 @@ def test_only_the_changed_object_is_selected(tmp_path):
 
 @weaver_test()
 def test_the_borrowed_view_is_dropped_as_a_view_and_rebuilt_as_a_table(tmp_path):
-    """Reset by ``rebuild``: Registry says Table and the address holds a View."""
+    """Registry says Table and the address holds a View, so the drop reads both."""
 
-    _reconciled, bundle = _selective(tmp_path, rebuild=True)
+    _reconciled, bundle = _selective(tmp_path)
     actions = plan_actions(bundle)
 
     dropped = [action for action in actions if action.kind == "drop_view"]

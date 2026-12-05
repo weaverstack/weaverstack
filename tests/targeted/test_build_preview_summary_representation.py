@@ -163,9 +163,9 @@ def test_a_table_the_project_no_longer_declares_is_pruned_with_its_data(tmp_path
 
 @weaver_test()
 def test_a_shortcut_replaced_by_an_owned_table_keeps_its_source(tmp_path):
-    """Reset by ``rebuild``. Not data loss: the next load fills the new table."""
+    """Not data loss: the new table is empty until the next load fills it."""
 
-    _reconciliation, bundle = _selective(tmp_path, rebuild=True)
+    _reconciliation, bundle = _selective(tmp_path)
     (customer,) = [e for e in bundle.effects if e.name == "DWG.Customer"]
     assert customer.consequence == UPDATED
     assert customer.detail == "shortcut replaced by empty table; source data kept"

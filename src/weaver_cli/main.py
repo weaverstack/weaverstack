@@ -574,9 +574,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Schema.Object where that names one object. A lib/ helper is named "
             "by its path, such as lib/dates.py. Each is reset as though its "
             "definition had changed: its data is dropped and its readers are "
-            "rebuilt too; the next load refills them. A mirrored one is reset, "
-            "not copied in. Naming a Prohibit rebuild object here rebuilds it, "
-            "after a confirmation. Repeat to name more."
+            "rebuilt too; the next load refills them. A mirrored one is built "
+            "fresh, not copied in. Naming a Prohibit rebuild object here "
+            "rebuilds it, after a confirmation. Repeat to name more."
         ),
     )
     build.add_argument(
@@ -586,17 +586,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Set aside the impact of the own change of the objects this regular "
-            "expression names, written as --rebuild takes them. A changed one "
-            "keeps its data, definition and build date, while its _.Registry "
-            "row, catalogue entries, load procedure and module move; its "
-            "readers are not impacted. A changed lib/ helper named here is "
-            "deployed and changes none of its importers. Impact that reaches "
-            "one from a changed object above it still applies. Refused before "
-            "any work if its _.Registry type differs from its declared or "
-            "installed type, or its shape changed. Named in --rebuild too, it "
-            "is rebuilt, keeps its build date and impacts nothing. Keep giving "
-            "it until a Build with it has succeeded. AGENTS.md, Build "
-            "selection, has the rules. Repeat to name more."
+            "expression names, written as --rebuild takes them. A changed Table "
+            "or Folder keeps its data and build date, while its _.Registry row, "
+            "catalogue entries, load procedure and module move; a changed View, "
+            "shortcut or lib/ helper is rebuilt with its build date kept; a "
+            "changed mirror is copied in as it is. Its readers are not "
+            "impacted. Impact that reaches one from a changed object above it "
+            "still applies. Refused before any work if its _.Registry type "
+            "differs from its declared or installed type, or its declared "
+            "shape changed. Named in --rebuild too, it is rebuilt, keeps its "
+            "build date and impacts nothing. Keep giving it until a Build with "
+            "it has succeeded. AGENTS.md, Build selection, has the rules. "
+            "Repeat to name more."
         ),
     )
     build.add_argument(

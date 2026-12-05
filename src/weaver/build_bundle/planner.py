@@ -198,10 +198,10 @@ def generate_item_build_bundle(
     selected_for_drop = set(selection.selected_for_drop)
     selected_for_build = set(selection.selected_for_build)
     removed = set(registered) - selected_ids
-    if selection.in_place:
+    if selection.alone:
         from .in_place import refuse_shape_changes
 
-        refuse_shape_changes(repository, catalogue, selection, inventories)
+        refuse_shape_changes(repository, catalogue, selection)
 
     if catalogue_binding is None:
         return _semantic_bundle_without_catalogue(
@@ -250,18 +250,10 @@ def generate_item_build_bundle(
         else []
     )
     omitted: list[OmittedNode] = []
-    from .materialisation import materialisable
-
-    # A touched mirror is copied in, unless ``rebuild`` resets it. What is
-    # kept by Prohibit rebuild or materialised is built but never dropped or
-    # created, and keeps its Bookmark.
+    # What is kept by Prohibit rebuild or copied in is built but never dropped
+    # or created, and keeps its Bookmark.
     materialised = {
-        identity: catalogue.mirrors[identity]
-        for identity in materialisable(
-            repository,
-            selected_for_build - set(selection.impact.requested),
-            catalogue.mirrors,
-        )
+        identity: catalogue.mirrors[identity] for identity in selection.materialised
     }
     preserved = set(selection.prohibited) | set(materialised)
     effects: list[PlannedEffect] = list(
@@ -307,6 +299,8 @@ def generate_item_build_bundle(
         | changed_semantic_validations(repository, catalogue, items=target_by_item),
         holds_table=_catalogue_holds(inventories),
         preserved_data=preserved,
+        # What no_impact alone governs keeps its LoadStatus.
+        kept_status=selection.alone,
     )
     reconciliation = render_runtime_state_reconciliation(
         runtime_state,
@@ -351,7 +345,7 @@ def generate_item_build_bundle(
                 mirrored=catalogue.mirrors,
                 preserved=preserved,
                 materialised=materialised,
-                checked=set(selection.in_place),
+                checked=set(selection.alone),
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
@@ -379,7 +373,7 @@ def generate_item_build_bundle(
         current=catalogue_after_deletions,
         selected_models=selected_models,
         # The objects whose mirror the deregistration stage below removes.
-        materialised=set(selected_for_build) & set(catalogue.mirrors),
+        materialised=set(selection.deregistered),
         kept_dates=kept_dates,
         warn=warn,
     )
@@ -395,8 +389,7 @@ def generate_item_build_bundle(
         # Deregister a mirror only after physical work gives the object its own
         # rows.
         render_mirror_deregistration(
-            catalogue,
-            selected_for_build,
+            selection.deregistered,
             catalogue_target=catalogue_target,
         ),
         *render_catalogue_after_build(
@@ -723,8 +716,9 @@ def plan_item_build(
 
     ``preserved`` are selected for build but never dropped or created: kept
     by Prohibit rebuild, or ``materialised``, which maps each mirror the Build
-    copies in to its ``_.Mirror`` row. ``checked`` are the objects updated in
-    place, whose Tables' shapes are checked before any other action.
+    copies in to its ``_.Mirror`` row. ``checked`` are the objects
+    ``no_impact`` alone governs, whose declared Table shapes are checked
+    before any other action.
     """
 
     arguments = dict(

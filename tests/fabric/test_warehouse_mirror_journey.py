@@ -886,22 +886,23 @@ def test_health_reads_the_mirror_and_calls_the_build_green(journey):
 
 
 @weaver_test(remote=True)
-def test_a_materialised_object_is_left_unloaded_with_its_bookmark(journey):
-    """Copied in, not reset (R4): set to load, its borrowed Bookmark kept.
+def test_a_materialised_object_is_left_unloaded(journey):
+    """The state it borrowed described rows that are no longer at the address.
 
     Settled before the build, by the load that ran against the source, and
-    Pending after it. Read together with
+    unloaded after it. Read together with
     ``test_the_fork_inherits_the_source_catalogues_settled_state``.
     """
 
     journey.require("mirror", "build the changed declaration")
-    before = journey["mirror"].observation
     observed = journey["build the changed declaration"].observation
+
+    sentinel = BOOKMARK_SENTINEL.replace(tzinfo=None)
 
     assert observed.load_status[DEPENDANT] == _result(PENDING)
     assert observed.load_status[MATERIALISED] == _result(PENDING)
-    assert observed.bookmarks[DEPENDANT] == before.bookmarks[DEPENDANT]
-    assert observed.bookmarks[MATERIALISED] == before.bookmarks[MATERIALISED]
+    assert observed.bookmarks[DEPENDANT] == sentinel
+    assert observed.bookmarks[MATERIALISED] == sentinel
 
     # The source is untouched, so the two catalogues now disagree, which is
     # what says the destination wrote its own state rather than re-reading one.
@@ -910,13 +911,12 @@ def test_a_materialised_object_is_left_unloaded_with_its_bookmark(journey):
 
 
 @weaver_test(remote=True)
-def test_a_materialised_table_holds_the_sources_rows(journey):
-    """Materialising copies the rows in by CTAS; it is a copy, not a load."""
+def test_a_materialised_table_starts_empty(journey):
+    """The rows were the source's. A build creates the table, not its contents."""
 
-    journey.require("mirror", "build the changed declaration")
-    rows = journey["build the changed declaration"].observation.dependant_rows
+    journey.require("build the changed declaration")
 
-    assert rows and rows == journey["mirror"].observation.dependant_rows
+    assert journey["build the changed declaration"].observation.dependant_rows == []
 
 
 @weaver_test(remote=True)

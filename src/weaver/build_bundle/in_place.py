@@ -2,41 +2,41 @@
 
 An installed object that ``no_impact`` alone governs (changed, not named in
 ``rebuild``, and reached by no other impact) keeps its data: a Table's or
-Folder's rows, Delta history, Bookmark and LoadStatus, and a View's definition.
-Its load procedure or module, owned validations, Registry row and catalogue
-entries move to its document, and its build datetime stays. Nothing drops or
-creates it. :func:`~weaver.build_bundle.incremental.outcome` decides that.
+Folder's rows, Delta history, Bookmark and LoadStatus. Its load procedure or
+module, owned validations, Registry row and catalogue entries move to its
+document, and its build datetime stays. Nothing drops or creates it; a View,
+shortcut or ``lib/`` helper, which stores no data, is rebuilt with its date
+kept, and a mirror is copied in as it is.
+:func:`~weaver.build_bundle.incremental.outcome` decides that.
 
-That is only sound while the installed object still matches its document, so
-two things refuse the Build before any work:
+Weaver never infers what kind of edit was made (R6), so the only refusals
+compare something declared, before any work:
 
 - :func:`refuse_ineligible`: the object is installed but its ``_.Registry`` row
   is missing, or the row's kind (``object_type`` and ``object_role``) differs
   from what the document declares or from what is installed. A mirror is
   physically a shortcut or wrapper View over its source, so for it only the
   document and the Registry are compared.
-- A shape change, which needs a recreate. Where the plan can prove it from
-  the catalogue (a changed primary key, Not null list or identity column),
-  :func:`refuse_shape_changes` refuses it while planning. Where only Fabric
-  knows the shape, a check runs before everything else in the plan,
-  decertification included (:func:`verify_stage`). It derives the shape the
-  document would create, by the same code a create runs, compares it with the
-  installed object, and fails naming the difference. Every other action waits
-  on it, so a refused check leaves the estate, the catalogue and every
-  certification as they were.
+- A Table's declared shape, which needs a recreate to change. Its primary key,
+  Not null list and identity column, recorded in ``_.TableDictionary``, are
+  compared while planning (:func:`refuse_shape_changes`). Its declared columns
+  are compared with what is installed in a check that runs before everything
+  else in the plan, decertification included (:func:`verify_stage`); for a
+  mirror, what is installed is the source the copy would bring in. Every other
+  action waits on it, so a refused check leaves the estate, the catalogue and
+  every certification as they were.
 
-Because the check runs first, it reads the objects a Table's query reads as
-they are installed. A Table whose shape a query infers is therefore refused
-before any work when this Build also rebuilds something that query reads:
-build that first, then update the Table in place.
+A shape Weaver has no record of, and a shape a query infers, are not checked:
+whoever names the object in ``no_impact`` carries the risk, which surfaces at
+column inference or at load.
 
 A Delta Table's check compares column names, order and types, partitioning
-and the Delta protocol minima. It does not compare a column's nullability:
-``DESCRIBE TABLE`` does not report it. What decides nullability in a Delta
-Table Weaver creates is its primary key and Not null list, which the plan
-compares from ``_.TableDictionary`` before any work. A Warehouse table's
-check creates the table the document would create in Weaver's ``_`` schema,
-compares each column's name, order, type, maximum length, precision, scale,
+and the declared Delta protocol minima. It does not compare a column's
+nullability: ``DESCRIBE TABLE`` does not report it. What decides nullability
+in a Delta Table Weaver creates is its primary key and Not null list, which
+the plan compares from ``_.TableDictionary`` before any work. A Warehouse
+table's check creates the declared table in Weaver's ``_`` schema, compares
+each column's name, order, type, maximum length, precision, scale,
 nullability, identity and collation in ``sys.columns``, and drops it.
 """
 
@@ -222,15 +222,14 @@ def refuse_ineligible(
         raise BuildError(f"{MISMATCH}:\n" + "\n".join(lines) + f"\n{MISMATCH_REMEDY}.")
 
 
-def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
-    """Refuse, before any work, an in-place update the plan can see is a recreate.
+def refuse_shape_changes(repository, catalogue, selection) -> None:
+    """Refuse, before any work, a declared Table shape no_impact cannot keep.
 
     :func:`refuse_ineligible` has already proved each object in
-    ``selection.in_place`` keeps its kind. Only a Table has a shape. Its
-    primary key, Not null list and identity column, recorded in
-    ``_.TableDictionary``, must be unchanged; anything else about its shape is
-    checked where it is known. A shape a query infers must not read anything
-    this Build rebuilds.
+    ``selection.alone`` keeps its kind. Only a Table has a shape. Its primary
+    key, Not null list and identity column, recorded in ``_.TableDictionary``,
+    must be unchanged. A Table the catalogue holds no record of is not
+    checked here.
     """
 
     from ..catalogue.claims import catalogue_columns
@@ -239,29 +238,10 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
     from .policy import NO_IMPACT
 
     refused = []
-    graph = repository.dependency_graph
-    rebuilt = {
-        str(identity)
-        for identity in (*selection.selected_for_drop, *selection.impact.new)
-    }
-    for identity in selection.in_place:
+    for identity in selection.alone:
         source = repository.source_documents.get(identity)
-        label = selection.directives.label(identity, NO_IMPACT)
         if source is None or source.kind != TABLE:
             continue
-        if not source.document.has_declared_schema and graph is not None:
-            read = sorted(set(graph.ancestors(str(identity))) & rebuilt)
-            if read:
-                refused.append(
-                    (
-                        identity,
-                        label,
-                        "its shape is inferred from a query over "
-                        f"{', '.join(read)}, which this Build rebuilds. Build "
-                        "that first, then update it in place",
-                    )
-                )
-                continue
         schema, name = catalogue_columns(identity)
 
         def row_of(rows):
@@ -284,13 +264,6 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
             ).rows.get(TABLE_DICTIONARY.name, ())
         )
         if current is None or desired is None:
-            refused.append(
-                (
-                    identity,
-                    label,
-                    "the catalogue holds no record of its installed shape",
-                )
-            )
             continue
         differences = [
             f"{described} {current.get(column) or 'none'} becomes "
@@ -299,6 +272,7 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
             if (current.get(column) or None) != (desired.get(column) or None)
         ]
         if differences:
+            label = selection.directives.label(identity, NO_IMPACT)
             refused.append((identity, label, "; ".join(differences)))
     if refused:
         lines = "\n".join(
@@ -315,18 +289,24 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
 def verify_stage(repository, identities, *, item, target) -> PlannedStage | None:
     """The shape checks that run before anything else in the plan.
 
+    One per Table among ``identities`` whose columns its document declares.
     Each needs nothing and provides :data:`VERIFIED` and ``PREPARED``. Every
     other root waits for both, so every other action in the plan, procedures
     and modules included, waits for every check and for decertification.
     """
 
+    def declared(identity) -> bool:
+        source = repository.source_documents.get(identity)
+        return (
+            getattr(source, "kind", None) == TABLE
+            and source.document.has_declared_schema
+        )
+
     tables = sorted(
         (
             identity
             for identity in identities
-            if identity.item == item
-            and getattr(repository.source_documents.get(identity), "kind", None)
-            == TABLE
+            if identity.item == item and declared(identity)
         ),
         key=str,
     )
@@ -401,21 +381,23 @@ def scratch_table(document) -> str:
 
 
 def warehouse_shape_check(source) -> str:
-    """A T-SQL script that fails when the document would create another shape.
+    """A T-SQL script that fails when the document declares another shape.
 
-    It creates the table the document would create in Weaver's ``_`` schema
+    It creates the table the document declares in Weaver's ``_`` schema
     (:func:`scratch_table`), compares the two in ``sys.columns`` and drops it
-    again.
+    again. It reads no source: only the declared columns are compared.
     """
 
-    from ..declaration.tsql_ddl import _quote_multipart, generate_tsql_table_script
+    from ..declaration.tsql_ddl import _quote_multipart, _render_declared_definitions
     from ..etl import ETL_SCHEMA
 
     document = source.document
     scratch = scratch_table(document)
     quoted_scratch = _quote_multipart(scratch)
     quoted_target = _quote_multipart(document.qualified)
-    create = generate_tsql_table_script(document, source.sql_body or "", target=scratch)
+    create = (
+        f"create table {quoted_scratch} (\n{_render_declared_definitions(document)}\n);"
+    )
 
     def literal(value: str) -> str:
         return "N'" + value.replace("'", "''") + "'"

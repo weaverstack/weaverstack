@@ -19,8 +19,8 @@ MATERIALISE_MIRROR = "materialise_mirror"
 def materialisable(repository, selected, mirrored) -> set:
     """The selected borrowed Tables and Folders a copy can bring in.
 
-    A touched one is materialised (R4,
-    :func:`~weaver.build_bundle.incremental.outcome`).
+    :func:`~weaver.build_bundle.incremental.outcome` decides which are copied
+    in: what production would keep (R4).
     """
 
     return {

@@ -112,7 +112,9 @@ def test_rule_3_no_impact_materialises_a_changed_mirrored_delta_table(
         ), sorted(actions)
         # The reader was not impacted: still borrowed, and nothing acted on it.
         assert not [
-            a for a in actions.values() if "DWG.NamedCustomer" in a.resource_node_id
+            a
+            for a in actions.values()
+            if "DWG.NamedCustomer" in (a.resource_node_id or "")
         ]
         held = shortcuts()
         assert SUBJECT not in held and READER in held

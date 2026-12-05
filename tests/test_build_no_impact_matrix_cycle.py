@@ -1,6 +1,6 @@
 """Every directive, object state, kind and route a Build can be given.
 
-The model, of which ``test_build_directive_spec.py`` proves each table cell as
+The model, of which ``test_build_directive_spec_primitive.py`` proves each table cell as
 a pure decision:
 
 1. ``rebuild``: a candidate for normal treatment, as if its signature had

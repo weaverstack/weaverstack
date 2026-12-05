@@ -133,8 +133,8 @@ select Id from {SCHEMA}.House
 """
 
 
-def write_repository(root: Path, *, house=None, **options) -> Path:
-    """Write both items; ``house`` overrides ``options`` for the Warehouse table."""
+def write_repository(root: Path, *, house_only=None, **options) -> Path:
+    """Write both items; ``house_only`` overrides ``options`` for the Warehouse table."""
 
     lake_options = dict(options)
     for kind, item in (("Lakehouse", LAKE), ("Warehouse", HOUSE)):
@@ -149,7 +149,7 @@ def write_repository(root: Path, *, house=None, **options) -> Path:
     (tables / f"{SCHEMA}__Lake.py").write_text(_lake(**lake_options), "utf-8")
     (tables / f"{SCHEMA}__LakeReader.py").write_text(_lake_reader(), "utf-8")
     house = root / "Warehouse" / HOUSE.split("/")[1]
-    house_options = {**options, **(house or {})}
+    house_options = {**options, **(house_only or {})}
     if house_options.get("amount") == "string":
         house_options["amount"] = "varchar(32)"
     (house / f"{SCHEMA}.House.sql").write_text(_house(**house_options), "utf-8")
@@ -317,7 +317,7 @@ def journey(
         root,
         exclusions=True,
         amount="string",
-        house={"exclusions": False, "amount": "bigint"},
+        house_only={"exclusions": False, "amount": "bigint"},
     )
     try:
         found["one_refused_build"] = estate.build(root, no_impact=[CUT])

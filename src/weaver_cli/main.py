@@ -599,7 +599,10 @@ def build_parser() -> argparse.ArgumentParser:
             "still impact. Repeat to name more. Neither: rebuilt if changed, "
             "full impact. --rebuild: dropped and rebuilt, full impact. "
             "--no-impact: updated in place, data kept, no impact. Both: dropped "
-            "and rebuilt, no impact."
+            "and rebuilt, no impact. Keep giving --no-impact until a Build "
+            "with it has succeeded: rerunning with it is safe, as the object "
+            "goes in place again, but after a failed Build one without it "
+            "drops the object's data and rebuilds its readers."
         ),
     )
     build.add_argument(
@@ -612,7 +615,10 @@ def build_parser() -> argparse.ArgumentParser:
             "no_impact alone updates a changed object in place with its data "
             "kept and leaves its readers alone; both rebuild the object alone. "
             "They combine with the flags and apply in full each time the file "
-            "is given."
+            "is given. Keep no_impact in the policy until a Build with it has "
+            "succeeded: rerunning with it is safe, as the object goes in place "
+            "again, but after a failed Build one without it drops the object's "
+            "data and rebuilds its readers."
         ),
     )
     build.add_argument(

@@ -1159,6 +1159,52 @@ def test_a_plan_that_would_drop_no_impact_data_fails_before_any_work(life, monke
     assert snapshot(life) == before
 
 
+@weaver_test()
+@pytest.mark.parametrize("kept", [True, False], ids=["with-no-impact", "without"])
+def test_after_a_failed_in_place_build_only_a_rerun_with_no_impact_keeps_data(
+    life, kept
+):
+    """Keep the no_impact instruction until a Build with it has succeeded.
+
+    The Build fails after the module deploys and before the Registry is
+    published, so the catalogue still holds the old definition. A rerun with
+    the instruction updates the Table in place again; one without it sees an
+    ordinary changed Table, which is dropped and rebuilt with its readers.
+    """
+
+    life.edit(*next(iter(EDITS[("lakehouse_table", "comparison")].items())))
+    directives = {"no_impact": [NODES["T"].name]}
+    before = snapshot(life)
+    failed_step = life.build(
+        fail=lambda action: action == "publish-catalogue", **directives
+    )
+    assert not failed_step.result.succeeded
+    assert runtime_actions(failed_step, "T"), failed_step.calls
+    assert "publish-registry" not in failed_step.calls, failed_step.calls
+    assert_data_kept(life, before, "T")
+
+    given = directives if kept else {}
+    preview = life.build(dry_run=True, **given)
+    assert preview.error is None, preview.error
+    dropped = {
+        e["name"] for e in effects(preview) if e["consequence"] == "dropped_data"
+    }
+    if kept:
+        assert not dropped & {NODES["T"].name, NODES["TR"].name}, dropped
+    else:
+        assert {NODES["T"].name, NODES["TR"].name} <= dropped, dropped
+
+    step = life.build(answer=True, **given)
+    assert step.error is None and step.result.succeeded, step.statuses
+    if kept:
+        assert_data_kept(life, before, "T")
+        assert_untouched(life, before, "TR")
+    else:
+        assert_rebuilt(life, before, "T", step)
+        assert_rebuilt(life, before, "TR", step)
+    assert_settled(life)
+
+
 # --- what the Build and the command line say -----------------------------------------
 
 
@@ -1224,3 +1270,6 @@ def test_the_command_line_help_states_the_four_rows():
     policy = helps["--build-policy"]
     assert "no_impact alone updates a changed object in place" in policy, policy
     assert "rebuild drops and rebuilds" in policy, policy
+    for text in (no_impact, policy):
+        assert "until a Build with it has succeeded" in text, text
+        assert "rerunning with it is safe" in text, text

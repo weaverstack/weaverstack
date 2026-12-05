@@ -672,6 +672,14 @@ change from a real mass update. The remedy is to run that one load with
 waives the delete and update limits for that load only. Weaver neither
 re-signs rows during the Build nor exempts the load itself.
 
+Keep the `no_impact` instruction or policy in force until a Build with it has
+succeeded. An in-place Build that fails after a procedure or module deploys
+but before the Registry is published leaves the catalogue on the old
+definition, so the object still reads as changed. A rerun with the
+instruction is safe: the object goes in place again. A Build without it
+plans an ordinary changed object, which drops its data and rebuilds its
+readers.
+
 `rebuild` takes precedence. A changed object in both is rebuilt and impacts
 nothing. A cut stops the path through it only; another path still reaches what
 lies beyond. A Prohibit rebuild object impact reaches is kept and passes

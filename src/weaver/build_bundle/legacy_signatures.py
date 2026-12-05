@@ -6,8 +6,8 @@ signature. A document now signs its own file, and each helper is a runtime
 artefact signed by its own bytes. A changed helper still rebuilds every object
 that imports it, directly or through other helpers, and what reads them: Build
 selection makes each importer an impact root
-(:func:`weaver.build_bundle.incremental.helper_reach`), and ``no_impact``
-naming the helper cuts it.
+(:func:`weaver.build_bundle.incremental.helper_reach`), unless ``no_impact``
+names the helper.
 
 A catalogue built earlier still holds the combined value, in Registry, the
 dictionaries, TestDictionary and Dependency. Build computes that value from the

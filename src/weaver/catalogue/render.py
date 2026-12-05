@@ -209,13 +209,16 @@ def render_merge(
     rows: Sequence[Row],
     *,
     scope: InstallationScope | InstallationScopes,
+    published: Mapping[str, object] | None = None,
 ) -> str | None:
     """Render scoped inserts and changed-row updates.
 
     Unchanged rows do not advance ``row_update_datetime``. Publication columns
     are set only on insert, because an update may describe an object this build
-    did not rebuild. Large inputs are split at :data:`VALUES_ROWS` into
-    idempotent statements in one batch. Returns ``None`` for no rows.
+    did not rebuild. An insert gives them this build's values, or the values
+    ``published`` names, as a copy keeps its source's. Large inputs are split
+    at :data:`VALUES_ROWS` into idempotent statements in one batch. Returns
+    ``None`` for no rows.
     """
 
     rows = sorted_rows(table, rows)
@@ -229,8 +232,11 @@ def render_merge(
             rows[start : start + VALUES_ROWS]
             for start in range(0, len(rows), VALUES_ROWS)
         ]
-        return "".join(_merge_statement(table, chunk, scope=scope) for chunk in chunks)
-    return _merge_statement(table, rows, scope=scope)
+        return "".join(
+            _merge_statement(table, chunk, scope=scope, published=published)
+            for chunk in chunks
+        )
+    return _merge_statement(table, rows, scope=scope, published=published)
 
 
 def _merge_statement(
@@ -238,6 +244,7 @@ def _merge_statement(
     rows: Sequence[Row],
     *,
     scope: InstallationScope | InstallationScopes,
+    published: Mapping[str, object] | None = None,
 ) -> str:
     source = _source_relation(table, rows)
 
@@ -271,7 +278,9 @@ def _merge_statement(
     # Publication timestamps are insert-only: comparing them would change every row.
     supplied.update(
         {
-            name: f"CAST('{BUILD_DATETIME_TOKEN}' AS {TIMESTAMP_TYPE})"
+            name: typed_literal(published[name], table.column(name))
+            if name in (published or {})
+            else f"CAST('{BUILD_DATETIME_TOKEN}' AS {TIMESTAMP_TYPE})"
             for name in table.published_column_names
         }
     )

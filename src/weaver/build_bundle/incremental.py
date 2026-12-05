@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterable, Mapping
 
@@ -30,22 +30,24 @@ class Impact:
 
     ``requested`` are installed objects a Build was told to rebuild though they
     may be unchanged. ``origins`` names, for each impacted descendant, the
-    nearest root whose impact reached it. ``held`` are installed objects impact reached
-    and a ``no_impact`` instruction kept: neither rebuilt nor passed through.
+    nearest root whose impact reached it.
 
-    ``imported`` are installed objects rebuilt because they run a ``lib/``
-    helper that changed, through their own imports or a helper's. Each is a
-    root, as if its own file had changed; its origin is that helper, and
-    ``through`` names the helper it imports itself where that is another one.
-    A held object's origin, where it has one, is the cut that kept it.
+    ``imported`` are installed objects whose code changed because they run a
+    ``lib/`` helper that changed, through their own imports or a helper's. Each
+    counts as changed; its origin is that helper, and ``through`` names the
+    helper it imports itself where that is another one.
+
+    ``set_aside`` are changed, imported or requested objects whose own change
+    a ``no_impact`` instruction set aside and that no other impact reached.
+    They are not impacted, and their readers are not impacted through them.
     """
 
     new: tuple[WeaverDocumentId, ...]
     changed: tuple[WeaverDocumentId, ...]
     impacted_descendants: tuple[WeaverDocumentId, ...]
     requested: tuple[WeaverDocumentId, ...] = ()
-    held: tuple[WeaverDocumentId, ...] = ()
     imported: tuple[WeaverDocumentId, ...] = ()
+    set_aside: tuple[WeaverDocumentId, ...] = ()
     origins: Mapping[WeaverDocumentId, WeaverDocumentId] = field(
         default_factory=dict, compare=False
     )
@@ -55,8 +57,11 @@ class Impact:
 
     @property
     def impacted(self) -> tuple[WeaverDocumentId, ...]:
+        """What this Build impacts and records as impacted (R3, R3a)."""
+
         return _ordered(
-            set(self.changed) | set(self.requested) | set(self.impacted_descendants)
+            (set(self.changed) | set(self.requested) | set(self.impacted_descendants))
+            - set(self.set_aside)
         )
 
     def to_mapping(self) -> dict:
@@ -65,8 +70,8 @@ class Impact:
             "changed": [str(value) for value in self.changed],
             "impacted_descendants": [str(value) for value in self.impacted_descendants],
             "requested": [str(value) for value in self.requested],
-            "held": [str(value) for value in self.held],
             "imported": [str(value) for value in self.imported],
+            "set_aside": [str(value) for value in self.set_aside],
             "origins": _mapped(self.origins),
             "through": _mapped(self.through),
         }
@@ -95,11 +100,12 @@ class Impact:
                 parse_installed_identity(value)
                 for value in mapping.get("requested", ())
             ),
-            held=tuple(
-                parse_installed_identity(value) for value in mapping.get("held", ())
-            ),
             imported=tuple(
                 parse_installed_identity(value) for value in mapping.get("imported", ())
+            ),
+            set_aside=tuple(
+                parse_installed_identity(value)
+                for value in mapping.get("set_aside", ())
             ),
             origins=_parsed(mapping.get("origins")),
             through=_parsed(mapping.get("through")),
@@ -124,8 +130,15 @@ def _parsed(mapping) -> dict:
 class BuildSelection:
     """The complete, inspectable decision before bundle actions are rendered.
 
-    ``overridden`` are the Prohibit rebuild objects a ``rebuild`` instruction
-    drops and rebuilds. ``directives`` is what the Build was asked, resolved.
+    Each set groups one :func:`outcome`. ``prohibited`` are kept by Prohibit
+    rebuild: in ``selected_for_build``, so decertified and set Pending, but
+    never dropped or created. ``in_place`` are updated in place under
+    ``no_impact``: in neither set, so nothing physical happens and publication
+    merges their rows. ``kept_date`` are decertified objects whose Registry row
+    is published again with its previous build datetime, because nothing about
+    them is recorded. ``overridden`` are the Prohibit rebuild objects a
+    ``rebuild`` instruction resets. ``directives`` is what the Build was asked,
+    resolved.
     """
 
     impact: Impact
@@ -134,6 +147,8 @@ class BuildSelection:
     selected_for_build: tuple[WeaverDocumentId, ...]
     overridden: tuple[WeaverDocumentId, ...] = ()
     directives: BuildDirectives = field(default_factory=BuildDirectives)
+    in_place: tuple[WeaverDocumentId, ...] = ()
+    kept_date: tuple[WeaverDocumentId, ...] = ()
 
     def to_mapping(self) -> dict:
         return {
@@ -143,29 +158,26 @@ class BuildSelection:
             "selected_for_build": [str(value) for value in self.selected_for_build],
             "overridden": [str(value) for value in self.overridden],
             "directives": self.directives.to_mapping(),
+            "in_place": [str(value) for value in self.in_place],
+            "kept_date": [str(value) for value in self.kept_date],
         }
 
     @classmethod
     def from_mapping(cls, mapping) -> "BuildSelection":
+        def parsed(key):
+            return tuple(
+                parse_installed_identity(value) for value in mapping.get(key, ())
+            )
+
         return cls(
             impact=Impact.from_mapping(mapping.get("impact", {})),
-            prohibited=tuple(
-                parse_installed_identity(value)
-                for value in mapping.get("prohibited", ())
-            ),
-            selected_for_drop=tuple(
-                parse_installed_identity(value)
-                for value in mapping.get("selected_for_drop", ())
-            ),
-            selected_for_build=tuple(
-                parse_installed_identity(value)
-                for value in mapping.get("selected_for_build", ())
-            ),
-            overridden=tuple(
-                parse_installed_identity(value)
-                for value in mapping.get("overridden", ())
-            ),
+            prohibited=parsed("prohibited"),
+            selected_for_drop=parsed("selected_for_drop"),
+            selected_for_build=parsed("selected_for_build"),
+            overridden=parsed("overridden"),
             directives=BuildDirectives.from_mapping(mapping.get("directives")),
+            in_place=parsed("in_place"),
+            kept_date=parsed("kept_date"),
         )
 
     def cause(self, identity) -> str | None:
@@ -177,13 +189,6 @@ class BuildSelection:
         from .policy import NO_IMPACT, REBUILD
 
         directives = self.directives
-        if identity in self.impact.held:
-            origin = self.impact.origins.get(identity)
-            if origin is None:
-                return directives.label(identity, NO_IMPACT)
-            return (
-                f"{directives.label(origin, NO_IMPACT)} on {_shown(origin, identity)}"
-            )
         if identity in self.impact.requested:
             reason = directives.label(identity, REBUILD)
         elif identity in self.impact.changed:
@@ -196,9 +201,9 @@ class BuildSelection:
             reason = "source rebuilt in an earlier Build"
         else:
             return None
-        cut = directives.label(identity, NO_IMPACT)
-        if cut is not None and identity not in self.prohibited:
-            return f"{reason}; impact stops here by {cut}"
+        if identity in self.impact.set_aside:
+            label = directives.label(identity, NO_IMPACT)
+            return f"{reason}; readers not impacted, by {label}"
         return reason
 
     def _imports(self, identity) -> str:
@@ -269,14 +274,6 @@ def stale_through_shortcuts(
     Skip the source comparison for ``Warehouse/_weaver`` because a fork records
     its own catalogue-item time alongside source catalogue times. Pointer-to-consumer
     comparisons remain valid.
-
-    A reader in the pointer's own item is compared only behind the catalogue
-    item, where the pointer's age is all there is to go on. Otherwise a Build
-    that refreshes a pointer either rebuilds every reader in its item that
-    impact reaches or publishes nothing, so such a reader dated before its
-    pointer was kept deliberately, by Prohibit rebuild or a ``no_impact``
-    instruction, and stays kept, as does everything that reads the pointer
-    only through it.
     """
 
     from ..catalogue.builtin import BUILTIN_ITEM
@@ -307,17 +304,9 @@ def stale_through_shortcuts(
             # Nothing below it orders against a pointer with no instant, and
             # the source comparison is the one this chain skips.
             continue
-        behind_catalogue = shortcut.source.item == BUILTIN_ITEM
-
-        def kept(node, item=destination.item, behind_catalogue=behind_catalogue):
+        for node in graph.descendants(str(destination)):
             consumer = by_text.get(node)
-            return (
-                consumer is not None and consumer.item == item and not behind_catalogue
-            )
-
-        for node in graph.descendants(str(destination), stop=kept):
-            consumer = by_text.get(node)
-            if consumer is None or consumer.item not in bound or kept(node):
+            if consumer is None or consumer.item not in bound:
                 continue
             consumer_datetime = _as_instant(registered[consumer].build_datetime)
             if consumer_datetime is None or pointer_datetime > consumer_datetime:
@@ -380,29 +369,25 @@ def determine_impact(
     stale_consumers: Iterable[WeaverDocumentId] = (),
     rebuild: Iterable[WeaverDocumentId] = (),
     no_impact: Iterable[WeaverDocumentId] = (),
-    kept: Iterable[WeaverDocumentId] = (),
 ) -> Impact:
-    """Classify selected nodes and propagate impact from each root.
+    """Classify selected nodes and propagate impact from each root (R3).
 
-    Roots are changed objects, freshness's ``stale_consumers``, installed objects
-    named in ``rebuild`` and selected semantic models. Logical shortcut
-    destinations carry impact across items; unselected items are deferred, and
+    An installed object is changed when its Registry signature differs from
+    its document, or when it runs a ``lib/`` helper that changed, through its
+    own imports or a helper's (:func:`helper_reach`). A helper whose Registry
+    row differs from its bytes, that has none, that ``rebuild`` names or that
+    was removed changes every installed object running it.
+
+    Roots are changed objects and installed objects named in ``rebuild``,
+    except where ``no_impact`` names them, plus freshness's ``stale_consumers``
+    and selected semantic models. Every installed, selected descendant of a
+    root is impacted: nothing in between stops impact. Logical shortcut
+    destinations carry it across items; unselected items are deferred, and
     selected identities absent from the graph end propagation.
 
-    Impact passes through no object in ``no_impact`` or ``kept``. One impact
-    reaches is held where it is: a ``no_impact`` object stays as installed, and
-    a kept one is reported as impacted, for the caller to keep. A ``no_impact``
-    object that changed or was named in ``rebuild`` is rebuilt, and its readers
-    are not impacted.
-
-    A ``lib/`` helper is not a graph node; what it changes is the code its
-    importers run. A helper whose Registry row differs from its bytes, that
-    has none, that ``rebuild`` names or that was removed makes every installed
-    object running it, by its own imports or a helper's, a root as though its
-    own file had changed (:func:`helper_reach`). A Python validation running
-    it has its module redeployed, which resets its status. A helper in
-    ``no_impact`` stops the import paths through it, and an object only a
-    cut helper kept from impact is held.
+    A ``no_impact`` instruction sets aside only its object's own change: a
+    named helper changes none of its importers, and a named object starts no
+    impact. An ancestor's impact that reaches either is not set aside.
     """
 
     selected_set = set(selected)
@@ -425,24 +410,26 @@ def determine_impact(
     existing = set(physical_types)
     requested = set(rebuild) & selected_set & existing
     no_impact = set(no_impact) & selected_set
-    stops = no_impact | (set(kept) - requested)
     items = {identity.item for identity in selected_set}
     helpers = {identity for identity in selected_set if helper_path(identity)}
-    reach, cut_off = helper_reach(
+    reach = helper_reach(
         repository,
-        roots={
-            identity
-            for identity in helpers
-            if installed.get(identity) != declared[identity] or identity in requested
-        }
-        | {
-            identity
-            for identity in registered
-            if identity.item in items
-            and identity not in selected_set
-            and helper_path(identity)
-        },
-        cut=no_impact & helpers,
+        roots=(
+            {
+                identity
+                for identity in helpers
+                if installed.get(identity) != declared[identity]
+                or identity in requested
+            }
+            | {
+                identity
+                for identity in registered
+                if identity.item in items
+                and identity not in selected_set
+                and helper_path(identity)
+            }
+        )
+        - no_impact,
     )
     runs = _running(repository, selected_set)
     imported = {
@@ -450,29 +437,15 @@ def determine_impact(
         for document, found in reach.items()
         if runs.get(document) in existing and runs[document] not in changed | requested
     }
-    rebuilt = changed | requested | set(imported)
+    own = changed | requested | set(imported)
     stale = {
         identity
         for identity in stale_consumers
         if identity in existing and identity in selected_set
     }
-    # A stale object was reached by impact in an earlier Build, so a cut there
-    # holds it like any other object impact reaches.
-    held = (stale & no_impact) - rebuilt
-    stale -= held
-    # What only a cut helper keeps from impact is held by that cut.
-    kept_by_cut = {
-        document: found.origin
-        for document, found in cut_off.items()
-        if runs.get(document) == document
-        and document in existing
-        and document not in rebuilt
-    }
-    held |= set(kept_by_cut)
-
     # Selected models deploy even when their effective signatures are equal.
     roots = (
-        rebuilt
+        (own - no_impact)
         | stale
         | {
             identity
@@ -487,10 +460,6 @@ def determine_impact(
     graph = repository.dependency_graph
     if graph is not None:
         by_text = {str(identity): identity for identity in selected_set}
-
-        def stop(node: str) -> bool:
-            return by_text.get(node) in stops
-
         # The root nearest a descendant names its impact: downstream roots go
         # first, and the first root to reach a descendant is recorded.
         position = {name: index for index, name in enumerate(graph.order())}
@@ -500,30 +469,23 @@ def determine_impact(
             # Some selected identities are not graph nodes: runtime
             # artefacts, schema shortcuts and physical shortcut destinations end
             # propagation because nothing declares a dependency on them here.
-            if root in stops or str(root) not in graph:
+            if str(root) not in graph:
                 continue
-            for node in graph.descendants(str(root), stop=stop):
+            for node in graph.descendants(str(root)):
                 descendant = by_text.get(node)
                 if descendant is None or descendant not in existing:
-                    continue
-                if descendant in no_impact and descendant not in rebuilt:
-                    held.add(descendant)
                     continue
                 impacted.add(descendant)
                 if descendant not in roots:
                     origins.setdefault(descendant, root)
 
-    held -= impacted
-    for identity, origin in kept_by_cut.items():
-        if identity in held:
-            origins[identity] = origin
     return Impact(
         new=_ordered(new),
         changed=_ordered(changed),
         impacted_descendants=_ordered(impacted - changed - requested),
         requested=_ordered(requested),
-        held=_ordered(held),
         imported=_ordered(imported),
+        set_aside=_ordered(own - impacted),
         origins=origins,
         through={
             identity: found.through
@@ -549,17 +511,13 @@ def helper_reach(
     repository: WeaverRepository,
     *,
     roots: Iterable[WeaverDocumentId],
-    cut: Iterable[WeaverDocumentId] = (),
-) -> tuple[dict[WeaverDocumentId, HelperReach], dict[WeaverDocumentId, HelperReach]]:
-    """Which Python documents run each root helper, and which only a cut stops.
+) -> dict[WeaverDocumentId, HelperReach]:
+    """Which Python documents run each root helper.
 
-    ``roots`` and ``cut`` are deployed helper identities; a root the
-    repository no longer holds is a removed helper, reached by whoever still
-    imports it. Imports are followed backwards from each root, through every
-    helper of its item, so a document importing a helper that imports a root
-    runs it too. A path ends at a helper in ``cut``: the first result holds
-    the documents some uncut path reaches, the second those that every path
-    reaching them crosses a cut, with that cut as origin.
+    ``roots`` are deployed helper identities; a root the repository no longer
+    holds is a removed helper, reached by whoever still imports it. Imports
+    are followed backwards from each root, through every helper of its item,
+    so a document importing a helper that imports a root runs it too.
 
     A document reached from several roots takes the nearest, by imports
     between them, then by name.
@@ -570,10 +528,8 @@ def helper_reach(
     from ..declaration.helpers import module_path
     from ..etl import helper_identity
 
-    cut = set(cut)
     index = repository.helper_imports
     best: dict[WeaverDocumentId, tuple[tuple[int, str], HelperReach]] = {}
-    stopped: dict[WeaverDocumentId, tuple[tuple[int, str], HelperReach]] = {}
     by_item: dict[WeaverItemId, list[WeaverDocumentId]] = {}
     for root in roots:
         by_item.setdefault(root.item, []).append(root)
@@ -589,35 +545,22 @@ def helper_reach(
         importers = index.imported_by(item, removed=removed)
         for root in sorted(by_item[item], key=str):
             start = module(root)
-            blocker = root if root in cut else None
-            queue = deque([(start, blocker, 0)])
-            seen = {(start, blocker is None)}
+            queue = deque([(start, 0)])
+            seen = {start}
             while queue:
-                current, blocker, depth = queue.popleft()
+                current, depth = queue.popleft()
                 imported = helper_identity(item, module_path(current))
                 for importer in importers.get(current, ()):
                     if isinstance(importer, tuple):
-                        helper = helper_identity(item, module_path(importer))
-                        after = blocker or (helper if helper in cut else None)
-                        state = (importer, after is None)
-                        if state not in seen:
-                            seen.add(state)
-                            queue.append((importer, after, depth + 1))
+                        if importer not in seen:
+                            seen.add(importer)
+                            queue.append((importer, depth + 1))
                         continue
-                    origin = root if blocker is None else blocker
-                    found = HelperReach(
-                        origin, None if imported == origin else imported
-                    )
-                    chosen = best if blocker is None else stopped
+                    found = HelperReach(root, None if imported == root else imported)
                     key = (depth, str(root))
-                    if importer not in chosen or key < chosen[importer][0]:
-                        chosen[importer] = (key, found)
-    reached = {document: found for document, (_, found) in best.items()}
-    return reached, {
-        document: found
-        for document, (_, found) in stopped.items()
-        if document not in reached
-    }
+                    if importer not in best or key < best[importer][0]:
+                        best[importer] = (key, found)
+    return {document: found for document, (_, found) in best.items()}
 
 
 def _running(
@@ -644,54 +587,6 @@ def _running(
     return found
 
 
-def relinked_pointers(
-    repository: WeaverRepository,
-    impact: Impact,
-    *,
-    no_impact: Iterable[WeaverDocumentId],
-    selected: Iterable[WeaverDocumentId],
-) -> dict[WeaverDocumentId, WeaverDocumentId]:
-    """Pointers a cut refreshes in place without passing impact on.
-
-    A pointer holds no data of its own, and freshness reads a pointer dated
-    before its source as stale. A cut that left one undated would bring the
-    impact it stopped back in the next Build. So each pointer a cut holds is
-    refreshed over its own address, and so is each pointer standing directly
-    on an object rebuilt under ``no_impact``, through other pointers only.
-    Neither passes impact to its readers. The result names, for each pointer,
-    the object whose cut it carries.
-    """
-
-    pointers = shortcut_destinations(repository)
-    selected = set(selected)
-    installed_pointers = pointers & selected
-    found = {
-        identity: identity for identity in impact.held if identity in installed_pointers
-    }
-    graph = repository.dependency_graph
-    if graph is None:
-        return found
-    by_text = {str(identity): identity for identity in selected}
-    impacted = set(impact.impacted)
-    cut_roots = (
-        set(impact.changed) | set(impact.requested) | set(impact.imported)
-    ) & set(no_impact)
-    for root in sorted(cut_roots, key=str):
-        if str(root) not in graph:
-            continue
-        for node in graph.descendants(
-            str(root), stop=lambda node: by_text.get(node) not in pointers
-        ):
-            pointer = by_text.get(node)
-            if (
-                pointer in installed_pointers
-                and pointer not in impacted
-                and pointer not in found
-            ):
-                found[pointer] = root
-    return found
-
-
 def installed_as_pointer(registered, mirrored, identity) -> bool:
     """Return whether the installed identity holds none of its own data.
 
@@ -711,12 +606,67 @@ def protected(repository, registered, mirrored, identity) -> bool:
     ``prohibit_rebuild`` protects owned data, not a pointer to another target.
     """
 
-    source = repository.source_documents.get(identity)
-    return (
-        source is not None
-        and source.document.prohibit_rebuild
-        and not installed_as_pointer(registered, mirrored, identity)
+    return prohibits_rebuild(repository, identity) and not installed_as_pointer(
+        registered, mirrored, identity
     )
+
+
+def prohibits_rebuild(repository, identity) -> bool:
+    source = repository.source_documents.get(identity)
+    return source is not None and bool(source.document.prohibit_rebuild)
+
+
+#: What a Build does to one touched object; :func:`outcome` decides it.
+#: Dropped and built again (a pointer reached is refreshed in place).
+REBUILT = "rebuilt"
+#: Kept by Prohibit rebuild: data and Bookmark kept, Pending, decertified.
+KEPT = "kept"
+#: Copied in from its mirror source, Bookmark kept, Pending.
+MATERIALISED = "materialised"
+#: Under ``no_impact``: properties updated, data and definition untouched.
+IN_PLACE = "in place"
+
+
+def outcome(
+    *,
+    changed: bool,
+    reached: bool,
+    rebuild: bool,
+    no_impact: bool,
+    prohibit_rebuild: bool,
+    mirror: bool,
+    refuse=None,
+) -> str | None:
+    """What a Build does to one installed object, by the rules in precedence order.
+
+    AGENTS.md, Build selection, states the rules this applies. ``changed``:
+    its document, or a ``lib/`` helper it runs, changed. ``reached``: impact
+    arrives at it from a changed ancestor; passing true for an object whose
+    own change counts gives the same result. ``mirror``: ``_.Mirror`` records
+    it as borrowed and a copy can materialise it. ``prohibit_rebuild``: it
+    holds data of its own that its document protects.
+
+    The object is impacted, so its readers are impacted and its build date
+    moves (R3, R3a), when it is reached, or changed or named in ``rebuild``
+    without ``no_impact``. ``refuse`` is called, before anything else is
+    decided, for the object ``no_impact`` alone governs: changed, not named in
+    ``rebuild`` and not impacted. ``None`` for an object nothing touches.
+    """
+
+    if not (changed or rebuild or reached):
+        return None
+    if rebuild:
+        return REBUILT  # a mirror too: reset, not materialised
+    alone = no_impact and not reached
+    if alone and refuse is not None:
+        refuse()
+    if mirror:
+        return MATERIALISED  # R4
+    if alone:
+        return IN_PLACE  # no_impact, Prohibit rebuild or not
+    if prohibit_rebuild:
+        return KEPT  # R5
+    return REBUILT  # R3
 
 
 def select_build(
@@ -729,12 +679,15 @@ def select_build(
     mirrored: Iterable[WeaverDocumentId] = (),
     directives: BuildDirectives | None = None,
 ) -> BuildSelection:
-    """Decide what a Build creates, drops and rebuilds.
+    """Decide what a Build creates, drops, keeps and rebuilds.
 
-    A Prohibit rebuild object impact reaches is kept, and impact goes no
-    further through it: it was not rebuilt, so what reads it reads what it read
-    before. Naming it in ``rebuild`` is the one override.
+    :func:`determine_impact` walks impact once, :func:`outcome` decides each
+    touched object once, and this groups the outcomes. An object ``no_impact``
+    alone governs is refused before any work when its Registry row disagrees
+    with its kind (:func:`~weaver.build_bundle.in_place.refuse_ineligible`).
     """
+
+    from .materialisation import materialisable
 
     selected = set(selected)
     mirrored = set(mirrored)
@@ -757,47 +710,69 @@ def select_build(
         physical_types=physical_types,
         rebuild=directives.rebuild,
         no_impact=directives.no_impact,
-        kept=guarded,
     )
     requested = set(impact.requested)
-    prohibited = (set(impact.impacted) & guarded) - requested
-    relinked = relinked_pointers(
-        repository, impact, no_impact=directives.no_impact, selected=selected
-    )
-    if relinked:
-        origins = dict(impact.origins)
-        for pointer, origin in relinked.items():
-            if pointer != origin:
-                origins.setdefault(pointer, origin)
-        impact = replace(
-            impact,
-            held=_ordered(set(impact.held) | set(relinked)),
-            origins=origins,
+    impacted = set(impact.impacted)
+    changed = set(impact.changed) | set(impact.imported)
+    mirrors = materialisable(repository, selected, mirrored)
+    alone: list[WeaverDocumentId] = []
+    decided = {
+        identity: outcome(
+            changed=identity in changed,
+            reached=identity in impacted,
+            rebuild=identity in requested,
+            no_impact=identity in directives.no_impact,
+            prohibit_rebuild=identity in guarded,
+            mirror=identity in mirrors,
+            refuse=lambda identity=identity: alone.append(identity),
         )
-    # Impacted descendants are refreshed in place. A pointer whose declared pair
-    # changed, or that ``rebuild`` names, is replaced like any other node.
-    pointers = shortcut_destinations(repository)
-    untouched = set(impact.impacted_descendants) & pointers
+        for identity in impacted | set(impact.set_aside)
+    }
+    if alone:
+        from .in_place import refuse_ineligible
+
+        refuse_ineligible(
+            alone,
+            repository=repository,
+            registered=registered,
+            inventories=inventories,
+            mirrored=mirrored,
+            pointers=shortcut_destinations(repository),
+            directives=directives,
+        )
+
+    def having(decision) -> set[WeaverDocumentId]:
+        return {identity for identity, found in decided.items() if found == decision}
+
+    rebuilt, in_place = having(REBUILT), having(IN_PLACE)
+    # A helper has no data: in place, it is deployed with its date kept (R2).
+    helpers = {identity for identity in in_place if helper_path(identity)}
+    # A reached pointer is refreshed over its address, not dropped.
+    refreshed = set(impact.impacted_descendants) & shortcut_destinations(repository)
     models = {
         identity
         for identity in selected
         if (isinstance(identity, WeaverDocumentId) and identity.shape == MODEL_SHAPE)
         or identity.item in repository.reports
     }
-    selected_for_drop = set(impact.impacted) - prohibited - untouched - models
-    refreshed = ((set(impact.impacted) & pointers) - prohibited) | set(relinked)
+    selected_for_drop = rebuilt - refreshed - models
+    selected_for_build = (
+        set(impact.new) | rebuilt | having(KEPT) | having(MATERIALISED) | helpers
+    )
     return BuildSelection(
         impact=impact,
-        prohibited=_ordered(prohibited),
+        prohibited=_ordered(having(KEPT)),
         selected_for_drop=_ordered(selected_for_drop),
-        selected_for_build=_ordered(
-            set(impact.new)
-            | selected_for_drop
-            | refreshed
-            | (set(impact.impacted) & models)
+        selected_for_build=_ordered(selected_for_build),
+        overridden=_ordered(
+            identity
+            for identity in requested
+            if identity in guarded
+            or (identity in mirrored and prohibits_rebuild(repository, identity))
         ),
-        overridden=_ordered(requested & guarded),
         directives=directives,
+        in_place=_ordered(in_place - helpers),
+        kept_date=_ordered(set(impact.set_aside) & selected_for_build),
     )
 
 

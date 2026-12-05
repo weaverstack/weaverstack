@@ -223,18 +223,8 @@ NODES = {
 
 #: What a ``lib/dates.py`` change reaches, by hand: Orders, Both and Vault
 #: import it; Ledger imports fiscal, which imports it. Daily and Close read
-#: Orders and Ledger; Reporting reads Orders through Portable. Vault is kept,
-#: but runs a changed helper, so Audit, which reads it, is rebuilt.
-DATES_REACH = (
-    "Orders",
-    "Daily",
-    "Ledger",
-    "Close",
-    "Both",
-    "Audit",
-    "WSum",
-    "WMix",
-)
+#: Orders and Ledger; Reporting reads Orders through Portable. Vault is kept.
+DATES_REACH = ("Orders", "Daily", "Ledger", "Close", "Both", "WSum", "WMix")
 
 
 def project() -> dict[str, str]:
@@ -562,7 +552,7 @@ def test_a_cut_on_a_helper_between_stops_only_the_paths_through_it(life):
         life,
         before,
         step,
-        rebuilt=("Orders", "Daily", "Both", "Audit", "WSum", "WMix"),
+        rebuilt=("Orders", "Daily", "Both", "WSum", "WMix"),
         refreshed=("Portable",),
     )
     assert check_status(life) == "succeeded"
@@ -570,11 +560,8 @@ def test_a_cut_on_a_helper_between_stops_only_the_paths_through_it(life):
 
 
 @weaver_test()
-def test_a_cut_on_an_importer_keeps_its_data_and_its_readers(life):
-    """No_impact alone updates it in place: the helper it runs is deployed,
-    its data, run state and build datetime stay, and its readers are not
-    impacted. Its pointer is left alone, because nothing it reads was
-    rebuilt."""
+def test_a_cut_on_an_importer_rebuilds_it_and_keeps_its_readers(life):
+    """Its code changed, so it is rebuilt; its pointer is refreshed in place."""
 
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     preview = life.build(dry_run=True, no_impact=[r"Sales\.Orders"])
@@ -582,21 +569,17 @@ def test_a_cut_on_an_importer_keeps_its_data_and_its_readers(life):
         preview,
         {
             "Orders": "imports lib/dates.py, which changed; "
-            "updated in place by --no-impact (data kept)"
+            "impact stops here by --no-impact"
         },
-    )
-    assert not any(
-        effect.consequence == "dropped_data" and effect.name == "Sales.Orders"
-        for effect in preview.result.preview.effects
     )
     before = snapshot(life)
     step = life.build(no_impact=[r"Sales\.Orders"])
-    assert helper_deployed(step, "lib/dates.py")
     assert_outcome(
         life,
         before,
         step,
-        rebuilt=("Ledger", "Close", "Both", "Audit"),
+        rebuilt=("Orders", "Ledger", "Close", "Both"),
+        refreshed=("Portable",),
     )
     assert check_status(life) == "pending"
     assert_settled(life)
@@ -662,7 +645,7 @@ def test_a_helper_edit_with_rebuild_and_cut_on_one_importer(life):
         life,
         before,
         step,
-        rebuilt=("Orders", "Ledger", "Close", "Both", "Audit"),
+        rebuilt=("Orders", "Ledger", "Close", "Both"),
         refreshed=("Portable",),
     )
     assert_settled(life)
@@ -694,11 +677,7 @@ def test_a_build_policy_combining_rebuild_and_cuts_on_helpers_and_tables(
     before = snapshot(life)
     step = life.build(build_policy=str(path))
     assert_outcome(
-        life,
-        before,
-        step,
-        rebuilt=("Orders", "Both", "Audit"),
-        refreshed=("Portable",),
+        life, before, step, rebuilt=("Orders", "Both"), refreshed=("Portable",)
     )
     assert check_status(life) == "succeeded"
     assert_settled(life)
@@ -717,7 +696,7 @@ def test_a_prohibit_rebuild_importer_is_kept_until_rebuild_names_it(life):
         life,
         before,
         step,
-        rebuilt=(*DATES_REACH, "Vault"),
+        rebuilt=(*DATES_REACH, "Vault", "Audit"),
         refreshed=("Portable",),
     )
     assert_settled(life)

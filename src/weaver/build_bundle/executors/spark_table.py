@@ -40,11 +40,6 @@ class SparkTableExecutor:
     ) -> dict[str, Any] | None:
         specification, details = self.prepare(action, payload, context)
         qualified, physical, identity_name, column_mapping, *policy = specification
-        instruction = json.loads(payload.decode("utf-8"))
-        if instruction.get("in_place"):
-            return self._verify_in_place(
-                action, qualified, physical, instruction, context, details
-            )
         creation_options: ProtocolOptions = (
             {"protocol_minima": policy[0]} if policy else {}
         )
@@ -158,42 +153,6 @@ class SparkTableExecutor:
             "columns": [name for name, _type, _nn in physical],
         }
         return specification, details
-
-    def _verify_in_place(
-        self, action, qualified, physical, instruction, context, details
-    ) -> dict[str, Any]:
-        """Fail unless the installed Table already has the shape it would be given.
-
-        The Table keeps its data, so nothing is created; see
-        :mod:`weaver.build_bundle.in_place`.
-        """
-
-        from ..in_place import REMEDY, describe_shape, shape_differences
-
-        try:
-            described = context.spark_sql_batch(
-                [f"DESCRIBE TABLE {qualified}"], exact_case=True
-            )
-            detail_rows = context.spark_sql_batch(
-                [f"DESCRIBE DETAIL {qualified}"], exact_case=True
-            )
-        except Exception as exc:
-            raise InstallError(
-                f"spark_table action {action.id!r} could not read the installed "
-                f"shape of {qualified}: {exc}"
-            ) from exc
-        differences = shape_differences(
-            [tuple(column) for column in physical],
-            describe_shape(described),
-            dict(detail_rows[0]) if detail_rows else {},
-            instruction.get("declared_protocol_minima"),
-        )
-        if differences:
-            raise InstallError(
-                f"{qualified} cannot be updated in place, because the new document "
-                f"changes its shape: {'; '.join(differences)}. {REMEDY}."
-            )
-        return {**details, "in_place": True}
 
     def shape_request(
         self, action: InstallAction, payload: bytes | None

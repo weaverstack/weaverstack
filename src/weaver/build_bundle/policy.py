@@ -5,17 +5,13 @@ it, or runs a ``lib/`` helper that changed. A :class:`BuildRequest` adds two
 kinds of instruction, each a regular expression over object names in the
 selected items. ``rebuild`` drops and rebuilds the objects it names though
 nothing changed, and naming a Prohibit rebuild object there is what overrides
-its protection. ``no_impact`` says a change to the objects it names touches
-metadata and procedures, not data: one impact reaches is kept as installed,
-one that changed itself is updated in place with its data kept, and impact
-goes no further through either. Named in both, an object is rebuilt and
-impacts nothing.
+its protection. ``no_impact`` stops impact at the objects it names: one impact
+reaches is kept as installed, and impact goes no further through it.
 
 A helper is named by its path within its item, ``lib/dates.py``, or with the
 item, ``Lakehouse/Sales/lib/dates.py``. Named in ``no_impact``, it is still
 deployed when it changed, and the objects that run it through that import are
-kept. An importer ``no_impact`` alone names keeps its data while the helper it
-runs is deployed. Named in ``rebuild``, it is deployed again and every object running it
+kept. Named in ``rebuild``, it is deployed again and every object running it
 is rebuilt.
 
 Instructions come from the command line and from a build policy file, which
@@ -111,20 +107,23 @@ def read_build_policy(value) -> BuildPolicy:
             raise BuildError(f"{where} {kind} must be a list of regular expressions")
         seen = set()
         for pattern in patterns:
+            entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
             if pattern in seen:
                 raise BuildError(f"{where} lists {kind} {pattern!r} twice")
             seen.add(pattern)
-            entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
     if not entries:
         raise BuildError(f"{where} names nothing to rebuild and no impact to stop")
     return BuildPolicy(tuple(entries), source)
 
 
 def _pattern(value, *, kind: str, where: str) -> str:
+    from ..selection import name_patterns
+
     if not isinstance(value, str):
         raise BuildError(f"{where} {kind} entries must be text, not {value!r}")
     if value != value.strip():
         raise BuildError(f"{where} {kind} {value!r} has surrounding spaces")
+    name_patterns((value,), error=BuildError)
     return value
 
 
@@ -137,15 +136,10 @@ class BuildRequest:
     policy: BuildPolicy | None = None
 
     def __post_init__(self) -> None:
-        """Every pattern, from the flags or the policy, is validated once, here."""
-
         from ..selection import name_patterns
 
-        policy = () if self.policy is None else self.policy.entries
-        name_patterns(
-            (*self.rebuild, *self.no_impact, *(entry.pattern for entry in policy)),
-            error=BuildError,
-        )
+        for kind in KINDS:
+            name_patterns(getattr(self, kind), error=BuildError)
 
     @classmethod
     def of(cls, *, rebuild=None, no_impact=None, build_policy=None) -> "BuildRequest":

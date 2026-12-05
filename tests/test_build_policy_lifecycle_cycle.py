@@ -161,13 +161,19 @@ def test_a_name_outside_the_selected_items_is_refused(life, option):
     refused_before_work(step, "no object in the selected items", "Sales.WSum")
 
 
+@weaver_test()
+def test_an_area_qualified_name_selects_the_folder(life):
+    before = snapshot(life)
+    step = life.build(rebuild=["Files/Raw.Drops"])
+    assert_outcome(life, before, step, rebuilt=("Drops",))
+
+
 # --- Prohibit rebuild ---------------------------------------------------------------
 
 
 @weaver_test()
 def test_a_changed_prohibit_rebuild_object_keeps_its_data(life):
-    """Its new definition is certified over the data it holds, as before, and
-    its own change impacts its reader: what reads it reads a new definition."""
+    """Its new definition is certified over the data it holds, as before."""
 
     change(life, "Guard")
     preview = life.build(dry_run=True)
@@ -179,10 +185,10 @@ def test_a_changed_prohibit_rebuild_object_keeps_its_data(life):
     assert life.content(guard.target, guard.area, guard.name) == "loaded"
     assert life.status(guard.identity) == before.status["Guard"]
     assert not object_actions(step, "Guard")
+    assert not step.dropped
     p3 = NODES["P3"]
-    assert life.registered(p3.identity) != before.registry["P3"], "P3 was not rebuilt"
-    assert life.content(p3.target, p3.area, p3.name) == "empty"
-    assert {f"{p3.target}:{p3.name}"} == set(step.dropped), step.dropped
+    assert life.registered(p3.identity) == before.registry["P3"]
+    assert life.content(p3.target, p3.area, p3.name) == "loaded"
 
 
 @weaver_test()
@@ -315,6 +321,22 @@ def borrow(life, short: str) -> None:
     held = life.physical.setdefault(node.target, {})
     held.setdefault("shortcut_tables", set()).add(node.name)
     life.contents.pop((node.target, node.area, node.name.casefold()), None)
+
+
+@weaver_test()
+def test_a_borrowed_protected_object_is_materialised_without_asking(life):
+    borrow(life, "Kept")
+    change(life, "Kept")
+    step = life.build(answer=False)
+    assert not step.asked
+    assert step.error is None, step.error
+    assert step.result.succeeded, step.statuses
+    assert f"materialise-{identity('Kept').replace('/', '--')}" in step.calls
+    assert life.content(NODES["Kept"].target, "tables", name("Kept")) == "copied"
+    assert life.content(NODES["KeptChild"].target, "tables", name("KeptChild")) == (
+        "empty"
+    )
+    assert not life.table_rows("Mirror")
 
 
 @weaver_test()

@@ -576,9 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
             "dropped, and their readers are rebuilt too; the next load refills "
             "them. A helper is deployed again and the objects that import it "
             "are rebuilt. Naming a Prohibit rebuild object here rebuilds it, "
-            "after a confirmation; without it, a changed Prohibit rebuild "
-            "object keeps its data while its readers are rebuilt. Repeat to "
-            "name more."
+            "after a confirmation. Repeat to name more."
         ),
     )
     build.add_argument(
@@ -587,19 +585,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Take the objects this regular expression names, written as "
-            "--rebuild takes them, out of the change, as if their signatures "
-            "had not changed: their readers are not impacted, and one impact "
-            "reaches is kept as installed. One that changed keeps its data "
-            "while its metadata, load procedure and module still go; a "
-            "mirrored one is materialised. It is refused before any work if "
-            "its declared, _.Registry and installed types differ (for a "
-            "mirrored one, declared and _.Registry only) or its shape changed. "
-            "Named in --rebuild too, it is rebuilt and its readers are not "
-            "impacted. A helper named here is still deployed, and what imports "
-            "it is kept. Other paths still impact. Keep giving it until a "
-            "Build with it has succeeded; rerunning with it is safe. AGENTS.md, "
-            "Build selection, has the tables. Repeat to name more."
+            "Stop impact at the objects this regular expression names, written as "
+            "--rebuild takes them. A changed "
+            "or rebuilt object brings down the installed objects that read it, "
+            "and a changed lib/ helper the objects that import it; "
+            "one named here is kept as installed when impact reaches it, and is "
+            "rebuilt without bringing down its readers when it changed itself. "
+            "A helper named here is still deployed, and the objects importing "
+            "it are kept. Other paths still impact. Repeat to name more."
         ),
     )
     build.add_argument(
@@ -607,11 +600,9 @@ def build_parser() -> argparse.ArgumentParser:
         dest="build_policy",
         metavar="FILE",
         help=(
-            "YAML file with rebuild and no_impact lists of names, meaning what "
-            "--rebuild and --no-impact mean. They combine with the flags and "
-            "apply in full each time the file is given. Keep no_impact in the "
-            "policy until a Build with it has succeeded; rerunning with it is "
-            "safe."
+            "YAML file with rebuild and no_impact lists of names, as the flags "
+            "take them. They combine with the flags and apply in full each time "
+            "the file is given."
         ),
     )
     build.add_argument(
@@ -2753,10 +2744,6 @@ def _print_build(result) -> None:
         print("Bundle prepared")
         print(f"  selected for build    {len(selection.selected_for_build):>4}")
         print(f"  selected for removal  {len(selection.selected_for_drop):>4}")
-        if selection.in_place:
-            print(f"  updated in place      {len(selection.in_place):>4}")
-        if selection.materialised:
-            print(f"  materialised          {len(selection.materialised):>4}")
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")

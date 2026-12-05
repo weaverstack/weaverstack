@@ -16,16 +16,9 @@ from .stages import BUILD, PlannedStage
 MATERIALISE_MIRROR = "materialise_mirror"
 
 
-def protected_mirrors(repository, selected, mirrored) -> set:
-    """The selected borrowed Prohibit rebuild Tables and Folders.
-
-    A mirror holds none of its own data, so Prohibit rebuild has nothing to
-    keep: a Build that touches one materialises it
-    (:func:`~weaver.build_bundle.incremental.outcome`).
-    """
-
+def protected_mirrors(repository, selected, mirrored):
     return {
-        identity
+        identity: mirrored[identity]
         for identity in selected
         if identity in mirrored
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)

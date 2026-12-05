@@ -605,130 +605,18 @@ first, so each impacted object records the root it came from
 (`Impact.origins`), which the dry run gives as its reason
 (`BuildSelection.cause`).
 
-`rebuild`, `no_impact` and Prohibit rebuild are one decision,
-`incremental.outcome`, which returns each touched object's final outcome
-(rebuilt, kept, in place, materialised, held or refused) and whether its
-readers are impacted. It follows the model:
-
-1. `rebuild`: the object is a candidate for normal treatment, as if its
-   signature had changed. This overrides Prohibit rebuild.
-2. `no_impact`: the object is taken out of the change, as if its signature
-   had not changed, but its metadata, procedure and module still go. This is
-   refused if the declared, Registry and physical types differ; for a
-   mirrored object the physical type is not considered.
-3. Both: `rebuild` decides the object itself, and its readers are not
-   impacted.
-
-Prohibit rebuild only stops the object's own rebuild: a changed one is kept
-and its readers are impacted; one impact merely reaches passes nothing on. A
-touched mirror is materialised: a borrowed Prohibit rebuild Table or Folder
-that is changed, reached, or named in `rebuild` or `no_impact` holds none of
-its own data, so it is never held, nothing asks first, and its readers follow
-the ordinary rules. The specification's tables, cell by cell, are in
-`tests/test_build_directive_spec_primitive.py` (`RULE_1`, `RULE_2`,
-`RULE_2_MIRRORED`, `REACHED`, `RULES_3_AND_4`), and the lifecycle matrix
-(`tests/test_build_no_impact_matrix_cycle.py`) derives its expectations from
-them.
-
-`determine_impact` asks `outcome` once per object, and walks impact through
-those whose readers are impacted. `select_build` only reads the outcomes:
-`prohibited` (kept), `in_place`, `materialised` and `overridden` (rebuilt
-after asking) come from them, and a refused one refuses the Build before any
-work. A `no_impact` object impact reaches is held: its Registry row,
-certification, Bookmark and LoadStatus stay as they are. A pointer is never
-held, because it holds no data: one `no_impact` names is refreshed over its
-own address, and so is one standing, through other pointers only, on an
-object that `no_impact` names and that is rebuilt or materialised all the
-same. Neither passes impact on, and the dry run says `impact stops here`.
-
-What `no_impact` alone does to a changed object is `in_place.eligibility`,
-from three kinds, each an `object_type` and `object_role`: what the document
-declares, what its `_.Registry` row records and what is installed.
-Mirroring is not a kind: a mirrored object's row records what it is, and
-since a mirror is physically a shortcut or wrapper View over its source, only
-the declared and Registry kinds are compared for it. A change of kind is never
-metadata and procedures only, so the Build is refused before any work, with
-`registry type and declared type mismatch, cannot use no-impact`, when the
-object is installed and has no Registry row, when the Registry's kind differs
-from the declared document's in any direction, or, for an object that is not
-mirrored, when it differs from what is installed (drift). Build first
-withdraws Registry rows the inventory disproves, so a drift of type reaches
-this as a missing row; a drift of role is an owned row where the inventory
-lists a shortcut. The refusal names what each says. For a real change of
-kind, name it in both `rebuild` and `no_impact`; to recover an object missing
-from or inconsistent with the Registry, mark it Prohibit rebuild and run an
-ordinary Build, which keeps and registers it, then use `no_impact`. A new
-object has nothing installed, so it has not changed and is built as ever.
-
-When the kinds agree, a mirrored Table or Folder is materialised exactly as
-any touched mirror is (below, "Build materialises touched borrowed
-objects"). Any other Table or Folder, Prohibit rebuild or not, is updated in
-place (`BuildSelection.in_place`, `build_bundle.in_place`): nothing drops or
-creates it, so its rows, Delta history, Bookmark and LoadStatus stay, while
-publication brings its Registry row and catalogue entries up to the new
-document and its load procedure or module redeploys. Its Registry row is
-never withdrawn, so it keeps its build datetime, and a pointer on it is left
-alone. A View or pointer holds no data, so it is rebuilt as ever, and its
-readers are not impacted.
-
-A Table whose data `no_impact` alone keeps, mirrored or not, can still not be
-kept when its shape changes (`BuildSelection.kept_data`), and the Build
-refuses it before any work, naming the object and the difference and saying
-to add it to `rebuild` or remove it from `no_impact`:
-- a changed primary key, Not null list or identity column, compared from
-  `_.TableDictionary`;
-- a shape a query infers over an object the same Build rebuilds;
-- a shape Fabric reports differently. A shape check (`verify_table`) runs
-  first, and every other action, decertification, procedures and modules
-  included, waits for every check. A Delta Table's check compares, from
-  `DESCRIBE TABLE` and `DESCRIBE DETAIL`, column names, order and types,
-  partitioning and declared protocol minima, but not nullability, which the
-  primary key and Not null list decide. A Warehouse table's check creates the
-  table the document would create in the target's `_` schema under a hashed
-  name, compares each column in `sys.columns`, and drops it.
-
-An object `no_impact` names that is rebuilt or materialised all the same
-(named in both, a View, a mirror) gets a new build datetime. If the Registry
-records readers of it, through pointers, in items the Build does not select,
-the Build is refused before any work
-(`in_place.refuse_downstream_outside`): `no-impact but there is downstream
-outside this Build`, naming them, with "Include those items in the Build".
-Otherwise the pointer in the unselected item would be older than its source,
-and the next ordinary Build would impact its readers after all. Freshness
-also compares a reader in another item than a pointer with that pointer, so
-a refreshed pointer's reader in another item, selected or not, refuses the
-Build too unless the Build re-dates it (name it in `rebuild`).
-
-Independently, the planner asserts that no `dropped_data` effect,
-data-losing prune or table or folder removal names an object `no_impact`
-alone keeps (`in_place.refuse_data_loss`); a plan that would is a defect and
-fails before any work.
-
-Stored row signatures were taken over the old comparison columns, so after an
-in-place change to `Comparison columns` or `Comparison exclusions` the first
-load finds every row's signature different and updates every row once. On a
-table large enough for its stability gate to apply, that load updates more
-rows than the threshold allows, and the gate holds it on every daily run
-until someone acts. The remedy is to run that one load with `weaver load ...
---name Schema.Object --ignore-stability-threshold`. Weaver neither re-signs
-rows during the Build nor exempts the load itself.
-
-Keep the `no_impact` instruction or policy in force until a Build with it has
-succeeded. An in-place Build that fails after a procedure or module deploys
-but before the Registry is published leaves the catalogue on the old
-definition, so the object still reads as changed. A rerun with the
-instruction is safe; a Build without it plans an ordinary changed object,
-which drops its data and rebuilds its readers.
-
-A cut stops the path through it only; another path still reaches what lies
-beyond. A changed Prohibit rebuild object, by its own document or a `lib/`
-helper it imports, keeps its data while its procedure or module redeploys
-and its catalogue and Registry rows follow the new document, with no shape
-check; its readers are impacted, unless `no_impact` names it. So a T1 Folder
-whose code or imported helper changes rebuilds the Tables reading it.
-`rebuild` is the one override, and the CLI and `weaver.build(confirm=...)` ask
-before it drops one; updating in place or materialising drops nothing and
-asks nothing, and a dry run never asks.
+Impact passes through no `no_impact` object and no kept Prohibit rebuild
+object. A `no_impact` object impact reaches is held: its Registry row,
+certification, Bookmark and LoadStatus stay as they are. One that is itself
+changed or requested is rebuilt and impacts nothing. A cut stops the path
+through it only; another path still reaches what lies beyond. A Prohibit
+rebuild object impact reaches is kept and passes nothing on, since what reads
+it still reads what it read. `rebuild` is the one override, and the CLI and
+`weaver.build(confirm=...)` ask before it drops one; a dry run never asks. A
+borrowed mirror is materialised, not overridden, so it asks nothing. A pointer
+impact reaches is refreshed in place; one that a cut holds, or that stands
+directly on a cut object that is rebuilt, is refreshed too, so it reads the
+rebuilt object while impact stops.
 
 A Python document signs its own file only; a `lib/` helper is a runtime
 artefact signed by its own bytes, and no graph node. What a helper changes is
@@ -743,8 +631,8 @@ Pending. The importer records the helper as its origin, and the dry run says
 `imports lib/dates.py, which changed`. A helper in `no_impact` is still
 deployed, and stops the import paths through it: an object every path reaches
 it by crosses that cut is held, and one reached another way, or changed
-itself, is rebuilt. An importer `no_impact` alone names keeps its data: the
-helper it runs is deployed, and it impacts nothing.
+itself, is rebuilt. An importer in `no_impact` is rebuilt, like a changed
+object, and impacts nothing.
 
 Freshness (`stale_through_shortcuts`) compares a pointer with its readers in
 other items only. A reader in the pointer's own item dated before it was kept
@@ -1237,8 +1125,8 @@ missing required column, refuses the mirror before the first wipe. Anything
 else that cannot copy fails in the copy itself, one server-side
 `INSERT ... SELECT` per table.
 
-Build materialises touched borrowed objects marked Prohibit Rebuild, and those
-`no_impact` alone keeps, through ordinary DAG actions. The development destination is disposable; the source remains
+Build materialises selected edited borrowed objects marked Prohibit Rebuild through
+ordinary DAG actions. The development destination is disposable; the source remains
 unchanged. Lakehouse Folders and Tables remove the destination shortcut through the
 shortcut API and await release of its OneLake path before materialising. Folders
 recursively copy through NotebookUtils fastcp, falling back to native cp
@@ -1250,7 +1138,7 @@ Warehouse Tables drop the local wrapper View and CTAS source rows into a local
 Table, using the qualified source Warehouse in the same workspace. Views use
 ordinary definition Build. Retained bookmarks stay unchanged; a changed Load
 definition becomes Pending. Failed physical materialisation blocks catalogue
-certification. Untouched mirrors remain borrowed; unprotected mirrors retain reset
+certification. Unchanged mirrors remain borrowed; unprotected mirrors retain reset
 semantics. Materialisation uses no private staging, file proof receipts or recovery
 cutover protocol.
 

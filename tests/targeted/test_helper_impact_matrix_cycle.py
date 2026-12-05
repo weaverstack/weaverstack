@@ -26,13 +26,10 @@ calls nothing in Weaver:
 3. A table is a root when it changed, ``rebuild`` names it, or it runs a root.
 4. Impact walks from each root to its readers, along dependencies. It enters a
    table ``no_impact`` names, or a Prohibit rebuild table ``rebuild`` does not
-   name, and goes no further. It starts from no table ``no_impact`` names; a
-   Prohibit rebuild root changed itself or runs a root, so it starts there.
+   name, and goes no further; it starts from neither.
 5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names it.
    A ``no_impact`` table impact reaches that is not itself a root is held, and
    so is a table that would run a root only through a ``no_impact`` helper.
-6. A root table ``no_impact`` names and ``rebuild`` does not is updated in
-   place: neither dropped nor kept, Prohibit rebuild or not.
 """
 
 from __future__ import annotations
@@ -258,7 +255,6 @@ class Scenario:
 class Expected:
     rebuilt_tables: set[str]
     kept: set[str]
-    in_place: set[str]
     held: set[str]
     helpers: set[str]
     test: bool
@@ -320,7 +316,7 @@ def oracle(estate: Estate, scenario: Scenario) -> Expected:
             readers[dep].add(table)
     impacted, held = set(roots), set()
     for root in roots:
-        if root in cut_tables:
+        if root in stops:
             continue
         pending, seen = list(readers[root]), set()
         while pending:
@@ -340,12 +336,10 @@ def oracle(estate: Estate, scenario: Scenario) -> Expected:
         if table not in running and runs_root(estate, imports, helper_roots, set())
     }
     held = (held | cut_off) - impacted
-    in_place = (roots & cut_tables) - set(scenario.rebuild_tables)
-    kept = (impacted & guarded) - in_place
+    kept = impacted & guarded
     return Expected(
-        rebuilt_tables=impacted - kept - in_place,
+        rebuilt_tables=impacted - kept,
         kept=kept,
-        in_place=in_place,
         held=held,
         helpers=helper_roots,
         test=runs_root(estate, estate.test_imports, helper_roots, cut_helpers),
@@ -476,9 +470,6 @@ def test_selection_matches_the_oracle(estates, seed):
             | ({TEST_MODULE} if expected.test else set())
         ), context
         assert set(selection.prohibited) == {table_id(t) for t in expected.kept}, (
-            context
-        )
-        assert set(selection.in_place) == {table_id(t) for t in expected.in_place}, (
             context
         )
         assert set(selection.impact.held) == {table_id(t) for t in expected.held}, (

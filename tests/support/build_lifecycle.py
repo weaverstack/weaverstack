@@ -449,16 +449,9 @@ class Lifecycle:
                     if kind in _HOLDS_DATA and self.contents.pop(key, None):
                         step.dropped.add(f"{name}:{change['name']}")
                 else:
-                    copied = change["action_id"].startswith("materialise-")
-                    if copied:
-                        # Materialising replaces the mirror's shortcut or
-                        # wrapper View with the object itself.
-                        for borrowed in (*_SHORTCUTS, "views"):
-                            held.get(borrowed, set()).discard(
-                                folded.get(change["name"].casefold(), change["name"])
-                            )
                     held.setdefault(kind, set()).add(change["name"])
                     if kind in _HOLDS_DATA:
+                        copied = change["action_id"].startswith("materialise-")
                         self.contents[key] = "copied" if copied else "empty"
                         step.created.add(f"{name}:{change['name']}")
         certification = envelope.get("certification", {})
@@ -522,11 +515,7 @@ class Lifecycle:
                 current[table.name] = [dict(row) for row in tables.get(table.name, ())]
             for row in tables.get(REGISTRY.name, ()):
                 if _identity_text(row) in published:
-                    # Publication columns are insert-only (catalogue.render):
-                    # a row that was never withdrawn keeps its build datetime.
-                    held = self.registered(_identity_text(row))
-                    stamp = instant if held is None else held.get("build_datetime")
-                    self._merge(REGISTRY, {**row, "build_datetime": stamp})
+                    self._merge(REGISTRY, {**row, "build_datetime": instant})
 
     # --- between Builds -------------------------------------------------------------
 

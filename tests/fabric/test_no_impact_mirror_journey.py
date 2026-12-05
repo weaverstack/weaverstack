@@ -1,21 +1,24 @@
-"""A touched mirror is materialised in Fabric, by each Lakehouse copy path.
+"""A touched mirror follows production in Fabric, by each Lakehouse path.
 
-Rule 1 of Build selection (AGENTS.md): a borrowed Table or Folder a Build
-touches is materialised, a copy and not a load, unless ``rebuild`` names it.
-Its build date moves when it is impacted, and is kept when only ``no_impact``
-touched it.
+Rule 1 of Build selection (AGENTS.md): what production keeps is copied in,
+and what production drops and reloads is built fresh, with no copy. A mirror
+named in ``no_impact`` and not reached is copied in as it is; an impacted
+Prohibit rebuild one is copied in and set to load; any other impacted one is
+built fresh.
 
-A source Lakehouse is built and loaded, then mirrored into a second
-Lakehouse. Then, in sequence:
+``Raw.CustomerCsv`` and ``DWG.Order`` are Prohibit rebuild here. A source
+Lakehouse is built and loaded, then mirrored into a second Lakehouse. Then,
+in sequence:
 
 .. code-block:: text
 
     no_impact   DWG.Customer changes only how it compares, under no_impact: it
                 is SHALLOW CLONEd in holding the source's rows, keeps its
-                build date, and its readers stay borrowed
+                build date and LoadStatus, and its readers stay borrowed
     impacted    Raw.CustomerCsv's description changes: the Folder is copied
-                in, and its date moves; impact reaches DWG.Order, which is
-                cloned in with its date moved
+                in, Pending, its date moved; impact reaches DWG.Order, cloned
+                in Pending with its date moved, and DWG.NamedCustomer, which
+                is not Prohibit rebuild, so it is built fresh and empty
 
 The source is never written, and the next Build does nothing. The Warehouse
 path, CTAS, is ``test_warehouse_mirror_journey``.
@@ -38,7 +41,7 @@ FOLDER = "Files/Raw/CustomerCsv"
 
 
 @weaver_test(remote=True, resources={"rest", "tds", "livy", "onelake"})
-def test_a_touched_mirror_is_materialised_by_clone_and_by_folder_copy(
+def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
     fabric_workspace,
     fabric_catalogue,
     fabric_fork_catalogue,
@@ -85,6 +88,14 @@ def test_a_touched_mirror_is_materialised_by_clone_and_by_folder_copy(
         )
         return {f"{row['s']}.{row['o']}": row["built"] for row in found}
 
+    def statuses():
+        found = session.query_tsql(
+            "select [Schema name] as s, [Object name] as o, [Result] as result "
+            "from [_].[LoadStatus] where [Item name] = N'Sales'",
+            target=WarehouseTarget(ItemRef(fabric_fork_catalogue.name)),
+        )
+        return {f"{row['s']}.{row['o']}": row["result"] for row in found}
+
     def edit(relative, old, new):
         path = estate.path / ITEM / relative
         text = path.read_text()
@@ -104,6 +115,13 @@ def test_a_touched_mirror_is_materialised_by_clone_and_by_folder_copy(
     def actions(step):
         return {a.action_id: a for a in step.installation_report.action_results()}
 
+    # Production keeps these: Prohibit rebuild, in the source and the mirror.
+    for relative, header in (
+        ("Files/Raw__CustomerCsv.py", 'File key: "*.csv"\n'),
+        ("Tables/DWG__Order.py", "Primary key: OrderId\n"),
+    ):
+        edit(relative, header, header + "\nProhibit rebuild: true\n")
+
     try:
         attempted.append((source_name, fabric_catalogue.name))
         built = weaver.build(str(estate.path), items=[source_selector], session=session)
@@ -122,7 +140,7 @@ def test_a_touched_mirror_is_materialised_by_clone_and_by_folder_copy(
         )
         assert mirrored.status == "succeeded"
         assert {CUSTOMER, ORDER, READER, FOLDER} <= shortcuts()
-        forked = dates()
+        forked, forked_status = dates(), statuses()
 
         # no_impact: cloned in, its date kept, its readers still borrowed.
         edit(
@@ -148,8 +166,12 @@ def test_a_touched_mirror_is_materialised_by_clone_and_by_folder_copy(
         assert CUSTOMER not in held and {READER, ORDER, FOLDER} <= held
         assert rows(target_name) == source_rows
         assert dates()["Tables/DWG.Customer"] == forked["Tables/DWG.Customer"]
+        assert (
+            statuses()["Tables/DWG.Customer"] == (forked_status["Tables/DWG.Customer"])
+        )
 
-        # Impacted: the Folder is copied in and Order cloned, both re-dated.
+        # Impacted: the Folder is copied in and Order cloned, both re-dated
+        # and Pending; NamedCustomer is built fresh.
         edit(
             "Files/Raw__CustomerCsv.py",
             "Description: Customer records as delivered, a single CSV.",
@@ -160,12 +182,19 @@ def test_a_touched_mirror_is_materialised_by_clone_and_by_folder_copy(
         done = actions(step)
         for each in ("Files--Raw.CustomerCsv", "Tables--DWG.Order"):
             assert f"materialise-Lakehouse--Sales--{each}" in done, sorted(done)
+        assert "materialise-Lakehouse--Sales--Tables--DWG.NamedCustomer" not in done
         held = shortcuts()
-        assert not {FOLDER, ORDER} & held
+        assert not {FOLDER, ORDER, READER} & held
         assert rows(target_name, "Order") == source_orders
-        after = dates()
-        assert after["Files/Raw.CustomerCsv"] != forked["Files/Raw.CustomerCsv"]
-        assert after["Tables/DWG.Order"] != forked["Tables/DWG.Order"]
+        assert rows(target_name, "NamedCustomer") == []
+        after, status = dates(), statuses()
+        for key in (
+            "Files/Raw.CustomerCsv",
+            "Tables/DWG.Order",
+            "Tables/DWG.NamedCustomer",
+        ):
+            assert after[key] != forked[key], key
+            assert status[key] == "Pending", (key, status[key])
 
         # The source was never written, and nothing is left to do.
         assert rows(source_name) == source_rows

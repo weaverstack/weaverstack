@@ -9,18 +9,19 @@ table's reader is a View. Then, in sequence:
 
     in place    both tables change only their comparison key, and the View
                 its query, under no_impact: rows, Delta history and the
-                Warehouse objects stay, the View is not recreated, every build
-                date is kept, the procedure and module are the new ones, the
-                readers are untouched, the next Build is a no-op, and a load
-                compares by the new key
+                Warehouse table stay, the View, which stores nothing, is
+                recreated with its new query, every build date is kept, the
+                procedure and module are the new ones, the readers are
+                untouched, the next Build is a no-op, and a load compares by
+                the new key
     one refused the Lakehouse Table changes a column's type and the Warehouse
                 table only its comparison key, both under no_impact: the
                 Lakehouse check refuses, and the Warehouse procedure, the
                 catalogue and the Registry stay as they were, because every
                 action waits for every check
-    refused     both change a column's type under no_impact: Fabric's in-place
-                check refuses before any work, naming the column, and nothing
-                changes
+    refused     both change a declared column's type under no_impact:
+                Fabric's in-place check refuses before any work, naming the
+                column, and nothing changes
     kind        the Warehouse table is declared a View under no_impact: its
                 Registry row records a Table, so the Build is refused before
                 any work, and nothing changes
@@ -122,7 +123,11 @@ Dependencies: []
 
 Primary key: Id
 
-{excluded}*/
+{excluded}Schema:
+  Id: varchar(16)
+  Amount: {amount}
+  Note: varchar(64)
+*/
 select cast(Id as varchar(16)) as Id
      , cast(Amount as {amount}) as Amount
      , cast(Note as varchar(64)) as Note
@@ -486,12 +491,12 @@ def test_in_place_keeps_rows_history_and_the_warehouse_object(journey):
 
 
 @weaver_test(integration=True)
-def test_in_place_leaves_a_view_and_every_build_date_alone(journey):
-    """The View's new query is not applied: its definition is untouched."""
+def test_in_place_rebuilds_the_view_and_keeps_every_build_date(journey):
+    """The View stores nothing, so its new query is applied; its date stays."""
 
     before, after = journey["settled"], journey["in_place"]
-    assert after["view"] == before["view"], "the View was recreated"
-    assert "Amount" not in after["view"][2]
+    assert after["view"] != before["view"], "the View was not recreated"
+    assert "Amount" in after["view"][2]
     for item, name in ((LAKE, "Lake"), (HOUSE, "House"), (HOUSE, "HouseReader")):
         key = _key(item, name)
         assert after["registry"][key][1] == before["registry"][key][1], name

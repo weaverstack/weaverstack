@@ -477,9 +477,9 @@ def test_selection_matches_the_oracle(estates, seed):
         assert set(selection.prohibited) == {table_id(t) for t in expected.kept}, (
             context
         )
-        assert set(selection.in_place) == {
-            table_id(t) for t in expected.in_place
-        }, context
+        assert set(selection.in_place) == {table_id(t) for t in expected.in_place}, (
+            context
+        )
         assert set(selection.impact.held) == {table_id(t) for t in expected.held}, (
             context
         )

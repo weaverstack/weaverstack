@@ -361,12 +361,16 @@ def object_actions(step, short) -> list[str]:
     ]
 
 
-def assert_outcome(life, before, step, *, rebuilt=(), refreshed=(), kept=()):
-    """Every authored object is rebuilt, refreshed in place, or untouched.
+def assert_outcome(
+    life, before, step, *, rebuilt=(), refreshed=(), kept=(), in_place=()
+):
+    """Every authored object is rebuilt, refreshed, updated in place, or untouched.
 
     ``rebuilt`` lose their data and are certified again with LoadStatus Pending
     and the bookmark reset; ``refreshed`` pointers are re-dated and hold no
-    data; everything else keeps its data, Registry row and run state exactly.
+    data; ``in_place`` keep their data, run state and build datetime while
+    their Registry row is re-signed, and only their shape check runs against
+    them; everything else keeps its data, Registry row and run state exactly.
     ``kept`` must also be named in the dry run's Keep group.
     """
 
@@ -376,6 +380,15 @@ def assert_outcome(life, before, step, *, rebuilt=(), refreshed=(), kept=()):
         row = life.registered(node.identity)
         old = before.registry[short]
         assert row is not None, f"{short} is no longer certified"
+        if short in in_place:
+            assert row["signature"] != old["signature"], short
+            assert row["build_datetime"] == old["build_datetime"], short
+            assert life.content(node.target, node.area, node.name) == "loaded", short
+            assert life.status(node.identity) == before.status[short], short
+            assert all(
+                call.startswith("verify-") for call in object_actions(step, short)
+            ), (short, step.calls)
+            continue
         if short in rebuilt or short in refreshed:
             assert row["build_datetime"] != old["build_datetime"], short
             if node.data:
@@ -464,9 +477,8 @@ class Single:
         return f"{self.subject}-{self.cause}-cut_{self.cut}"
 
 
-#: A changed object a cut alone names is updated in place, or refused when
-#: its shape changed; :mod:`test_build_no_impact_matrix_cycle` holds those
-#: cells beside every other directive, state, kind and route.
+#: A changed object a cut alone names is updated in place, redefined or
+#: refused: :func:`test_a_changed_object_its_own_cut_alone_names` holds those.
 SINGLES = [
     Single(subject, cause, cut)
     for subject, cause, cut in itertools.product(REACH, CAUSES, CUTS)
@@ -543,3 +555,81 @@ def test_an_unchanged_object_cut_or_not_is_left_alone(life, subject):
     step = life.build(no_impact=[NODES[subject].name])
     assert_outcome(life, before, step)
     assert not step.result.selection.selected_for_drop
+
+
+#: What a cut alone does to each object that changed itself, by hand. A
+#: Lakehouse Table's change here is its primary key, which the plan refuses.
+#: A Warehouse table's is a column type, which only Fabric's shape check sees;
+#: here that check passes, so it is updated in place. A pointer on an object
+#: updated in place is left alone, because nothing it reads was rebuilt.
+OWN_CUT = {
+    "Solo": "refused",
+    "B": "refused",
+    "Root": "refused",
+    "Base": "refused",
+    "A": "refused",
+    "P1": "refused",
+    "Back": "refused",
+    "Drops": "in place",
+    "WSum": "in place",
+    "Recent": "redefined",
+    "WLive": "redefined",
+    "Portable": "repointed",
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("subject", list(REACH))
+def test_a_changed_object_its_own_cut_alone_names(life, subject):
+    assert set(OWN_CUT) == set(REACH)
+    change(life, subject)
+    name = NODES[subject].name
+    preview = life.build(dry_run=True, no_impact=[name])
+    before = snapshot(life)
+    if OWN_CUT[subject] == "refused":
+        assert "cannot be updated in place" in str(preview.error), preview.error
+        step = life.build(no_impact=[name])
+        assert "cannot be updated in place" in str(step.error), step.error
+        assert not step.calls, step.calls
+        after = snapshot(life)
+        assert after == before
+        return
+    assert preview.error is None, preview.error
+    assert not any(
+        effect.consequence == "dropped_data"
+        for effect in preview.result.preview.effects
+    ), preview.result.preview.effects
+    step = life.build(no_impact=[name])
+    if OWN_CUT[subject] == "in place":
+        assert_previewed(
+            preview, reasons={subject: "updated in place by --no-impact (data kept)"}
+        )
+        assert_outcome(life, before, step, in_place=(subject,))
+    elif OWN_CUT[subject] == "redefined":
+        assert_previewed(
+            preview, reasons={subject: "redefined in place by --no-impact"}
+        )
+        assert_outcome(life, before, step, rebuilt=(subject,))
+    else:
+        assert_previewed(preview, reasons={subject: "impact stops here by --no-impact"})
+        assert_outcome(life, before, step, refreshed=(subject,))
+    assert_settled(life)
+
+
+@weaver_test()
+def test_a_cross_item_pointer_on_an_object_updated_in_place_is_left_alone(life):
+    """Portable in Reporting points at Sales.A. A described-only change to A
+    under a cut alone keeps A's data and build datetime, so Portable and
+    everything reading it stay as they are, now and in the next Build."""
+
+    node = NODES["A"]
+    life.edit(node.path, node.write(False).replace("A table.", "Revised."))
+    preview = life.build(dry_run=True, no_impact=[node.name])
+    assert_previewed(
+        preview, reasons={"A": "updated in place by --no-impact (data kept)"}
+    )
+    assert "Sales.Portable" not in {e.name for e in preview.result.preview.effects}
+    before = snapshot(life)
+    step = life.build(no_impact=[node.name])
+    assert_outcome(life, before, step, in_place=("A",))
+    assert_settled(life)

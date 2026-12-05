@@ -562,8 +562,9 @@ def test_a_cut_on_a_helper_between_stops_only_the_paths_through_it(life):
 @weaver_test()
 def test_a_cut_on_an_importer_keeps_its_data_and_its_readers(life):
     """No_impact alone updates it in place: the helper it runs is deployed,
-    its data and run state stay, and its readers are not impacted. Its
-    pointer is refreshed in place."""
+    its data, run state and build datetime stay, and its readers are not
+    impacted. Its pointer is left alone, because nothing it reads was
+    rebuilt."""
 
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     preview = life.build(dry_run=True, no_impact=[r"Sales\.Orders"])
@@ -586,7 +587,6 @@ def test_a_cut_on_an_importer_keeps_its_data_and_its_readers(life):
         before,
         step,
         rebuilt=("Ledger", "Close", "Both"),
-        refreshed=("Portable",),
     )
     assert check_status(life) == "pending"
     assert_settled(life)

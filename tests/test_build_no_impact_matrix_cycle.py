@@ -23,12 +23,20 @@ object and its readers, the dry run's reason in text and JSON, and that no
 ``dropped_data`` effect names an object whose data the design keeps. Nothing
 here asks the planner what it would do.
 
-A shape a query infers is known only to the engine, so a Warehouse table's
-shape change is caught by the in-place check Fabric runs first. Here that
-check's refusal is the executor's failure, and the cell proves what Weaver
-decides around it: the check is planned, runs before everything else, and a
-refusal leaves the whole estate and catalogue as they were. The hosted
-lifecycle tests prove the check itself.
+The states are a change to metadata only, a change to only how a table
+compares (``Comparison columns`` or ``Comparison exclusions``, the change a
+production Build makes in place), a change of shape, a change of kind (to a
+View or to a pointer), impact reaching the object, and nothing at all.
+
+A shape a query infers is known only to the engine, so a Warehouse table's or
+a Spark SQL Table's shape change is caught by the in-place check Fabric runs
+first. Here that check's refusal is the executor's failure, and the cell
+proves what Weaver decides around it: the check is planned, runs before
+everything else, and a refusal leaves the whole estate and catalogue as they
+were. The hosted lifecycle tests prove the check itself.
+
+After every cell that succeeds, the next ordinary Build plans nothing at all:
+no object, procedure or module.
 """
 
 from __future__ import annotations
@@ -44,7 +52,9 @@ from support.weaver_test import weaver_test
 
 SALES = "Lakehouse/Sales"
 REPORTING = "Warehouse/Reporting"
-TARGETS = {SALES: "Sales_LH", REPORTING: "Reporting_WH"}
+#: A second Lakehouse, whose folder a Sales folder can become a pointer to.
+STOCK = "Lakehouse/Stock"
+TARGETS = {SALES: "Sales_LH", REPORTING: "Reporting_WH", STOCK: "Stock_LH"}
 
 HELPER = "def tidy(value):\n    return value\n"
 
@@ -60,18 +70,23 @@ def python_table(
     imports="",
     described="A table.",
     key="Id",
+    comparison=False,
 ):
-    listed = "".join(f"  - {dep}\n" for dep in deps)
+    listed = "".join(f"  - {dep}\n" for dep in deps or ())
     dependencies = f"Dependencies:\n{listed}" if deps else "Dependencies: []\n"
+    if deps is None:
+        dependencies = ""  # discovered from its imports
     guard = "Prohibit rebuild: true\n" if protected else ""
+    excluded = "Comparison exclusions: Amount\n" if comparison else ""
     name = object_id.replace(".", "__")
     return f'''"""
 Table ID: {object_id}
 Description: {described}
 Lineage: A source system.
 Primary key: {key}
-{dependencies}{guard}Schema:
+{excluded}{dependencies}{guard}Schema:
   {key}: string
+  Amount: string
 """
 {imports}from weaver import Table
 
@@ -93,11 +108,12 @@ Lineage: $Sales.Up
 Dependencies:
   - Sales.Up
 */
-select {columns} from Sales.Up
+select {columns} from Sales.Up;
 """
 
 
-def warehouse_table(*, described="A table.", kind="int"):
+def warehouse_table(*, described="A table.", kind="int", comparison=False):
+    compared = "Comparison columns: Amount\n\n" if comparison else ""
     return f"""/*
 Table ID: Sales.W
 
@@ -107,10 +123,10 @@ Lineage: $Sales.P
 
 Primary key: Id
 
-Dependencies:
+{compared}Dependencies:
   - Sales.P
 */
-select cast(Id as {kind}) as Id from Sales.P
+select cast(Id as {kind}) as Id, cast(Id as int) as Amount from Sales.P
 """
 
 
@@ -129,8 +145,98 @@ select Id from Sales.W
 """
 
 
-def pointer(source="Sales.Up"):
-    return f"logical:\n  {REPORTING}/Sales.P: {SALES}/Tables/{source}\n"
+def pointer(source="Sales.Up", *, also=()):
+    """Reporting's pointers: ``Sales.P``, and ``also`` names more onto Sales.Alt."""
+
+    extra = "".join(
+        f"  {REPORTING}/{name}: {SALES}/Tables/Sales.Alt\n" for name in also
+    )
+    return f"logical:\n  {REPORTING}/Sales.P: {SALES}/Tables/{source}\n{extra}"
+
+
+def sales_view(object_id, dep="Sales.Up"):
+    """A Spark SQL View, as a Table or a View becomes when its kind changes."""
+
+    return f"""/*
+View ID: {object_id}
+
+Description: Now a view.
+
+Lineage: ${dep}
+
+Dependencies:
+  - {dep}
+*/
+select Id from {dep}
+"""
+
+
+def sales_pointer(object_id, kind="table"):
+    """A Lakehouse shortcut named ``object_id``: a table onto Reporting's
+    Sales.W, or a folder onto Stock's Raw.Other."""
+
+    target = f"{STOCK}/Files/Raw.Other" if kind == "folder" else f"{REPORTING}/Sales.W"
+    return (
+        "from weaver import Shortcut\n\n"
+        f"{object_id.replace('.', '__')} = Shortcut(\n"
+        f'    shortcut_type="{kind}",\n'
+        '    target_type="logical",\n'
+        f'    target="{target}",\n'
+        ")\n"
+    )
+
+
+def folder(object_id="Raw.F", *, described="A folder."):
+    name = object_id.replace(".", "__")
+    return f'''"""
+Folder ID: {object_id}
+Description: {described}
+Lineage: A source system.
+File key: "*.csv"
+"""
+from weaver import Folder
+
+class {name}(Folder):
+    def read(self):
+        return self.staging_folder(), []
+'''
+
+
+def inferred_table(*, described="A table.", extra=False, comparison=False):
+    """A Spark SQL Lakehouse Table whose shape its query infers."""
+
+    columns = "Id, Id as Amount, 2 as Extra" if extra else "Id, Id as Amount"
+    excluded = "Comparison exclusions: Amount\n\n" if comparison else ""
+    return f"""/*
+Table ID: Sales.Q
+
+Description: {described}
+
+Lineage: $Sales.Up
+
+Primary key: Id
+
+{excluded}Dependencies:
+  - Sales.Up
+*/
+select {columns} from Sales.Up;
+"""
+
+
+def reporting_view(object_id, dep, *, described="A view.", extra=False):
+    columns = "Id, 2 as Extra" if extra else "Id"
+    return f"""/*
+View ID: {object_id}
+
+Description: {described}
+
+Lineage: ${dep}
+
+Dependencies:
+  - {dep}
+*/
+select {columns} from {dep}
+"""
 
 
 @dataclass(frozen=True)
@@ -180,8 +286,29 @@ NODES = {
     "P": _reporting("P", "views", "shortcuts.yml", data=False),
     "W": _reporting("W", "tables", "Sales.W.sql"),
     "WR": _reporting("WR", "views", "Sales.WR.sql", data=False),
+    "F": Node(
+        f"{SALES}/Files/Raw.F",
+        TARGETS[SALES],
+        "folders",
+        "Raw.F",
+        f"{SALES}/Files/Raw__F.py",
+    ),
+    "FO": Node(
+        f"{STOCK}/Files/Raw.Other",
+        TARGETS[STOCK],
+        "folders",
+        "Raw.Other",
+        f"{STOCK}/Files/Raw__Other.py",
+    ),
+    "FR": _sales("FR"),
+    "Q": _sales("Q", path="Tables/Sales.Q.sql"),
+    "QR": _sales("QR"),
+    "WV": _reporting("WV", "views", "Sales.WV.sql", data=False),
+    "WVR": _reporting("WVR", "views", "Sales.WVR.sql", data=False),
 }
 HELPER_PATH = f"{SALES}/lib/h.py"
+#: Where a Lakehouse shortcut is written, when a kind change makes one.
+SALES_SHORTCUTS = f"{SALES}/shortcuts.py"
 
 
 def project(**edits) -> dict[str, str]:
@@ -189,6 +316,8 @@ def project(**edits) -> dict[str, str]:
 
     files = {
         f"{SALES}/schemas/Sales.yml": "Schema ID: Sales\nDescription: Sales.\n",
+        f"{SALES}/schemas/Raw.yml": "Schema ID: Raw\nDescription: Raw files.\n",
+        f"{STOCK}/schemas/Raw.yml": "Schema ID: Raw\nDescription: Raw files.\n",
         f"{REPORTING}/schemas/Sales.yml": "Schema ID: Sales\nDescription: Sales.\n",
         HELPER_PATH: HELPER,
         NODES["Up"].path: python_table("Sales.Up"),
@@ -206,6 +335,15 @@ def project(**edits) -> dict[str, str]:
         NODES["P"].path: pointer(),
         NODES["W"].path: warehouse_table(),
         NODES["WR"].path: warehouse_view(),
+        NODES["F"].path: folder(),
+        NODES["FO"].path: folder("Raw.Other"),
+        NODES["FR"].path: python_table(
+            "Sales.FR", None, imports="from Files.Raw__F import Raw__F\n"
+        ),
+        NODES["Q"].path: inferred_table(),
+        NODES["QR"].path: python_table("Sales.QR", ["Sales.Q"]),
+        NODES["WV"].path: reporting_view("Sales.WV", "Sales.P"),
+        NODES["WVR"].path: reporting_view("Sales.WVR", "Sales.WV"),
     }
     files.update(edits)
     return files
@@ -214,11 +352,22 @@ def project(**edits) -> dict[str, str]:
 # --- the axes --------------------------------------------------------------------
 
 DIRECTIVES = ("neither", "rebuild", "no_impact", "both")
-STATES = ("metadata", "shape", "reached", "untouched")
+STATES = (
+    "metadata",
+    "comparison",
+    "shape",
+    "to_view",
+    "to_pointer",
+    "reached",
+    "untouched",
+)
 KINDS = (
     "lakehouse_table",
+    "inferred_table",
     "warehouse_table",
+    "folder",
     "view",
+    "warehouse_view",
     "prohibit_rebuild",
     "pointer",
     "helper",
@@ -230,36 +379,103 @@ ROUTES = ("flags", "policy", "bundle")
 #: The node each kind's cells name, and the readers of it whose fate they assert.
 SUBJECT = {
     "lakehouse_table": ("T", ("TR",)),
+    "inferred_table": ("Q", ("QR",)),
     "warehouse_table": ("W", ("WR",)),
+    "folder": ("F", ("FR",)),
     "view": ("V", ("VR",)),
+    "warehouse_view": ("WV", ("WVR",)),
     "prohibit_rebuild": ("G", ("GR",)),
     "pointer": ("P", ("W", "WR")),
     "helper": (None, ("I", "IR")),
     "importer": ("I", ("IR",)),
 }
 
-#: What each state edits before the Build. ``None``: nothing.
+
+def _becomes_view(short, *, dep="Sales.Up"):
+    """The Lakehouse object ``short`` becomes a Spark SQL View of the same name."""
+
+    node = NODES[short]
+    return {
+        node.path: None,
+        f"{SALES}/Tables/{node.name}.sql": sales_view(node.name, dep),
+    }
+
+
+def _becomes_pointer(short, kind="table"):
+    """The Lakehouse object ``short`` becomes a shortcut of the same name."""
+
+    node = NODES[short]
+    return {node.path: None, SALES_SHORTCUTS: sales_pointer(node.name, kind)}
+
+
+#: What each state edits before the Build. ``None`` removes a file.
 EDITS = {
     ("lakehouse_table", "metadata"): {
         NODES["T"].path: python_table("Sales.T", ["Sales.Up"], described="Revised.")
     },
+    ("lakehouse_table", "comparison"): {
+        NODES["T"].path: python_table("Sales.T", ["Sales.Up"], comparison=True)
+    },
     ("lakehouse_table", "shape"): {
         NODES["T"].path: python_table("Sales.T", ["Sales.Up"], key="Key")
     },
+    ("lakehouse_table", "to_view"): _becomes_view("T"),
+    ("lakehouse_table", "to_pointer"): _becomes_pointer("T"),
+    ("inferred_table", "metadata"): {
+        NODES["Q"].path: inferred_table(described="Revised.")
+    },
+    ("inferred_table", "comparison"): {
+        NODES["Q"].path: inferred_table(comparison=True)
+    },
+    ("inferred_table", "shape"): {NODES["Q"].path: inferred_table(extra=True)},
+    ("inferred_table", "to_view"): {NODES["Q"].path: sales_view("Sales.Q")},
+    ("inferred_table", "to_pointer"): _becomes_pointer("Q"),
     ("warehouse_table", "metadata"): {
         NODES["W"].path: warehouse_table(described="Revised.")
     },
+    ("warehouse_table", "comparison"): {
+        NODES["W"].path: warehouse_table(comparison=True)
+    },
     ("warehouse_table", "shape"): {NODES["W"].path: warehouse_table(kind="bigint")},
+    ("warehouse_table", "to_view"): {
+        NODES["W"].path: reporting_view("Sales.W", "Sales.P")
+    },
+    ("warehouse_table", "to_pointer"): {
+        NODES["W"].path: None,
+        NODES["P"].path: pointer(also=("Sales.W",)),
+    },
+    ("folder", "metadata"): {NODES["F"].path: folder(described="Revised.")},
+    ("folder", "to_pointer"): _becomes_pointer("F", "folder"),
     ("view", "metadata"): {NODES["V"].path: spark_view(described="Revised.")},
     ("view", "shape"): {NODES["V"].path: spark_view(extra=True)},
+    ("view", "to_pointer"): _becomes_pointer("V"),
+    ("warehouse_view", "metadata"): {
+        NODES["WV"].path: reporting_view("Sales.WV", "Sales.P", described="Revised.")
+    },
+    ("warehouse_view", "shape"): {
+        NODES["WV"].path: reporting_view("Sales.WV", "Sales.P", extra=True)
+    },
+    ("warehouse_view", "to_pointer"): {
+        NODES["WV"].path: None,
+        NODES["P"].path: pointer(also=("Sales.WV",)),
+    },
     ("prohibit_rebuild", "metadata"): {
         NODES["G"].path: python_table(
             "Sales.G", ["Sales.Up"], protected=True, described="Revised."
         )
     },
-    ("prohibit_rebuild", "shape"): {
-        NODES["G"].path: python_table("Sales.G", ["Sales.Up"], protected=True, key="Key")
+    ("prohibit_rebuild", "comparison"): {
+        NODES["G"].path: python_table(
+            "Sales.G", ["Sales.Up"], protected=True, comparison=True
+        )
     },
+    ("prohibit_rebuild", "shape"): {
+        NODES["G"].path: python_table(
+            "Sales.G", ["Sales.Up"], protected=True, key="Key"
+        )
+    },
+    ("prohibit_rebuild", "to_view"): _becomes_view("G"),
+    ("prohibit_rebuild", "to_pointer"): _becomes_pointer("G"),
     ("pointer", "metadata"): {NODES["P"].path: pointer("Sales.Alt")},
     ("helper", "metadata"): {HELPER_PATH: HELPER + "# revised\n"},
     ("importer", "metadata"): {HELPER_PATH: HELPER + "# revised\n"},
@@ -268,6 +484,7 @@ REACHED = {NODES["Up"].path: python_table("Sales.Up", described="Revised.")}
 
 # Outcomes for the object itself.
 REBUILT = "dropped and rebuilt"
+REPLACED = "dropped and replaced by its new kind"
 IN_PLACE = "updated in place, data kept"
 REDEFINED = "redefined in place"
 HELD = "held"
@@ -280,169 +497,141 @@ DEPLOYED = "deployed"
 
 R, N = True, False  # readers impacted, or not
 
+
+def row(neither, rebuild, no_impact, both):
+    """One (kind, state)'s four directives, each (outcome, readers impacted)."""
+
+    return dict(zip(DIRECTIVES, (neither, rebuild, no_impact, both)))
+
+
+#: A data-holding object's kind change: refused under no_impact alone.
+KIND_CHANGE = row((REPLACED, R), (REPLACED, R), (REFUSED, N), (REPLACED, N))
+#: A data-holding object's own change, as no_impact alone keeps its data.
+KEEPS_DATA = row((REBUILT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N))
+#: A change no plan can see, which Fabric's in-place shape check refuses.
+CHECKED_IN_FABRIC = row((REBUILT, R), (REBUILT, R), (CHECKED, N), (REBUILT, N))
+#: A change the plan refuses from the catalogue: the primary key.
+REFUSED_BY_PLAN = row((REBUILT, R), (REBUILT, R), (REFUSED, N), (REBUILT, N))
+#: Impact from upstream reaches the object.
+REACHED_ROW = row((REBUILT, R), (REBUILT, R), (HELD, N), (REBUILT, N))
+#: Nothing changed: only rebuild does anything.
+UNTOUCHED_ROW = row((UNTOUCHED, N), (REBUILT, R), (UNTOUCHED, N), (REBUILT, N))
+#: A View's own change: it holds no data, so it is redefined.
+VIEW_CHANGE = row((REBUILT, R), (REBUILT, R), (REDEFINED, N), (REBUILT, N))
+
 #: (kind, state) -> {directive: (what happens to it, are its readers impacted)}
 EXPECTED = {
-    ("lakehouse_table", "metadata"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (IN_PLACE, N),
-        "both": (REBUILT, N),
-    },
-    ("lakehouse_table", "shape"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (REFUSED, N),
-        "both": (REBUILT, N),
-    },
-    ("lakehouse_table", "reached"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (HELD, N),
-        "both": (REBUILT, N),
-    },
-    ("lakehouse_table", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (REBUILT, N),
-    },
-    ("warehouse_table", "metadata"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (IN_PLACE, N),
-        "both": (REBUILT, N),
-    },
-    ("warehouse_table", "shape"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (CHECKED, N),
-        "both": (REBUILT, N),
-    },
-    ("warehouse_table", "reached"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (HELD, N),
-        "both": (REBUILT, N),
-    },
-    ("warehouse_table", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (REBUILT, N),
-    },
-    ("view", "metadata"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (REDEFINED, N),
-        "both": (REBUILT, N),
-    },
-    ("view", "shape"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (REDEFINED, N),
-        "both": (REBUILT, N),
-    },
-    ("view", "reached"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (HELD, N),
-        "both": (REBUILT, N),
-    },
-    ("view", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (REBUILT, N),
-    },
-    ("prohibit_rebuild", "metadata"): {
-        "neither": (KEPT, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (IN_PLACE, N),
-        "both": (REBUILT, N),
-    },
-    ("prohibit_rebuild", "shape"): {
-        "neither": (KEPT, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (REFUSED, N),
-        "both": (REBUILT, N),
-    },
-    ("prohibit_rebuild", "reached"): {
-        "neither": (KEPT, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (HELD, N),
-        "both": (REBUILT, N),
-    },
-    ("prohibit_rebuild", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (REBUILT, N),
-    },
-    ("pointer", "metadata"): {
-        "neither": (REPOINTED, R),
-        "rebuild": (REPOINTED, R),
-        "no_impact": (REPOINTED, N),
-        "both": (REPOINTED, N),
-    },
-    ("pointer", "reached"): {
-        "neither": (REPOINTED, R),
-        "rebuild": (REPOINTED, R),
-        "no_impact": (REPOINTED, N),
-        "both": (REPOINTED, N),
-    },
-    ("pointer", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (REPOINTED, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (REPOINTED, N),
-    },
-    ("helper", "metadata"): {
-        "neither": (DEPLOYED, R),
-        "rebuild": (DEPLOYED, R),
-        "no_impact": (DEPLOYED, N),
-        "both": (DEPLOYED, N),
-    },
-    ("helper", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (DEPLOYED, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (DEPLOYED, N),
-    },
-    ("importer", "metadata"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (IN_PLACE, N),
-        "both": (REBUILT, N),
-    },
-    ("importer", "reached"): {
-        "neither": (REBUILT, R),
-        "rebuild": (REBUILT, R),
-        "no_impact": (HELD, N),
-        "both": (REBUILT, N),
-    },
-    ("importer", "untouched"): {
-        "neither": (UNTOUCHED, N),
-        "rebuild": (REBUILT, R),
-        "no_impact": (UNTOUCHED, N),
-        "both": (REBUILT, N),
-    },
+    ("lakehouse_table", "metadata"): KEEPS_DATA,
+    ("lakehouse_table", "comparison"): KEEPS_DATA,
+    ("lakehouse_table", "shape"): REFUSED_BY_PLAN,
+    ("lakehouse_table", "to_view"): KIND_CHANGE,
+    ("lakehouse_table", "to_pointer"): KIND_CHANGE,
+    ("lakehouse_table", "reached"): REACHED_ROW,
+    ("lakehouse_table", "untouched"): UNTOUCHED_ROW,
+    ("inferred_table", "metadata"): KEEPS_DATA,
+    ("inferred_table", "comparison"): KEEPS_DATA,
+    ("inferred_table", "shape"): CHECKED_IN_FABRIC,
+    ("inferred_table", "to_view"): KIND_CHANGE,
+    ("inferred_table", "to_pointer"): KIND_CHANGE,
+    ("inferred_table", "reached"): REACHED_ROW,
+    ("inferred_table", "untouched"): UNTOUCHED_ROW,
+    ("warehouse_table", "metadata"): KEEPS_DATA,
+    ("warehouse_table", "comparison"): KEEPS_DATA,
+    ("warehouse_table", "shape"): CHECKED_IN_FABRIC,
+    ("warehouse_table", "to_view"): KIND_CHANGE,
+    ("warehouse_table", "to_pointer"): KIND_CHANGE,
+    ("warehouse_table", "reached"): REACHED_ROW,
+    ("warehouse_table", "untouched"): UNTOUCHED_ROW,
+    ("folder", "metadata"): KEEPS_DATA,
+    ("folder", "to_pointer"): KIND_CHANGE,
+    ("folder", "untouched"): UNTOUCHED_ROW,
+    ("view", "metadata"): VIEW_CHANGE,
+    ("view", "shape"): VIEW_CHANGE,
+    ("view", "to_pointer"): KIND_CHANGE,
+    ("view", "reached"): REACHED_ROW,
+    ("view", "untouched"): UNTOUCHED_ROW,
+    ("warehouse_view", "metadata"): VIEW_CHANGE,
+    ("warehouse_view", "shape"): VIEW_CHANGE,
+    ("warehouse_view", "to_pointer"): KIND_CHANGE,
+    ("warehouse_view", "reached"): REACHED_ROW,
+    ("warehouse_view", "untouched"): UNTOUCHED_ROW,
+    ("prohibit_rebuild", "metadata"): row(
+        (KEPT, N), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
+    ),
+    ("prohibit_rebuild", "comparison"): row(
+        (KEPT, N), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
+    ),
+    ("prohibit_rebuild", "shape"): row(
+        (KEPT, N), (REBUILT, R), (REFUSED, N), (REBUILT, N)
+    ),
+    ("prohibit_rebuild", "to_view"): KIND_CHANGE,
+    ("prohibit_rebuild", "to_pointer"): KIND_CHANGE,
+    ("prohibit_rebuild", "reached"): row(
+        (KEPT, N), (REBUILT, R), (HELD, N), (REBUILT, N)
+    ),
+    ("prohibit_rebuild", "untouched"): UNTOUCHED_ROW,
+    ("pointer", "metadata"): row(
+        (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
+    ),
+    ("pointer", "reached"): row(
+        (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
+    ),
+    ("pointer", "untouched"): row(
+        (UNTOUCHED, N), (REPOINTED, R), (UNTOUCHED, N), (REPOINTED, N)
+    ),
+    ("helper", "metadata"): row(
+        (DEPLOYED, R), (DEPLOYED, R), (DEPLOYED, N), (DEPLOYED, N)
+    ),
+    ("helper", "untouched"): row(
+        (UNTOUCHED, N), (DEPLOYED, R), (UNTOUCHED, N), (DEPLOYED, N)
+    ),
+    ("importer", "metadata"): KEEPS_DATA,
+    ("importer", "reached"): REACHED_ROW,
+    ("importer", "untouched"): UNTOUCHED_ROW,
 }
 
 #: Cells that cannot occur, and why.
+_NO_ROWS = "it holds no rows of its own, so it has no comparison columns"
 NOT_APPLICABLE = {
+    ("folder", "comparison"): (
+        "a Folder keeps files, not rows, so it has no comparison columns"
+    ),
+    ("folder", "shape"): (
+        "a Folder has no physical shape to change: its files are kept as they are"
+    ),
+    ("folder", "to_view"): "a Folder lives in Files, where no View can stand",
+    ("folder", "reached"): (
+        "a Folder reads no managed object, so no impact can reach it"
+    ),
+    ("view", "comparison"): f"a View is never loaded: {_NO_ROWS}",
+    ("view", "to_view"): "it is already a View",
+    ("warehouse_view", "comparison"): f"a View is never loaded: {_NO_ROWS}",
+    ("warehouse_view", "to_view"): "it is already a View",
+    ("pointer", "comparison"): f"a pointer is never loaded: {_NO_ROWS}",
     ("pointer", "shape"): (
         "a pointer has no shape of its own: it presents its source's, so its "
         "only change is where it points (the metadata row)"
     ),
+    ("pointer", "to_view"): (
+        "a pointer holds no data of its own, so its kind is not what no_impact "
+        "keeps; replacing it follows the ordinary rules"
+    ),
+    ("pointer", "to_pointer"): "it is already a pointer",
+    ("helper", "comparison"): "a lib/ helper is Python code with no rows",
     ("helper", "shape"): "a lib/ helper is Python code with no physical shape",
+    ("helper", "to_view"): "a lib/ helper is Python code, never a View",
+    ("helper", "to_pointer"): "a lib/ helper is Python code, never a pointer",
     ("helper", "reached"): (
         "a lib/ helper is no graph node, so no impact reaches it; it changes "
         "only when its own bytes do"
     ),
-    ("importer", "shape"): (
-        "an importer's own shape change is a change to its own document, the "
-        "lakehouse_table row; here the change is the helper it runs"
-    ),
+    **{
+        ("importer", state): (
+            "an importer's own document change is the lakehouse_table row; here "
+            "the change is the helper it runs"
+        )
+        for state in ("comparison", "shape", "to_view", "to_pointer")
+    },
     **{
         ("semantic_model", state): (
             "rebuild and no_impact cannot name a semantic model: every Build "
@@ -566,12 +755,15 @@ def flags(cell: Cell) -> list[str]:
 
 
 def run(life, cell: Cell, tmp_path, *, fail=None):
-    """Build the cell through its route; the step that changed the estate."""
+    """Build the cell through its route; the step that changed the estate.
+
+    Only ``rebuild`` can need confirmation, so the command line says ``--yes``
+    for it alone: any other cell that asked would be refused.
+    """
 
     if cell.route == "flags":
-        return life.build(
-            cli=[*flags(cell), "--non-interactive", "--yes"], fail=fail
-        )
+        granted = ["--yes"] if cell.directive in ("rebuild", "both") else []
+        return life.build(cli=[*flags(cell), "--non-interactive", *granted], fail=fail)
     given = options(cell, tmp_path)
     if cell.route == "policy":
         return life.build(answer=True, fail=fail, **given)
@@ -582,7 +774,9 @@ def run(life, cell: Cell, tmp_path, *, fail=None):
     if written.error is not None:
         return written
     assert bundle.exists()
-    return life.install(bundle, fail=fail)
+    installed = life.install(bundle, fail=fail)
+    installed.asked = written.asked + installed.asked
+    return installed
 
 
 def failed(step) -> str | None:
@@ -608,7 +802,7 @@ def expected_reason(cell: Cell, outcome: str) -> str | None:
         return cut
     if outcome == KEPT:
         return "Prohibit rebuild"
-    if outcome in (REBUILT, REPOINTED):
+    if outcome in (REBUILT, REPLACED, REPOINTED):
         if cell.state == "reached" and cell.directive == "no_impact":
             return cut
         if cell.directive in ("rebuild", "both"):
@@ -635,12 +829,18 @@ def said(effect: dict) -> str:
     return " ".join(filter(None, (effect.get("reason"), effect.get("detail"))))
 
 
+def assert_refusal(message: str | None, cell: Cell) -> None:
+    assert message is not None and "cannot be updated in place" in message
+    assert "rebuild" in message and named(cell) in message
+    if cell.state in ("to_view", "to_pointer"):
+        assert "would become a" in message, message
+
+
 def assert_dry_run(life, cell, tmp_path, outcome, readers_impacted):
     preview = life.build(dry_run=True, **options(cell, tmp_path))
     subject, readers = SUBJECT[cell.kind]
     if outcome == REFUSED:
-        assert preview.error is not None, "the dry run planned a refused cell"
-        assert "cannot be updated in place" in str(preview.error)
+        assert_refusal(failed(preview), cell)
         return
     assert preview.error is None, preview.error
     text = str(preview.result)
@@ -660,6 +860,8 @@ def assert_dry_run(life, cell, tmp_path, outcome, readers_impacted):
                 e["consequence"] == "updated" and e["detail"] == "content kept"
                 for e in own
             ), own
+        if outcome == REPLACED and NODES[subject].data:
+            assert any(e["consequence"] == "dropped_data" for e in own), own
         if outcome == UNTOUCHED:
             assert not own, own
     if cell.kind == "helper" and outcome == DEPLOYED and not readers_impacted:
@@ -697,6 +899,22 @@ def assert_rebuilt(life, before, short, step):
         assert result == "pending" and is_sentinel(bookmark), short
 
 
+def assert_replaced(life, before, short, step):
+    """Its data is dropped, and it is certified again as its new kind."""
+
+    node = NODES[short]
+    row, _status, _content = before[short]
+    now = life.registered(node.identity)
+    assert now is not None, f"{short} is no longer certified"
+    assert now["build_datetime"] != row["build_datetime"], f"{short} was not replaced"
+    assert now["object_type"] != row["object_type"] or now.get(
+        "object_role"
+    ) != row.get("object_role"), (row, now)
+    if node.data:
+        assert f"{node.target}:{node.name}" in step.dropped, step.dropped
+        assert life.content(node.target, node.area, node.name) != "loaded", short
+
+
 def assert_data_kept(life, before, short):
     node = NODES[short]
     _row, status, content = before[short]
@@ -712,12 +930,25 @@ def assert_untouched(life, before, short):
     assert life.content(node.target, node.area, node.name) == content, short
 
 
+def runtime_actions(step, short) -> list[str]:
+    """The procedure or module actions deployed for one object."""
+
+    name = NODES[short].name
+    spelled = (name, name.replace(".", "__"))
+    return [
+        call
+        for call in step.calls
+        if call.startswith("runtime-") and any(s in call for s in spelled)
+    ]
+
+
 def assert_settled(life):
+    """The next ordinary Build plans nothing: no object, procedure or module."""
+
     step = life.build(dry_run=True)
     assert step.error is None, step.error
-    built = {str(identity) for identity in step.selection.selected_for_build}
-    authored = {node.identity for node in NODES.values()}
-    assert not built & authored, sorted(built & authored)
+    assert not step.selection.selected_for_build, step.selection.selected_for_build
+    assert not step.selection.selected_for_drop, step.selection.selected_for_drop
 
 
 @weaver_test()
@@ -741,9 +972,7 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
     step = run(life, cell, tmp_path, fail=fail)
 
     if outcome == REFUSED:
-        message = failed(step)
-        assert message is not None and "cannot be updated in place" in message
-        assert "rebuild" in message and named(cell) in message
+        assert_refusal(failed(step), cell)
         assert not step.calls, step.calls
         assert snapshot(life) == before
         return
@@ -759,9 +988,13 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
     message = failed(step)
     assert message is None, message
     assert step.result.succeeded, step.statuses
+    if cell.directive in ("neither", "no_impact"):
+        assert not step.asked, step.asked
 
     if outcome == REBUILT:
         assert_rebuilt(life, before, subject, step)
+    elif outcome == REPLACED:
+        assert_replaced(life, before, subject, step)
     elif outcome == REDEFINED:
         node = NODES[subject]
         row = life.registered(node.identity)
@@ -777,11 +1010,16 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
             assert row["signature"] != before[subject][0]["signature"], (
                 "the new definition is certified"
             )
+            # Nothing was built, so its build datetime stays.
+            assert row["build_datetime"] == before[subject][0]["build_datetime"]
         assert f"{node.target}:{node.name}" not in step.dropped
         slug = node.identity.replace("/", "--")
         assert not any(c == f"object-{slug}" for c in step.calls), step.calls
         if node.area == "tables" and cell.kind != "importer":
             assert f"verify-{slug}" in step.calls, step.calls
+        if cell.state == "comparison":
+            # The production change: the procedure or module that compares.
+            assert runtime_actions(step, subject), step.calls
     elif outcome in (HELD, UNTOUCHED) and subject is not None:
         assert_untouched(life, before, subject)
     elif outcome == UNTOUCHED:
@@ -805,3 +1043,149 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
         else:
             assert_untouched(life, before, reader)
     assert_settled(life)
+
+
+# --- what waits on the in-place checks -------------------------------------------
+
+
+def _two_in_place(life):
+    """Sales.T and Sales.W each change only how they compare, both in place."""
+
+    life.edit(*next(iter(EDITS[("lakehouse_table", "comparison")].items())))
+    life.edit(*next(iter(EDITS[("warehouse_table", "comparison")].items())))
+    return {"no_impact": [NODES["T"].name, NODES["W"].name]}
+
+
+@weaver_test()
+@pytest.mark.parametrize("refused", ["T", "W"])
+def test_one_refused_check_stops_every_other_action(life, refused):
+    """Each Table's procedure or module waits for every check, not its own."""
+
+    directives = _two_in_place(life)
+    before = snapshot(life)
+    slug = NODES[refused].identity.replace("/", "--")
+    step = life.build(fail=lambda action: action == f"verify-{slug}", **directives)
+    assert not step.result.succeeded
+    # Only the checks themselves ran; neither procedure nor module deployed.
+    assert step.calls and all(c.startswith("verify-") for c in step.calls), step.calls
+    assert snapshot(life) == before
+
+
+def _ancestors(actions, action_id) -> set[str]:
+    found, pending = set(), [action_id]
+    while pending:
+        for edge in actions[pending.pop()].depends_on:
+            if edge not in found:
+                found.add(edge)
+                pending.append(edge)
+    return found
+
+
+@weaver_test()
+def test_every_action_waits_for_every_check_and_decertification(life):
+    step = life.build(dry_run=True, **_two_in_place(life))
+    assert step.error is None, step.error
+    actions = {
+        action.id: action
+        for sequence in step.plan.sequences
+        for batch in sequence.batches
+        for action in batch.actions
+    }
+    checks = {a for a in actions if a.startswith("verify-")}
+    assert len(checks) == 2, sorted(actions)
+    assert "catalogue-before-build" in actions
+    runtime = [a for a in actions if a.startswith("runtime-")]
+    assert len(runtime) >= 2, sorted(actions)
+    for action_id in actions:
+        if action_id in checks:
+            assert not actions[action_id].depends_on
+            continue
+        waits = _ancestors(actions, action_id)
+        assert checks <= waits, (action_id, sorted(waits))
+        if action_id != "catalogue-before-build":
+            assert "catalogue-before-build" in waits, (action_id, sorted(waits))
+
+
+@weaver_test()
+def test_a_plan_that_would_drop_no_impact_data_fails_before_any_work(life, monkeypatch):
+    """The planner's own invariant: if selection ever let a no_impact object
+    through to a drop, the Build refuses before anything runs."""
+
+    import weaver.build_bundle.incremental as incremental
+
+    life.edit(*next(iter(EDITS[("lakehouse_table", "metadata")].items())))
+    monkeypatch.setattr(incremental, "updated_in_place", lambda *a, **k: (set(), set()))
+    before = snapshot(life)
+    step = life.build(no_impact=[NODES["T"].name])
+    assert step.error is not None
+    assert "defect in Weaver" in str(step.error), step.error
+    assert NODES["T"].identity in str(step.error)
+    assert not step.calls, step.calls
+    assert snapshot(life) == before
+
+
+# --- what the Build and the command line say -----------------------------------------
+
+
+@weaver_test()
+def test_the_install_selection_counts_what_is_updated_and_redefined_in_place(
+    life, tmp_path
+):
+    directives = _two_in_place(life)
+    life.edit(*next(iter(EDITS[("view", "metadata")].items())))
+    directives["no_impact"].append(NODES["V"].name)
+    step = life.build(**directives)
+    assert step.error is None and step.result.succeeded, step.statuses
+    lines = [" ".join(line.split()) for line in step.reported]
+    # Sales holds T in place and redefines V; Reporting holds W in place.
+    assert lines.count("updated in place 1") == 2, step.reported
+    assert lines.count("redefined in place 1") == 1, step.reported
+
+    life.edit(*next(iter(EDITS[("lakehouse_table", "metadata")].items())))
+    life.edit(NODES["V"].path, spark_view(described="Revised again."))
+    shown = life.build(
+        cli=[
+            "--bundle-only",
+            f"--bundle-path={tmp_path / 'bundle'}",
+            "--no-impact",
+            NODES["T"].name,
+            "--no-impact",
+            NODES["V"].name,
+        ]
+    )
+    assert shown.cli["code"] == 0, shown.cli
+    printed = [" ".join(line.split()) for line in shown.cli["stdout"].splitlines()]
+    assert "updated in place 1" in printed, printed
+    assert "redefined in place 1" in printed, printed
+
+
+@weaver_test()
+def test_the_command_line_help_states_the_four_rows():
+    """``--no-impact`` and ``--build-policy`` say what each directive does."""
+
+    import importlib
+
+    parser = importlib.import_module("weaver_cli.main").build_parser()
+    build = next(
+        action
+        for action in parser._subparsers._group_actions[0].choices.values()
+        if action.prog.endswith(" build")
+    )
+    helps = {
+        option: " ".join(action.help.split())
+        for action in build._actions
+        for option in action.option_strings
+    }
+    no_impact = helps["--no-impact"]
+    for said_ in (
+        "Neither: rebuilt if changed, full impact.",
+        "--rebuild: dropped and rebuilt, full impact.",
+        "--no-impact: updated in place, data kept, no impact.",
+        "Both: dropped and rebuilt, no impact.",
+        "A change to its physical shape or its kind is refused before any work",
+        "A View is redefined in place.",
+    ):
+        assert said_ in no_impact, (said_, no_impact)
+    policy = helps["--build-policy"]
+    assert "no_impact alone updates a changed object in place" in policy, policy
+    assert "rebuild drops and rebuilds" in policy, policy

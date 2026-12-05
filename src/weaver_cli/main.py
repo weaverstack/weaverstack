@@ -591,7 +591,8 @@ def build_parser() -> argparse.ArgumentParser:
             "kept as installed. One that changed itself is updated in place: "
             "its data, Bookmark and LoadStatus stay, and its catalogue entries, "
             "load procedure or module are brought up to the new document. A "
-            "change to its physical shape is refused before any work; add it to "
+            "change to its physical shape or its kind is refused before any "
+            "work; add it to "
             "--rebuild as well to drop and rebuild it without rebuilding its "
             "readers. A View is redefined in place. A helper named here is still "
             "deployed, and the objects importing it keep their data. Other paths "
@@ -2753,6 +2754,10 @@ def _print_build(result) -> None:
         print("Bundle prepared")
         print(f"  selected for build    {len(selection.selected_for_build):>4}")
         print(f"  selected for removal  {len(selection.selected_for_drop):>4}")
+        if selection.in_place:
+            print(f"  updated in place      {len(selection.in_place):>4}")
+        if selection.redefined:
+            print(f"  redefined in place    {len(selection.redefined):>4}")
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")

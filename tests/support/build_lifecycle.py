@@ -515,7 +515,11 @@ class Lifecycle:
                 current[table.name] = [dict(row) for row in tables.get(table.name, ())]
             for row in tables.get(REGISTRY.name, ()):
                 if _identity_text(row) in published:
-                    self._merge(REGISTRY, {**row, "build_datetime": instant})
+                    # Publication columns are insert-only (catalogue.render):
+                    # a row that was never withdrawn keeps its build datetime.
+                    held = self.registered(_identity_text(row))
+                    stamp = instant if held is None else held.get("build_datetime")
+                    self._merge(REGISTRY, {**row, "build_datetime": stamp})
 
     # --- between Builds -------------------------------------------------------------
 

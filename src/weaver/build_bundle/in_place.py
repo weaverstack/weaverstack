@@ -24,9 +24,13 @@ before any work when this Build also rebuilds something that query reads:
 build that first, then update the Table in place.
 
 A Delta Table's check compares column names, order and types, partitioning
-and the Delta protocol minima. A Warehouse table's check creates the table
-the document would create beside it, compares every column's name, order,
-type, length, precision, scale, nullability and identity, and drops it.
+and the Delta protocol minima. It does not compare a column's nullability:
+``DESCRIBE TABLE`` does not report it. What decides nullability in a Delta
+Table Weaver creates is its primary key and Not null list, which the plan
+compares from ``_.TableDictionary`` before any work. A Warehouse table's
+check creates the table the document would create in Weaver's ``_`` schema,
+compares each column's name, order, type, maximum length, precision, scale,
+nullability, identity and collation in ``sys.columns``, and drops it.
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ import json
 
 from ..declaration.metadata import FOLDER, TABLE
 from ..errors import BuildError
-from .dependencies import PREPARED, object_key
+from .dependencies import PREPARED
 from .documents import _slug
 from .models import BuildBatch, InstallAction
 from .payloads import sha256_hex
@@ -74,6 +78,7 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
     from ..catalogue.claims import catalogue_columns
     from ..catalogue.projection import project_item_catalogue
     from ..catalogue.tables import TABLE_DICTIONARY
+    from .incremental import shortcut_destinations
     from .policy import NO_IMPACT
 
     refused = []
@@ -82,14 +87,19 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
         str(identity)
         for identity in (*selection.selected_for_drop, *selection.impact.new)
     }
+    pointers = shortcut_destinations(repository)
     for identity in selection.in_place:
-        source = repository.source_documents[identity]
+        source = repository.source_documents.get(identity)
         installed = inventories[identity.item].physical_type(identity)
-        wanted = "folder" if source.kind == FOLDER else "table"
+        wanted = new_kind(source, pointer=identity in pointers)
         label = selection.directives.label(identity, NO_IMPACT)
         if installed != wanted:
             refused.append(
-                (identity, label, f"it is installed as a {installed}, not a {wanted}")
+                (
+                    identity,
+                    label,
+                    f"it is installed as a {installed} and would become a {wanted}",
+                )
             )
             continue
         if source.kind != TABLE:
@@ -130,7 +140,11 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
         )
         if current is None or desired is None:
             refused.append(
-                (identity, label, "the catalogue holds no record of its installed shape")
+                (
+                    identity,
+                    label,
+                    "the catalogue holds no record of its installed shape",
+                )
             )
             continue
         differences = [
@@ -153,12 +167,24 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
         )
 
 
+def new_kind(source, *, pointer: bool) -> str:
+    """What the new document makes of an object: a pointer, folder, view or table."""
+
+    from ..declaration.metadata import VIEW
+
+    if pointer or source is None:
+        return "shortcut"
+    if source.kind == FOLDER:
+        return "folder"
+    return "view" if source.kind == VIEW else "table"
+
+
 def verify_stage(repository, identities, *, item, target) -> PlannedStage | None:
     """The shape checks that run before anything else in the plan.
 
-    Each needs nothing and provides :data:`VERIFIED` and ``PREPARED``, which
-    every other root waits for, and the Table's object key, which its
-    procedure or module waits for.
+    Each needs nothing and provides :data:`VERIFIED` and ``PREPARED``. Every
+    other root waits for both, so every other action in the plan, procedures
+    and modules included, waits for every check and for decertification.
     """
 
     tables = sorted(
@@ -204,7 +230,11 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
         )
         actions.append(action)
         payloads[filename] = content
-        provides[action.id] = (VERIFIED, PREPARED, object_key(identity))
+        # Only the preparation keys: an action that needs this one alone would
+        # skip every other check and decertification. Nothing here provides
+        # the Table's object key, so its procedure or module waits on PREPARED
+        # like every other root, and so on every check.
+        provides[action.id] = (VERIFIED, PREPARED)
         requires[action.id] = ()
     return PlannedStage(
         phase=BUILD,
@@ -222,18 +252,33 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
     )
 
 
+def scratch_table(document) -> str:
+    """Where the Warehouse check creates the table the document would create.
+
+    In Weaver's own ``_`` schema, beside the load procedures, so the check
+    only ever drops a table Weaver made. The name hashes the object's, so it
+    stays well inside T-SQL's 128-character limit however long that is.
+    """
+
+    from ..etl import ETL_SCHEMA
+
+    digest = sha256_hex(document.qualified.casefold().encode("utf-8"))[:16]
+    return f"{ETL_SCHEMA}.weaver_shape_{digest}"
+
+
 def warehouse_shape_check(source) -> str:
     """A T-SQL script that fails when the document would create another shape.
 
-    It creates the table the document would create, under a name beside the
-    installed one, compares the two in ``sys.columns`` and drops it again.
+    It creates the table the document would create in Weaver's ``_`` schema
+    (:func:`scratch_table`), compares the two in ``sys.columns`` and drops it
+    again.
     """
 
     from ..declaration.tsql_ddl import _quote_multipart, generate_tsql_table_script
+    from ..etl import ETL_SCHEMA
 
     document = source.document
-    schema, name = document.object_id.schema, document.object_id.object
-    scratch = f"{schema}.{name}__weaver_shape"
+    scratch = scratch_table(document)
     quoted_scratch = _quote_multipart(scratch)
     quoted_target = _quote_multipart(document.qualified)
     create = generate_tsql_table_script(document, source.sql_body or "", target=scratch)
@@ -245,7 +290,8 @@ def warehouse_shape_check(source) -> str:
         return (
             "    select c.column_id, c.name, c.user_type_id,"
             " type_name(c.user_type_id) as type_name,\n"
-            "        c.max_length, c.[precision], c.scale, c.is_nullable, c.is_identity\n"
+            "        c.max_length, c.[precision], c.scale, c.is_nullable, c.is_identity,\n"
+            "        c.collation_name\n"
             "    from sys.columns as c\n"
             f"    where c.[object_id] = object_id({literal(quoted)})"
         )
@@ -256,7 +302,8 @@ def warehouse_shape_check(source) -> str:
             f"{alias}.name, N' ', {alias}.type_name, N'(', {alias}.max_length, N',', "
             f"{alias}.[precision], N',', {alias}.scale, N')', "
             f"case when {alias}.is_nullable = 1 then N' null' else N' not null' end, "
-            f"case when {alias}.is_identity = 1 then N' identity' else N'' end) end"
+            f"case when {alias}.is_identity = 1 then N' identity' else N'' end, "
+            f"coalesce(N' collate ' + {alias}.collation_name, N'')) end"
         )
 
     subject = literal(
@@ -266,6 +313,8 @@ def warehouse_shape_check(source) -> str:
     remedy = literal(f". {REMEDY}.")
     return f"""/* weaver generated in-place shape check. */
 set nocount on;
+
+if schema_id(N'{ETL_SCHEMA}') is null exec(N'create schema [{ETL_SCHEMA}]');
 
 drop table if exists {quoted_scratch};
 
@@ -282,7 +331,7 @@ installed as (
 select @weaver_shape_error = string_agg(
         convert(nvarchar(max), concat(
             N'column ', coalesce(w.column_id, i.column_id), N' is ',
-            {described('i')}, N' and would be ', {described('w')}
+            {described("i")}, N' and would be ', {described("w")}
         )),
         N'; '
     ) within group (order by coalesce(w.column_id, i.column_id))
@@ -296,7 +345,9 @@ where w.column_id is null
     or w.[precision] <> i.[precision]
     or w.scale <> i.scale
     or w.is_nullable <> i.is_nullable
-    or w.is_identity <> i.is_identity;
+    or w.is_identity <> i.is_identity
+    or coalesce(w.collation_name, N'') <> coalesce(i.collation_name, N'')
+        collate Latin1_General_BIN2;
 
 drop table if exists {quoted_scratch};
 
@@ -394,3 +445,61 @@ def shape_differences(wanted, installed, detail, declared=None) -> list[str]:
         if asked is not None and have is not None and int(have) < int(asked):
             differences.append(f"Delta {key} is {have} and would be {asked}")
     return differences
+
+
+def refuse_data_loss(
+    selection, *, registered, mirrored, inventories, target_by_item, effects, changes
+) -> None:
+    """Fail, before any work, a plan that drops data ``no_impact`` alone keeps.
+
+    An object ``no_impact`` names and ``rebuild`` does not keeps its data,
+    whatever path the planner took. Every installed table or folder holding
+    its own data is checked against the plan's effects and the physical
+    changes its actions declare; one dropped or removed is a defect in
+    Weaver, never a plan to carry out.
+    """
+
+    from ..dry_run import DROPPED_DATA, PRUNED
+    from .effects import DATA_LOST
+    from .incremental import installed_as_pointer
+
+    named = set(selection.directives.no_impact) - set(selection.directives.rebuild)
+    kept = {}
+    for identity in named:
+        inventory = inventories.get(identity.item)
+        target = target_by_item.get(identity.item)
+        if inventory is None or target is None:
+            continue
+        installed = inventory.physical_type(identity)
+        if installed not in ("table", "folder") or installed_as_pointer(
+            registered, set(mirrored), identity
+        ):
+            continue
+        kept[(target.id, installed, identity.object_id.qualified.casefold())] = identity
+    if not kept:
+        return
+    lost = set()
+    for effect in effects:
+        if effect.consequence == DROPPED_DATA or (
+            effect.consequence == PRUNED and DATA_LOST in (effect.detail or "")
+        ):
+            kind = "folder" if effect.kind == "folder" else "table"
+            found = kept.get((effect.target_id, kind, effect.name.casefold()))
+            if found is not None:
+                lost.add(found)
+    for target_id, listed in changes.items():
+        for change in listed:
+            if change.effect != "remove" or change.object_kind not in (
+                "table",
+                "folder",
+            ):
+                continue
+            found = kept.get((target_id, change.object_kind, change.name.casefold()))
+            if found is not None:
+                lost.add(found)
+    if lost:
+        raise BuildError(
+            "Weaver planned to drop the data of objects named only in no_impact, "
+            "which keeps their data. This is a defect in Weaver; nothing was "
+            "changed: " + ", ".join(sorted(map(str, lost)))
+        )

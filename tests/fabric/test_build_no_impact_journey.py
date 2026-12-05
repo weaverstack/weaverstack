@@ -9,6 +9,11 @@ loaded. Then, in sequence:
                 Delta history and the Warehouse object stay, the procedure and
                 module are the new ones, the readers are untouched, the next
                 Build is a no-op, and a load compares by the new key
+    one refused the Lakehouse Table changes a column's type and the Warehouse
+                table only its comparison key, both under no_impact: the
+                Lakehouse check refuses, and the Warehouse procedure, the
+                catalogue and the Registry stay as they were, because every
+                action waits for every check
     refused     both change a column's type under no_impact: Fabric's in-place
                 check refuses before any work, naming the column, and nothing
                 changes
@@ -128,7 +133,9 @@ select Id from {SCHEMA}.House
 """
 
 
-def write_repository(root: Path, **options) -> Path:
+def write_repository(root: Path, *, house=None, **options) -> Path:
+    """Write both items; ``house`` overrides ``options`` for the Warehouse table."""
+
     lake_options = dict(options)
     for kind, item in (("Lakehouse", LAKE), ("Warehouse", HOUSE)):
         schema = root / kind / item.split("/")[1] / "schemas" / f"{SCHEMA}.yml"
@@ -142,7 +149,7 @@ def write_repository(root: Path, **options) -> Path:
     (tables / f"{SCHEMA}__Lake.py").write_text(_lake(**lake_options), "utf-8")
     (tables / f"{SCHEMA}__LakeReader.py").write_text(_lake_reader(), "utf-8")
     house = root / "Warehouse" / HOUSE.split("/")[1]
-    house_options = dict(options)
+    house_options = {**options, **(house or {})}
     if house_options.get("amount") == "string":
         house_options["amount"] = "varchar(32)"
     (house / f"{SCHEMA}.House.sql").write_text(_house(**house_options), "utf-8")
@@ -182,7 +189,9 @@ class Estate:
         )
 
     def build(self, root: Path, **options):
-        return weaver.build(str(root), items=self.items, session=self.session, **options)
+        return weaver.build(
+            str(root), items=self.items, session=self.session, **options
+        )
 
     def load(self):
         report = weaver.load([LAKE, HOUSE], session=self.session)
@@ -211,6 +220,11 @@ class Estate:
             "select m.definition from sys.sql_modules as m "
             f"where m.[object_id] = object_id('[_].[Load {SCHEMA}.House]')"
         )
+        dictionary = self.session.query_tsql(
+            "select * from [_].[TableDictionary] where [Item name] in (?, ?)",
+            target=WarehouseTarget(ItemRef(self.catalogue)),
+            parameters=[LAKE.split("/")[1], HOUSE.split("/")[1]],
+        )
         registry = self.session.query_tsql(
             "select [Item name] as item, [Schema name] as s, [Object name] as o, "
             "[Object role] as role, [Signature] as signature, "
@@ -225,6 +239,9 @@ class Estate:
             "house_rows": [(r["Id"], r["Amount"], r["Note"]) for r in house_rows],
             "house_object": tuple(house_object[0].values()) if house_object else None,
             "procedure": procedure[0]["definition"] if procedure else None,
+            "dictionary": sorted(
+                tuple(sorted((k, str(v)) for k, v in row.items())) for row in dictionary
+            ),
             "registry": {
                 (row["item"], row["s"], row["o"]): (row["signature"], row["built"])
                 for row in registry
@@ -293,6 +310,22 @@ def journey(
     estate.seed(AGAIN)
     found["load"] = estate.load()
     found["loaded"] = estate.observe()
+
+    # One refused: the Lakehouse Table's type changes, the Warehouse table's
+    # comparison key alone does.
+    write_repository(
+        root,
+        exclusions=True,
+        amount="string",
+        house={"exclusions": False, "amount": "bigint"},
+    )
+    try:
+        found["one_refused_build"] = estate.build(root, no_impact=[CUT])
+        found["one_refused_error"] = None
+    except Exception as error:  # noqa: BLE001 - the test reads it
+        found["one_refused_build"] = None
+        found["one_refused_error"] = error
+    found["one_refused"] = estate.observe()
 
     # Refused: a column's type changes.
     write_repository(root, exclusions=True, amount="string")
@@ -398,6 +431,23 @@ def test_a_load_compares_by_the_new_key(journey):
     house = {row[0]: row for row in loaded["house_rows"]}
     assert lake["a"][2] == house["a"][2] == "renamed"  # Note alone is not compared
     assert lake["b"][1] == house["b"][1] == 21
+
+
+@weaver_test(integration=True)
+def test_one_refused_check_leaves_the_other_tables_procedure_alone(journey):
+    """The Warehouse table's own check passes, but its new procedure waits for
+    every check, so the Lakehouse refusal leaves it, the catalogue and the
+    Registry as they were."""
+
+    build, error = journey["one_refused_build"], journey["one_refused_error"]
+    message = str(error) if error is not None else repr(build)
+    assert error is not None or not build.succeeded
+    assert "cannot be updated in place" in message and "Amount" in message, message
+    before, after = journey["loaded"], journey["one_refused"]
+    assert after["procedure"] == before["procedure"]
+    assert after["dictionary"] == before["dictionary"]
+    assert after["registry"] == before["registry"]
+    assert after == before
 
 
 @weaver_test(integration=True)

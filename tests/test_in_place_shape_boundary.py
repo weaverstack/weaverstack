@@ -13,6 +13,7 @@ from support.weaver_test import weaver_test
 from weaver.build_bundle.in_place import (
     SHAPE_ERROR,
     describe_shape,
+    scratch_table,
     shape_differences,
     warehouse_shape_check,
 )
@@ -101,11 +102,39 @@ def test_the_warehouse_check_creates_beside_compares_and_drops():
         "Warehouse",
     )
     script = warehouse_shape_check(source)
-    assert script.count("drop table if exists [Sales].[Order__weaver_shape]") == 2
-    assert "create table [Sales].[Order__weaver_shape]" in script
+    scratch = scratch_table(source.document)
+    # In Weaver's own schema, so the check drops only what it created.
+    assert scratch.startswith("_.weaver_shape_")
+    quoted = "[_].[" + scratch.removeprefix("_.") + "]"
+    assert script.count(f"drop table if exists {quoted}") == 2
+    assert f"create table {quoted}" in script
+    assert "c.collation_name" in script
     assert "object_id(N'[Sales].[Order]')" in script
     assert f"throw {SHAPE_ERROR}" in script
     assert "add it to rebuild".lower() in script.lower()
     # The installed table is never created, altered or dropped.
     assert "create table [Sales].[Order]" not in script
     assert "drop table if exists [Sales].[Order];" not in script
+
+
+@weaver_test()
+def test_the_scratch_table_name_stays_short_for_any_object_name():
+    long = "O" * 128
+    source = read_source_document(
+        f"Sales.{long}.sql",
+        (
+            f"/*\nTable ID: Sales.{long}\n\nDescription: Long.\n\nLineage: A file.\n\n"
+            "Dependencies: []\n\nPrimary key: Id\n*/\nselect cast(1 as int) as Id\n"
+        ).encode(),
+        "Warehouse",
+    )
+    scratch = scratch_table(source.document)
+    assert len(scratch.split(".")[1]) <= 128 and len(scratch) < 40
+    assert scratch != scratch_table(
+        read_source_document(
+            "Sales.Order.sql",
+            b"/*\nTable ID: Sales.Order\n\nDescription: Orders.\n\nLineage: A file."
+            b"\n\nDependencies: []\n\nPrimary key: Id\n*/\nselect cast(1 as int) as Id\n",
+            "Warehouse",
+        ).document
+    )

@@ -788,10 +788,14 @@ def select_build(
         directives,
         registered=registered,
         mirrored=mirrored,
+        physical_types=physical_types,
     )
     prohibited = (set(impact.impacted) & guarded) - requested - in_place
     relinked = relinked_pointers(
-        repository, impact, no_impact=directives.no_impact, selected=selected
+        repository,
+        impact,
+        no_impact=set(directives.no_impact) - in_place - redefined,
+        selected=selected,
     )
     if relinked:
         origins = dict(impact.origins)
@@ -835,33 +839,50 @@ def select_build(
 
 
 def updated_in_place(
-    repository, impact: Impact, directives: BuildDirectives, *, registered, mirrored
+    repository,
+    impact: Impact,
+    directives: BuildDirectives,
+    *,
+    registered,
+    mirrored,
+    physical_types,
 ) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId]]:
     """The changed objects a ``no_impact`` instruction alone updates in place.
 
-    ``no_impact`` says a change touches metadata and procedures, not data. An
-    installed Table or Folder that changed, or runs a ``lib/`` helper that did,
-    and that ``no_impact`` names and ``rebuild`` does not, keeps its data: the
-    first set. A View named the same way has no data to keep, so its
-    definition is replaced: the second. A pointer, or a borrowed mirror, holds
-    no data of its own and is left to the ordinary rules.
+    ``no_impact`` says a change touches metadata and procedures, not data, so
+    what is installed decides, not what the new document asks for. An
+    installed Table or Folder that changed, or runs a ``lib/`` helper that
+    did, and that ``no_impact`` names and ``rebuild`` does not, keeps its
+    data: the first set. So does any installed object the new document turns
+    into another kind, a View or a pointer included, which
+    :func:`~weaver.build_bundle.in_place.refuse_shape_changes` then refuses
+    before any work: it is never redefined or replaced. An installed View
+    that stays a View has no data to keep, so its definition is replaced: the
+    second set. An installed pointer, or a borrowed mirror, holds no data of
+    its own and is left to the ordinary rules, as is an object not installed
+    and a ``lib/`` helper, which is deployed.
     """
 
-    from ..declaration.metadata import FOLDER, TABLE, VIEW
+    from ..declaration.metadata import VIEW
 
     named = set(directives.no_impact) - set(directives.rebuild)
     candidates = (set(impact.changed) | set(impact.imported)) & named
+    mirrored = set(mirrored)
     data, views = set(), set()
     for identity in candidates:
         source = repository.source_documents.get(identity)
-        if source is None or source.is_validation:
+        if source is not None and source.is_validation:
             continue
-        if installed_as_pointer(registered, set(mirrored), identity):
+        installed = physical_types.get(identity)
+        # A lib/ helper is a runtime file, deployed as ever.
+        if installed not in ("table", "folder", "view"):
             continue
-        if source.kind in (TABLE, FOLDER):
-            data.add(identity)
-        elif source.kind == VIEW:
+        if installed_as_pointer(registered, mirrored, identity):
+            continue
+        if installed == "view" and source is not None and source.kind == VIEW:
             views.add(identity)
+        else:
+            data.add(identity)
     return data, views
 
 

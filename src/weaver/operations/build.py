@@ -650,6 +650,8 @@ def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
         ("prohibited", selection.prohibited),
         ("Prohibit rebuild overridden", selection.overridden),
         ("impact held", selection.impact.held),
+        ("updated in place", selection.in_place),
+        ("redefined in place", selection.redefined),
         ("selected for build", selection.selected_for_build),
         ("selected for removal", selection.selected_for_drop),
     )

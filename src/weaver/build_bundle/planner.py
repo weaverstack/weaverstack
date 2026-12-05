@@ -421,6 +421,17 @@ def generate_item_build_bundle(
         targets=targets,
         completion_target_id=catalogue_target.id,
     )
+    from .in_place import refuse_data_loss
+
+    refuse_data_loss(
+        selection,
+        registered=registered,
+        mirrored=catalogue.mirrors,
+        inventories=inventories,
+        target_by_item=target_by_item,
+        effects=effects,
+        changes=target_changes,
+    )
 
     omitted.extend(
         OmittedNode(

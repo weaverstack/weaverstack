@@ -1,10 +1,9 @@
 """A touched mirror follows production in Fabric, by each Lakehouse path.
 
-Rule 1 of Build selection (AGENTS.md): what production keeps is copied in,
-and what production drops and reloads is built fresh, with no copy. A mirror
-named in ``no_impact`` and not reached is copied in as it is; an impacted
-Prohibit rebuild one is copied in and set to load; any other impacted one is
-built fresh.
+Build selection, table 4 (AGENTS.md): what production keeps is copied in,
+and what production drops and reloads is built fresh, with no copy. A touched
+mirror whose data is kept, by Prohibit rebuild or ``no_rebuild``, is copied
+in and set to load; any other touched one is built fresh.
 
 ``Raw.CustomerCsv`` and ``DWG.Order`` are Prohibit rebuild here. A source
 Lakehouse is built and loaded, then mirrored into a second Lakehouse. Then,
@@ -12,9 +11,10 @@ in sequence:
 
 .. code-block:: text
 
-    no_impact   DWG.Customer changes only how it compares, under no_impact: it
-                is SHALLOW CLONEd in holding the source's rows, keeps its
-                build date and LoadStatus, and its readers stay borrowed
+    kept        DWG.Customer changes only how it compares, under no_rebuild and
+                no_impact: it is SHALLOW CLONEd in holding the source's rows,
+                set to load, keeps its build date, and its readers stay
+                borrowed
     impacted    Raw.CustomerCsv's description changes: the Folder is copied
                 in, Pending, its date moved; impact reaches DWG.Order, cloned
                 in Pending with its date moved, and DWG.NamedCustomer, which
@@ -142,13 +142,14 @@ def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
         assert {CUSTOMER, ORDER, READER, FOLDER} <= shortcuts()
         forked, forked_status = dates(), statuses()
 
-        # no_impact: cloned in, its date kept, its readers still borrowed.
+        # Kept and going no further: cloned in, set to load, its date kept,
+        # its readers still borrowed.
         edit(
             "Tables/DWG__Customer.py",
             "Primary key: CustomerId\n",
             "Primary key: CustomerId\n\nComparison exclusions: IsActive\n",
         )
-        step = build(no_impact=["DWG.Customer"])
+        step = build(no_rebuild=["DWG.Customer"], no_impact=["DWG.Customer"])
         assert step.succeeded
         done = actions(step)
         assert "materialise-Lakehouse--Sales--Tables--DWG.Customer" in done, sorted(
@@ -166,9 +167,8 @@ def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
         assert CUSTOMER not in held and {READER, ORDER, FOLDER} <= held
         assert rows(target_name) == source_rows
         assert dates()["Tables/DWG.Customer"] == forked["Tables/DWG.Customer"]
-        assert (
-            statuses()["Tables/DWG.Customer"] == (forked_status["Tables/DWG.Customer"])
-        )
+        assert forked_status["Tables/DWG.Customer"] != "Pending"
+        assert statuses()["Tables/DWG.Customer"] == "Pending"
 
         # Impacted: the Folder is copied in and Order cloned, both re-dated
         # and Pending; NamedCustomer is built fresh.

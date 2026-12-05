@@ -1,4 +1,4 @@
-"""What ``no_impact``, ``rebuild`` and Prohibit rebuild do to data in Fabric.
+"""What ``no_rebuild``, ``no_impact``, ``rebuild`` and Prohibit rebuild do in Fabric.
 
 The rules are AGENTS.md's, Build selection. One Lakehouse Table and one
 Warehouse table, each with a reader, are built and loaded; the Lakehouse Table
@@ -7,27 +7,28 @@ table's reader is a View. Then, in sequence:
 
 .. code-block:: text
 
-    in place    both tables change only their comparison key, and the View
-                its query, under no_impact: rows, Delta history and the
-                Warehouse table stay, the View, which stores nothing, is
-                recreated with its new query, every build date is kept, the
-                procedure and module are the new ones, the readers are
-                untouched, the next Build is a no-op, and a load compares by
-                the new key
+    kept        both tables change only their comparison key under no_rebuild
+                and no_impact, and the View its query under no_impact: rows,
+                Delta history and the Warehouse table stay, both tables are
+                set to load with their Bookmarks, the View, which stores
+                nothing, is recreated with its new query, every build date is
+                kept, the procedure and module are the new ones, the readers
+                are untouched, the next Build is a no-op, and a load compares
+                by the new key
     one refused the Lakehouse Table changes a column's type and the Warehouse
-                table only its comparison key, both under no_impact: the
-                Lakehouse check refuses, and the Warehouse procedure, the
-                catalogue and the Registry stay as they were, because every
-                action waits for every check
-    refused     both change a declared column's type under no_impact:
-                Fabric's in-place check refuses before any work, naming the
-                column, and nothing changes
+                table only its comparison key, both kept: the Lakehouse check
+                refuses, and the Warehouse procedure, the catalogue and the
+                Registry stay as they were, because every action waits for
+                every check
+    refused     both change a declared column's type, kept: Fabric's shape
+                check refuses before any work, naming the column, and nothing
+                changes
     kind        the Warehouse table is declared a View under no_impact: its
                 Registry row records a Table, so the Build is refused before
                 any work, and nothing changes
     both        both are named in rebuild and no_impact: each is rebuilt and
                 emptied, keeps its build date, and its readers are not touched
-    kept        the Lakehouse Table is named in rebuild: Guarded, which it
+    reached     the Lakehouse Table is named in rebuild: Guarded, which it
                 reaches, keeps its rows and Delta history, goes Pending with
                 its Bookmark, and its build date moves
 
@@ -52,6 +53,8 @@ HOUSE = "Warehouse/InPlaceHouse"
 SOURCE = "InPlaceSource"
 CUT = r"InPlace\.(Lake|House|HouseReader)"
 BOTH = r"InPlace\.(Lake|House)"
+#: The ilovegov deploy: the tables keep their data, and no change goes further.
+KEEP = {"no_rebuild": [BOTH], "no_impact": [CUT]}
 
 
 def _lake(*, exclusions=False, amount="bigint", described="Rows kept in place."):
@@ -320,16 +323,20 @@ class Estate:
             parameters=[LAKE.split("/")[1], HOUSE.split("/")[1]],
         )
         state = self.session.query_tsql(
-            "select s.[Result] as result, "
+            "select s.[Item name] as item, s.[Object name] as o, "
+            "s.[Result] as result, "
             "convert(varchar(30), b.[Bookmark datetime], 126) as bookmark "
             "from [_].[LoadStatus] as s left join [_].[Bookmark] as b "
             "on b.[Item name] = s.[Item name] and b.[Schema name] = s.[Schema name] "
             "and b.[Object name] = s.[Object name] "
-            "where s.[Item name] = ? and s.[Schema name] = ? "
-            "and s.[Object name] = N'Guarded'",
+            "where s.[Item name] in (?, ?) "
+            "and s.[Object name] in (N'Lake', N'House', N'Guarded')",
             target=WarehouseTarget(ItemRef(self.catalogue)),
-            parameters=[LAKE.split("/")[1], f"Tables/{SCHEMA}"],
+            parameters=[LAKE.split("/")[1], HOUSE.split("/")[1]],
         )
+        states = {
+            (row["item"], row["o"]): (row["result"], row["bookmark"]) for row in state
+        }
         return {
             "lake_rows": [tuple(row) for row in lake["rows"]],
             "lake_history": [tuple(entry) for entry in lake["history"]],
@@ -338,7 +345,8 @@ class Estate:
             "view": tuple(view[0].values()) if view else None,
             "kept_rows": list(lake["kept"]),
             "kept_history": [tuple(entry) for entry in lake["kept_history"]],
-            "kept_state": tuple(state[0].values()) if state else None,
+            "kept_state": states.get((LAKE.split("/")[1], "Guarded")),
+            "states": states,
             "procedure": procedure[0]["definition"] if procedure else None,
             "dictionary": sorted(
                 tuple(sorted((k, str(v)) for k, v in row.items())) for row in dictionary
@@ -406,10 +414,10 @@ def journey(
     estate.load()
     found = {"settled": estate.observe()}
 
-    # In place: only the comparison key changes, and the View's query.
+    # Kept: only the comparison key changes, and the View's query.
     write_repository(root, exclusions=True, view_revised=True)
-    found["preview"] = estate.build(root, dry_run=True, no_impact=[CUT])
-    found["in_place_build"] = estate.build(root, no_impact=[CUT])
+    found["preview"] = estate.build(root, dry_run=True, **KEEP)
+    found["in_place_build"] = estate.build(root, **KEEP)
     found["in_place"] = estate.observe()
     found["next"] = estate.build(root, dry_run=True)
     estate.seed(CHANGED)
@@ -429,7 +437,7 @@ def journey(
         house_only={"exclusions": False, "amount": "bigint"},
     )
     try:
-        found["one_refused_build"] = estate.build(root, no_impact=[CUT])
+        found["one_refused_build"] = estate.build(root, **KEEP)
         found["one_refused_error"] = None
     except Exception as error:  # noqa: BLE001 - the test reads it
         found["one_refused_build"] = None
@@ -439,7 +447,7 @@ def journey(
     # Refused: a column's type changes.
     write_repository(root, exclusions=True, view_revised=True, amount="string")
     try:
-        found["refused_build"] = estate.build(root, no_impact=[CUT])
+        found["refused_build"] = estate.build(root, **KEEP)
         found["refused_error"] = None
     except Exception as error:  # noqa: BLE001 - the test reads it
         found["refused_build"] = None
@@ -447,10 +455,10 @@ def journey(
     found["refused"] = estate.observe()
 
     # Kind: the Warehouse table is declared a View; its Registry row records a
-    # Table, so no_impact alone is refused before any work.
+    # Table, so no_impact is refused before any work.
     write_repository(root, exclusions=True, view_revised=True, house_view=True)
     try:
-        found["kind_build"] = estate.build(root, no_impact=[CUT])
+        found["kind_build"] = estate.build(root, **KEEP)
         found["kind_error"] = None
     except Exception as error:  # noqa: BLE001 - the test reads it
         found["kind_build"] = None
@@ -464,20 +472,39 @@ def journey(
     found["both_build"] = estate.build(root, rebuild=[BOTH], no_impact=[BOTH])
     found["both"] = estate.observe()
 
-    # Kept: the Lakehouse Table is rebuilt, and impact reaches Guarded.
+    # Reached: the Lakehouse Table is rebuilt, and impact reaches Guarded.
     found["kept_build"] = estate.build(root, rebuild=[r"InPlace\.Lake"])
     found["kept"] = estate.observe()
     return found
 
 
 @weaver_test(integration=True)
-def test_the_dry_run_says_in_place_and_drops_nothing(journey):
+def test_the_dry_run_says_kept_and_drops_nothing(journey):
     preview = journey["preview"]
     effects = {e.name: e for e in preview.preview.effects}
     for name in ("InPlace.Lake", "InPlace.House", "InPlace.HouseReader"):
         assert "readers not impacted, by --no-impact" in effects[name].reason
-        assert effects[name].consequence == "updated"
+    for name in ("InPlace.Lake", "InPlace.House"):
+        assert effects[name].consequence == "kept", effects[name]
+        assert "--no-rebuild" in effects[name].detail, effects[name]
     assert not any(e.consequence == "dropped_data" for e in preview.preview.effects)
+
+
+@weaver_test(integration=True)
+def test_kept_tables_are_set_to_load_with_their_bookmarks_and_dates(journey):
+    """The ilovegov deploy: rows kept, set to load, Bookmark and date kept."""
+
+    before, after = journey["settled"], journey["in_place"]
+    for item, name in ((LAKE, "Lake"), (HOUSE, "House")):
+        state = (item.split("/")[1], name)
+        assert before["states"][state][0].casefold() == "succeeded", before
+        assert after["states"][state][0].casefold() == "pending", after["states"]
+        assert after["states"][state][1] == before["states"][state][1], name
+        key = _key(item, name)
+        assert after["registry"][key][1] == before["registry"][key][1], name
+        assert after["registry"][key][0] != before["registry"][key][0], name
+    assert after["lake_rows"] == before["lake_rows"] and len(before["lake_rows"]) == 3
+    assert after["lake_history"] == before["lake_history"], "the Delta Table changed"
 
 
 @weaver_test(integration=True)
@@ -583,7 +610,7 @@ def test_one_refused_check_leaves_the_other_tables_procedure_alone(journey):
     build, error = journey["one_refused_build"], journey["one_refused_error"]
     message = str(error) if error is not None else repr(build)
     assert error is not None or not build.succeeded
-    assert "cannot be updated in place" in message and "Amount" in message, message
+    assert "cannot keep its data" in message and "Amount" in message, message
     before, after = journey["loaded"], journey["one_refused"]
     assert after["procedure"] == before["procedure"]
     assert after["dictionary"] == before["dictionary"]
@@ -596,7 +623,7 @@ def test_a_shape_change_is_refused_and_changes_nothing(journey):
     build, error = journey["refused_build"], journey["refused_error"]
     message = str(error) if error is not None else repr(build)
     assert error is not None or not build.succeeded
-    assert "cannot be updated in place" in message, message
+    assert "cannot keep its data" in message, message
     before, after = journey["loaded"], journey["refused"]
     assert after == before
 
@@ -604,7 +631,7 @@ def test_a_shape_change_is_refused_and_changes_nothing(journey):
 @weaver_test(integration=True)
 def test_a_registry_row_that_disagrees_with_the_declared_kind_is_refused(journey):
     """The Warehouse table's Registry row records a Table and its document now
-    declares a View: no_impact alone is refused before any work, and nothing
+    declares a View: no_impact is refused before any work, and nothing
     changes, the table's rows and object included."""
 
     build, error = journey["kind_build"], journey["kind_error"]

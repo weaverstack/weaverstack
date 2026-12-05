@@ -38,6 +38,9 @@ class Impact:
     root, as if its own file had changed; its origin is that helper, and
     ``through`` names the helper it imports itself where that is another one.
     A held object's origin, where it has one, is the cut that kept it.
+
+    ``treatments`` is :func:`treatment` for each selected object, as the
+    planning Build decided it; it is not part of the frozen record.
     """
 
     new: tuple[WeaverDocumentId, ...]
@@ -50,6 +53,9 @@ class Impact:
         default_factory=dict, compare=False
     )
     through: Mapping[WeaverDocumentId, WeaverDocumentId] = field(
+        default_factory=dict, compare=False
+    )
+    treatments: Mapping[WeaverDocumentId, "Treatment"] = field(
         default_factory=dict, compare=False
     )
 
@@ -132,8 +138,7 @@ class BuildSelection:
     to the new document, so they are neither dropped nor built.
     ``materialised`` are such Tables and Folders that are borrowed through a
     mirror: the Build copies their source rows in, as it does for an edited
-    borrowed Prohibit rebuild object. ``redefined`` are changed Views named
-    the same way, whose definitions are replaced. None impacts its readers.
+    borrowed Prohibit rebuild object. Neither impacts its readers.
     """
 
     impact: Impact
@@ -143,7 +148,6 @@ class BuildSelection:
     overridden: tuple[WeaverDocumentId, ...] = ()
     directives: BuildDirectives = field(default_factory=BuildDirectives)
     in_place: tuple[WeaverDocumentId, ...] = ()
-    redefined: tuple[WeaverDocumentId, ...] = ()
     materialised: tuple[WeaverDocumentId, ...] = ()
 
     @property
@@ -161,7 +165,6 @@ class BuildSelection:
             "overridden": [str(value) for value in self.overridden],
             "directives": self.directives.to_mapping(),
             "in_place": [str(value) for value in self.in_place],
-            "redefined": [str(value) for value in self.redefined],
             "materialised": [str(value) for value in self.materialised],
         }
 
@@ -188,10 +191,6 @@ class BuildSelection:
             directives=BuildDirectives.from_mapping(mapping.get("directives")),
             in_place=tuple(
                 parse_installed_identity(value) for value in mapping.get("in_place", ())
-            ),
-            redefined=tuple(
-                parse_installed_identity(value)
-                for value in mapping.get("redefined", ())
             ),
             materialised=tuple(
                 parse_installed_identity(value)
@@ -232,8 +231,6 @@ class BuildSelection:
             return f"{reason}; updated in place by {cut} (data kept)"
         if identity in self.materialised:
             return f"{reason}; materialised by {cut} (data kept)"
-        if identity in self.redefined:
-            return f"{reason}; redefined in place by {cut}"
         if cut is not None and identity not in self.prohibited:
             return f"{reason}; impact stops here by {cut}"
         return reason
@@ -538,14 +535,16 @@ def determine_impact(
         if runs.get(document) in existing and runs[document] not in changed | requested
     }
     own = changed | set(imported)
-
-    def treated(identity) -> Treatment:
-        return treatment(
+    treatments = {
+        identity: treatment(
             changed=identity in own,
             rebuild=identity in requested,
             no_impact=identity in no_impact,
             prohibit_rebuild=identity in kept,
         )
+        for identity in selected_set
+    }
+    treated = treatments.__getitem__
 
     rebuilt = own | requested
     stale = {
@@ -630,6 +629,7 @@ def determine_impact(
             for identity, found in imported.items()
             if found.through is not None
         },
+        treatments=treatments,
     )
 
 
@@ -756,10 +756,12 @@ def relinked_pointers(
     A pointer holds no data of its own, and freshness reads a pointer dated
     before its source as stale. A cut that left one undated would bring the
     impact it stopped back in the next Build. So each pointer a cut holds is
-    refreshed over its own address, and so is each pointer standing directly
-    on an object rebuilt under ``no_impact``, through other pointers only.
-    Neither passes impact to its readers. The result names, for each pointer,
-    the object whose cut it carries.
+    refreshed over its own address, and so is each pointer standing directly,
+    through other pointers only, on an object ``no_impact`` names that is
+    rebuilt all the same: one ``rebuild`` names too (both), a View or pointer,
+    which holds no data, or a mirror materialised. Neither kind of pointer
+    passes impact to its readers. The result names, for each pointer, the
+    object whose cut it carries.
     """
 
     pointers = shortcut_destinations(repository)
@@ -859,19 +861,11 @@ def select_build(
         no_impact=directives.no_impact,
         kept=guarded,
     )
-    requested = set(impact.requested)
-    own = set(impact.changed) | set(impact.imported)
     itself = {
-        identity: treatment(
-            changed=identity in own,
-            rebuild=identity in requested,
-            no_impact=identity in directives.no_impact,
-            prohibit_rebuild=identity in guarded,
-        ).itself
-        for identity in impact.impacted
+        identity: impact.treatments[identity].itself for identity in impact.impacted
     }
     prohibited = {identity for identity, done in itself.items() if done == KEPT}
-    in_place, redefined, materialised = updated_in_place(
+    in_place, materialised = updated_in_place(
         repository,
         {identity for identity, done in itself.items() if done == IN_PLACE},
         directives,
@@ -882,7 +876,7 @@ def select_build(
     relinked = relinked_pointers(
         repository,
         impact,
-        no_impact=set(directives.no_impact) - in_place - redefined,
+        no_impact=set(directives.no_impact) - in_place,
         selected=selected,
     )
     if relinked:
@@ -919,10 +913,9 @@ def select_build(
             | refreshed
             | (set(impact.impacted) & models)
         ),
-        overridden=_ordered(requested & guarded),
+        overridden=_ordered(set(impact.requested) & guarded),
         directives=directives,
         in_place=_ordered(in_place),
-        redefined=_ordered(redefined),
         materialised=_ordered(materialised),
     )
 
@@ -935,7 +928,7 @@ def updated_in_place(
     registered,
     mirrored,
     inventories,
-) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId], set[WeaverDocumentId]]:
+) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId]]:
     """How ``no_impact`` keeps each changed object it alone names, and how.
 
     Each of ``candidates`` (:data:`IN_PLACE` by :func:`treatment`) is decided
@@ -945,24 +938,19 @@ def updated_in_place(
     installed. For a borrowed object, one ``mirrored`` holds, what is
     installed is its mirror's shortcut, so only the first two are compared.
 
-    It returns three sets. A Table or Folder keeping its kind keeps its data
-    in place: the first. A View keeping its kind is redefined: the second. A
-    borrowed Table or Folder keeping its kind is materialised: the third. A
-    pointer keeping its kind, and a new object with no Registry row and
-    nothing installed, follow the ordinary rules. Any disagreement refuses the
-    Build here, before any work: a change of kind is never metadata and
-    procedures only.
+    It returns two sets. A Table or Folder keeping its kind keeps its data in
+    place: the first. A borrowed Table or Folder keeping its kind is
+    materialised: the second. A View or pointer keeping its kind holds no
+    data, and follows the ordinary rules. Any disagreement refuses the Build
+    here, before any work: a change of kind is never metadata and procedures
+    only.
     """
 
     from . import in_place as eligible
     from .policy import NO_IMPACT
 
     pointers = shortcut_destinations(repository)
-    kept = {
-        eligible.IN_PLACE: set(),
-        eligible.REDEFINE: set(),
-        eligible.MATERIALISE: set(),
-    }
+    kept = {eligible.IN_PLACE: set(), eligible.MATERIALISE: set()}
     refused = []
     for identity in sorted(candidates, key=str):
         inventory = inventories.get(identity.item)
@@ -988,11 +976,7 @@ def updated_in_place(
             label = directives.label(identity, NO_IMPACT)
             refused.append((identity, label, declared, recorded, installed))
     eligible.refuse_ineligible(refused)
-    return (
-        kept[eligible.IN_PLACE],
-        kept[eligible.REDEFINE],
-        kept[eligible.MATERIALISE],
-    )
+    return kept[eligible.IN_PLACE], kept[eligible.MATERIALISE]
 
 
 def _physical_types(repository, *, selected, inventories) -> dict:

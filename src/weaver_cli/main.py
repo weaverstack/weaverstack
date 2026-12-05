@@ -589,28 +589,17 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Take the objects this regular expression names, written as "
             "--rebuild takes them, out of the change, as if their signatures "
-            "had not changed: their readers are not rebuilt, and one impact "
-            "reaches is kept as installed. One that changed itself still gets "
-            "its new metadata, load procedure or module in place: its data, "
-            "Bookmark and LoadStatus stay. A mirrored one is materialised from "
-            "its source instead, as a changed mirrored Prohibit rebuild object "
-            "is. A change to its physical shape or its kind is refused before "
-            "any work; add it to "
-            "--rebuild as well to drop and rebuild it without rebuilding its "
-            "readers. Its _.Registry row decides: an object installed without "
-            "one, or whose row records another type or role (Table, View, "
-            "Folder, pointer) than its document declares or than is "
-            "installed, is refused (for a mirrored object, what is installed "
-            "is not considered); one with no row and nothing installed is "
-            "new and built as ever. A View is redefined in place. A helper named here is still "
-            "deployed, and the objects importing it keep their data. Other paths "
-            "still impact. Repeat to name more. Neither: rebuilt if changed, "
-            "full impact. --rebuild: dropped and rebuilt, full impact. "
-            "--no-impact: updated in place, data kept, no impact. Both: dropped "
-            "and rebuilt, no impact. Keep giving --no-impact until a Build "
-            "with it has succeeded: rerunning with it is safe, as the object "
-            "goes in place again, but after a failed Build one without it "
-            "drops the object's data and rebuilds its readers."
+            "had not changed: their readers are not impacted, and one impact "
+            "reaches is kept as installed. One that changed keeps its data "
+            "while its metadata, load procedure and module still go; a "
+            "mirrored one is materialised. It is refused before any work if "
+            "its declared, _.Registry and installed types differ (for a "
+            "mirrored one, declared and _.Registry only) or its shape changed. "
+            "Named in --rebuild too, it is rebuilt and its readers are not "
+            "impacted. A helper named here is still deployed, and what imports "
+            "it is kept. Other paths still impact. Keep giving it until a "
+            "Build with it has succeeded; rerunning with it is safe. AGENTS.md, "
+            "Build selection, has the tables. Repeat to name more."
         ),
     )
     build.add_argument(
@@ -618,17 +607,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="build_policy",
         metavar="FILE",
         help=(
-            "YAML file with rebuild and no_impact lists of names, as the flags "
-            "take them, with the same meaning: rebuild drops and rebuilds; "
-            "no_impact alone updates a changed object in place with its data "
-            "kept and leaves its readers alone, and is refused when its "
-            "_.Registry row disagrees with its document or with what is "
-            "installed; both rebuild the object alone. "
-            "They combine with the flags and apply in full each time the file "
-            "is given. Keep no_impact in the policy until a Build with it has "
-            "succeeded: rerunning with it is safe, as the object goes in place "
-            "again, but after a failed Build one without it drops the object's "
-            "data and rebuilds its readers."
+            "YAML file with rebuild and no_impact lists of names, meaning what "
+            "--rebuild and --no-impact mean. They combine with the flags and "
+            "apply in full each time the file is given. Keep no_impact in the "
+            "policy until a Build with it has succeeded; rerunning with it is "
+            "safe."
         ),
     )
     build.add_argument(
@@ -2772,8 +2755,8 @@ def _print_build(result) -> None:
         print(f"  selected for removal  {len(selection.selected_for_drop):>4}")
         if selection.in_place:
             print(f"  updated in place      {len(selection.in_place):>4}")
-        if selection.redefined:
-            print(f"  redefined in place    {len(selection.redefined):>4}")
+        if selection.materialised:
+            print(f"  materialised          {len(selection.materialised):>4}")
         if result.bundle_path:
             print(f"  Path  {result.bundle_path}")
     print(f"  Bundle  {_style(result.bundle_id, _DIM)}")

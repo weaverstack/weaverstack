@@ -465,6 +465,15 @@ ON = {"A": ("Portable",), "WSum": ("Echo",)}
 CAUSES = ("changed", "rebuild")
 CUTS = ("none", "self")
 
+#: Subjects whose every case here is a cell of the no_impact matrix
+#: (``test_build_no_impact_matrix_cycle.py``), by every route: the same kind,
+#: reading and read the same way, under the same directives. Solo and B are
+#: its Lakehouse Table T (a primary key change is its shape state), Drops its
+#: Folder F, Recent its View V and WLive its Warehouse View WV. A cause of
+#: ``changed`` is the matrix's own-change state under neither, ``rebuild`` its
+#: untouched state under rebuild, and a cut of ``self`` adds no_impact.
+IN_THE_MATRIX = ("Solo", "B", "Drops", "Recent", "WLive")
+
 
 @dataclass(frozen=True)
 class Single:
@@ -477,12 +486,12 @@ class Single:
         return f"{self.subject}-{self.cause}-cut_{self.cut}"
 
 
-#: A changed object a cut alone names is updated in place, redefined or
-#: refused: :func:`test_a_changed_object_its_own_cut_alone_names` holds those.
+#: A changed object a cut alone names is a cell of the matrix, which proves
+#: every kind's in-place update, ordinary rebuild or refusal.
 SINGLES = [
     Single(subject, cause, cut)
     for subject, cause, cut in itertools.product(REACH, CAUSES, CUTS)
-    if (cause, cut) != ("changed", "self")
+    if (cause, cut) != ("changed", "self") and subject not in IN_THE_MATRIX
 ]
 
 
@@ -549,7 +558,9 @@ def test_one_object_its_cause_and_its_cut(life, case):
 
 
 @weaver_test()
-@pytest.mark.parametrize("subject", list(REACH))
+@pytest.mark.parametrize(
+    "subject", [subject for subject in REACH if subject not in IN_THE_MATRIX]
+)
 def test_an_unchanged_object_cut_or_not_is_left_alone(life, subject):
     before = snapshot(life)
     step = life.build(no_impact=[NODES[subject].name])
@@ -557,62 +568,27 @@ def test_an_unchanged_object_cut_or_not_is_left_alone(life, subject):
     assert not step.result.selection.selected_for_drop
 
 
-#: What a cut alone does to each object that changed itself, by hand. A
-#: Lakehouse Table's change here is its primary key, which the plan refuses.
-#: A Warehouse table's is a column type, which only Fabric's shape check sees;
-#: here that check passes, so it is updated in place. A pointer on an object
-#: updated in place is left alone, because nothing it reads was rebuilt.
-OWN_CUT = {
-    "Solo": "refused",
-    "B": "refused",
-    "Root": "refused",
-    "Base": "refused",
-    "A": "refused",
-    "P1": "refused",
-    "Back": "refused",
-    "Drops": "in place",
-    "WSum": "in place",
-    "Recent": "redefined",
-    "WLive": "redefined",
-    "Portable": "repointed",
-}
-
-
 @weaver_test()
-@pytest.mark.parametrize("subject", list(REACH))
-def test_a_changed_object_its_own_cut_alone_names(life, subject):
-    assert set(OWN_CUT) == set(REACH)
-    change(life, subject)
-    name = NODES[subject].name
+def test_a_type_change_fabric_accepts_goes_in_place_under_a_cut_alone(life):
+    """WSum's change is a column type, which only Fabric's shape check sees.
+    Here that check passes, so a cut alone updates it in place, and Echo, the
+    pointer standing on it, is left alone, because nothing it reads was
+    rebuilt. The matrix holds every other change a cut alone names."""
+
+    change(life, "WSum")
+    name = NODES["WSum"].name
     preview = life.build(dry_run=True, no_impact=[name])
-    before = snapshot(life)
-    if OWN_CUT[subject] == "refused":
-        assert "cannot be updated in place" in str(preview.error), preview.error
-        step = life.build(no_impact=[name])
-        assert "cannot be updated in place" in str(step.error), step.error
-        assert not step.calls, step.calls
-        after = snapshot(life)
-        assert after == before
-        return
     assert preview.error is None, preview.error
     assert not any(
         effect.consequence == "dropped_data"
         for effect in preview.result.preview.effects
     ), preview.result.preview.effects
+    assert_previewed(
+        preview, reasons={"WSum": "updated in place by --no-impact (data kept)"}
+    )
+    before = snapshot(life)
     step = life.build(no_impact=[name])
-    if OWN_CUT[subject] == "in place":
-        assert_previewed(
-            preview, reasons={subject: "updated in place by --no-impact (data kept)"}
-        )
-        assert_outcome(life, before, step, in_place=(subject,))
-    elif OWN_CUT[subject] == "redefined":
-        assert_previewed(
-            preview, reasons={subject: "redefined in place by --no-impact"}
-        )
-        assert_outcome(life, before, step, rebuilt=(subject,))
-    else:
-        assert_previewed(preview, reasons={subject: "impact stops here by --no-impact"})
-        assert_outcome(life, before, step, refreshed=(subject,))
+    assert_outcome(life, before, step, in_place=("WSum",))
     assert_settled(life)
 
 

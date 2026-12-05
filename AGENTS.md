@@ -633,6 +633,12 @@ Prohibit rebuild only stops the object's own rebuild:
 | changed | kept, readers impacted | kept, readers not impacted | dropped and rebuilt after asking, readers impacted | dropped and rebuilt after asking, readers not impacted |
 | is only reached | kept, passes nothing on | held | dropped and rebuilt after asking, readers impacted | dropped and rebuilt after asking, readers not impacted |
 
+A mirrored (borrowed) Prohibit rebuild object is the exception, because a
+mirror holds none of its own data (`incremental.protected` is false for it):
+one that is only reached is materialised and its readers are impacted, and
+one `rebuild` names is materialised without asking. Under `no_impact` only, a
+changed one is materialised and its readers are not impacted.
+
 `determine_impact` asks `treatment` whether impact passes through each object
 and whether one it reaches is held; `select_build` asks it what happens to
 each object impact reached. A `no_impact` object impact reaches is held: its
@@ -662,9 +668,9 @@ and what is installed. For a real change of kind, name it in both `rebuild`
 and `no_impact`; to recover an object missing from or inconsistent with the
 Registry, mark it Prohibit rebuild and run an ordinary Build, which keeps and
 registers it (and, as for any changed Prohibit rebuild object, rebuilds its
-readers), then use `no_impact`. An object with no Registry row and
-nothing installed is new: it is built as ever, so a broad pattern never
-blocks it.
+readers), then use `no_impact`. A new object has nothing installed, so it has
+not changed and never reaches this decision: it is built as ever, and a broad
+pattern never blocks it.
 
 When the kinds agree, a mirrored Table or Folder is materialised
 (`BuildSelection.materialised`) exactly as an edited mirrored Prohibit rebuild
@@ -679,9 +685,10 @@ entries up to the new document and its load procedure or module redeploys as
 a changed runtime artefact. Its Registry row is never withdrawn, so it keeps
 its build datetime, and a pointer standing on it is not stale and is left
 alone. Its certification follows the new document once the Build succeeds;
-LoadStatus is not reset, because the data did not change. A View is
-redefined (`redefined`). A pointer holds no data of its own and keeps the
-ordinary rules.
+LoadStatus is not reset, because the data did not change. A View or pointer
+holds no data of its own, so it keeps the ordinary rules: a View is redefined
+and a pointer repointed, and their readers are not impacted. A pointer
+standing on such a View is refreshed with it.
 
 A Table whose kind agrees, mirrored or not, can still not be kept when its
 shape changes, and the Build refuses it before any work, naming the object and the
@@ -741,8 +748,8 @@ Tables reading it. `rebuild` is the one
 override, and the CLI and `weaver.build(confirm=...)` ask before it drops one;
 updating one in place drops nothing and asks nothing, and a dry run never
 asks. A borrowed mirror holds none of its own data, so Prohibit rebuild does
-not guard it: a changed or requested one is materialised, not overridden, and
-asks nothing. A
+not guard it: a changed, reached or requested one is materialised, not
+overridden, and asks nothing. A
 pointer impact reaches is refreshed in place; one that a cut holds, or that
 stands directly on a cut object that is rebuilt, is refreshed too, so it reads
 the rebuilt object while impact stops.

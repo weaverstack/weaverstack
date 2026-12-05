@@ -16,9 +16,11 @@ Each cell's test id starts with the rule of the specification it proves:
 ``rule1`` the four directives, ``rule2`` Prohibit rebuild, ``rule3`` what
 ``no_impact`` alone keeps and ``rule4`` what it refuses.
 
-:data:`EXPECTED` writes out, by hand, what each cell does to the object and to
-its readers. A cell that cannot occur names why in :data:`NOT_APPLICABLE`, and
-is kept in the table so a missing cell is visible. Each cell runs once per
+:data:`EXPECTED` says what each cell does to the object and to its readers,
+derived from the specification's tables in
+``test_build_directive_spec_primitive.py``, which are written out once. A
+cell that cannot occur names why in :data:`NOT_APPLICABLE`, and is kept in
+the table so a missing cell is visible. Each cell runs once per
 route: command-line flags, a build policy file, and a bundle-only Build whose
 frozen directives install carries out.
 
@@ -48,10 +50,10 @@ kind its document declares, the kind its Registry row records and the kind
 that is installed (:func:`weaver.build_bundle.in_place.eligibility`). Every
 change of kind, for any kinds, is refused. :data:`DECISIONS` writes out each
 Registry state by hand (the row matches, is missing while the object is
-installed, contradicts the document, contradicts what is installed, and a
-brand-new object), and is tested as a pure function. One lifecycle cell per
-Registry state and route proves the refusal, or the new object's ordinary
-Build, end to end under a broad ``.*`` pattern.
+installed, contradicts the document, contradicts what is installed), and is
+tested as a pure function. One lifecycle cell per Registry state and route
+proves the refusal end to end under a broad ``.*`` pattern, and one proves
+that a brand-new object, which never reaches the decision, is built as ever.
 """
 
 from __future__ import annotations
@@ -62,10 +64,12 @@ import json
 from dataclasses import dataclass
 
 import pytest
+import test_build_directive_spec_primitive as spec
 from support.build_lifecycle import Lifecycle, is_sentinel
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle import in_place as eligible
+from weaver.build_bundle import incremental
 
 SALES = "Lakehouse/Sales"
 REPORTING = "Warehouse/Reporting"
@@ -528,7 +532,6 @@ REACHED = {NODES["Up"].path: python_table("Sales.Up", described="Revised.")}
 REBUILT = "dropped and rebuilt"
 REPLACED = "dropped and replaced by its new kind"
 IN_PLACE = "updated in place, data kept"
-REDEFINED = "redefined in place"
 HELD = "held"
 KEPT = "kept by Prohibit rebuild"
 UNTOUCHED = "untouched"
@@ -539,28 +542,63 @@ DEPLOYED = "deployed"
 
 R, N = True, False  # readers impacted, or not
 
+#: How the estate shows each of the specification's outcomes.
+SHOWN = {
+    incremental.REBUILT: REBUILT,
+    incremental.IN_PLACE: IN_PLACE,
+    incremental.HELD: HELD,
+    incremental.KEPT: KEPT,
+}
 
-def row(neither, rebuild, no_impact, both):
-    """One (kind, state)'s four directives, each (outcome, readers impacted)."""
 
-    return dict(zip(DIRECTIVES, (neither, rebuild, no_impact, both)))
+def row(table, *, shown=(), **instead):
+    """One (kind, state)'s four directives, each (outcome, readers impacted).
+
+    ``table`` is a table of the specification, by its directive names.
+    ``shown`` says how this kind shows one of its outcomes, and ``instead``
+    gives a directive's whole outcome where the table has no row for it: a
+    Rule 4 refusal, or an unchanged object.
+    """
+
+    said = {**SHOWN, **dict(shown)}
+    return {
+        directive: instead.get(directive)
+        or (said[table[named].itself], table[named].readers)
+        for directive, named in zip(DIRECTIVES, spec.DIRECTIVES)
+    }
 
 
+def _rule_2(state):
+    return {named: spec.RULE_2[(state, named)] for named in spec.DIRECTIVES}
+
+
+#: Nothing changed: only rebuild does anything.
+_UNCHANGED = dict(neither=(UNTOUCHED, N), no_impact=(UNTOUCHED, N))
 #: A change of kind, for any kinds: refused under no_impact alone, because the
 #: Registry's row records another kind than the document declares.
-KIND_CHANGE = row((REPLACED, R), (REPLACED, R), (REFUSED, N), (REPLACED, N))
+KIND_CHANGE = row(
+    spec.RULE_1, shown={incremental.REBUILT: REPLACED}, no_impact=(REFUSED, N)
+)
 #: A data-holding object's own change, as no_impact alone keeps its data.
-KEEPS_DATA = row((REBUILT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N))
+KEEPS_DATA = row(spec.RULE_1)
 #: A change no plan can see, which Fabric's in-place shape check refuses.
-CHECKED_IN_FABRIC = row((REBUILT, R), (REBUILT, R), (CHECKED, N), (REBUILT, N))
+CHECKED_IN_FABRIC = row(spec.RULE_1, no_impact=(CHECKED, N))
 #: A change the plan refuses from the catalogue: the primary key.
-REFUSED_BY_PLAN = row((REBUILT, R), (REBUILT, R), (REFUSED, N), (REBUILT, N))
+REFUSED_BY_PLAN = row(spec.RULE_1, no_impact=(REFUSED, N))
 #: Impact from upstream reaches the object.
-REACHED_ROW = row((REBUILT, R), (REBUILT, R), (HELD, N), (REBUILT, N))
-#: Nothing changed: only rebuild does anything.
-UNTOUCHED_ROW = row((UNTOUCHED, N), (REBUILT, R), (UNTOUCHED, N), (REBUILT, N))
-#: A View's own change: it holds no data, so it is redefined.
-VIEW_CHANGE = row((REBUILT, R), (REBUILT, R), (REDEFINED, N), (REBUILT, N))
+REACHED_ROW = row(spec.REACHED)
+UNTOUCHED_ROW = row(spec.RULE_1, **_UNCHANGED)
+#: A View's own change: it holds no data, so the ordinary rules redefine it.
+VIEW_CHANGE = row(spec.RULE_1, shown={incremental.IN_PLACE: REBUILT})
+#: A pointer holds no data: it is repointed, or refreshed over its own address
+#: where a cut holds it.
+_POINTER = {
+    incremental.REBUILT: REPOINTED,
+    incremental.IN_PLACE: REPOINTED,
+    incremental.HELD: REPOINTED,
+}
+#: A lib/ helper is deployed whenever it changes or is named.
+_HELPER = {incremental.REBUILT: DEPLOYED, incremental.IN_PLACE: DEPLOYED}
 
 #: (kind, state) -> {directive: (what happens to it, are its readers impacted)}
 EXPECTED = {
@@ -599,39 +637,20 @@ EXPECTED = {
     ("warehouse_view", "reached"): REACHED_ROW,
     ("warehouse_view", "untouched"): UNTOUCHED_ROW,
     # Kept, but its own change reaches its readers: they read a new definition.
-    ("prohibit_rebuild", "metadata"): row(
-        (KEPT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
-    ),
-    # Kept, but its own change reaches its readers: they read a new definition.
-    ("prohibit_rebuild", "comparison"): row(
-        (KEPT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
-    ),
-    ("prohibit_rebuild", "shape"): row(
-        (KEPT, R), (REBUILT, R), (REFUSED, N), (REBUILT, N)
-    ),
+    ("prohibit_rebuild", "metadata"): row(_rule_2("changed")),
+    ("prohibit_rebuild", "comparison"): row(_rule_2("changed")),
+    ("prohibit_rebuild", "shape"): row(_rule_2("changed"), no_impact=(REFUSED, N)),
     ("prohibit_rebuild", "to_view"): KIND_CHANGE,
     ("prohibit_rebuild", "to_pointer"): KIND_CHANGE,
-    ("prohibit_rebuild", "reached"): row(
-        (KEPT, N), (REBUILT, R), (HELD, N), (REBUILT, N)
-    ),
+    ("prohibit_rebuild", "reached"): row(_rule_2("is only reached")),
     ("prohibit_rebuild", "untouched"): UNTOUCHED_ROW,
-    ("pointer", "metadata"): row(
-        (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
-    ),
+    ("pointer", "metadata"): row(spec.RULE_1, shown=_POINTER),
     # A pointer holds no data, but a change of kind is never metadata only.
     ("pointer", "to_view"): KIND_CHANGE,
-    ("pointer", "reached"): row(
-        (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
-    ),
-    ("pointer", "untouched"): row(
-        (UNTOUCHED, N), (REPOINTED, R), (UNTOUCHED, N), (REPOINTED, N)
-    ),
-    ("helper", "metadata"): row(
-        (DEPLOYED, R), (DEPLOYED, R), (DEPLOYED, N), (DEPLOYED, N)
-    ),
-    ("helper", "untouched"): row(
-        (UNTOUCHED, N), (DEPLOYED, R), (UNTOUCHED, N), (DEPLOYED, N)
-    ),
+    ("pointer", "reached"): row(spec.REACHED, shown=_POINTER),
+    ("pointer", "untouched"): row(spec.RULE_1, shown=_POINTER, **_UNCHANGED),
+    ("helper", "metadata"): row(spec.RULE_1, shown=_HELPER),
+    ("helper", "untouched"): row(spec.RULE_1, shown=_HELPER, **_UNCHANGED),
     ("importer", "metadata"): KEEPS_DATA,
     ("importer", "reached"): REACHED_ROW,
     ("importer", "untouched"): UNTOUCHED_ROW,
@@ -874,8 +893,6 @@ def expected_reason(cell: Cell, outcome: str) -> str | None:
     rebuild, cut = labels(cell)
     if outcome == IN_PLACE or outcome == CHECKED:
         return f"updated in place by {cut} (data kept)"
-    if outcome == REDEFINED:
-        return f"redefined in place by {cut}"
     if outcome == HELD:
         return cut
     if outcome == KEPT:
@@ -891,7 +908,7 @@ def expected_reason(cell: Cell, outcome: str) -> str | None:
             reason = "imports lib/h.py, which changed"
         else:
             reason = "changed"
-        if cell.directive == "both":
+        if cell.directive in ("both", "no_impact"):
             return f"{reason}; impact stops here by {cut}"
         return reason
     return None
@@ -1090,10 +1107,6 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
         assert_rebuilt(life, before, subject, step)
     elif outcome == REPLACED:
         assert_replaced(life, before, subject, step)
-    elif outcome == REDEFINED:
-        node = NODES[subject]
-        row = life.registered(node.identity)
-        assert row["build_datetime"] != before[subject][0]["build_datetime"]
     elif outcome == IN_PLACE:
         assert_data_kept(life, before, subject)
         node = NODES[subject]
@@ -1173,30 +1186,30 @@ DECISIONS = {
     # The row matches the document and what is installed.
     ("matches", "Table"): (TABLE, TABLE, AS_TABLE, eligible.IN_PLACE),
     ("matches", "Folder"): (FOLDER, FOLDER, AS_FOLDER, eligible.IN_PLACE),
-    ("matches", "View"): (VIEW, VIEW, AS_VIEW, eligible.REDEFINE),
+    ("matches", "View"): (VIEW, VIEW, AS_VIEW, eligible.ORDINARY),
     ("matches", "Lakehouse pointer"): (
         LAKE_POINTER,
         LAKE_POINTER,
         AS_LAKE_SHORTCUT,
-        eligible.POINTER,
+        eligible.ORDINARY,
     ),
     ("matches", "Lakehouse pointer the inventory does not list"): (
         LAKE_POINTER,
         LAKE_POINTER,
         AS_TABLE,
-        eligible.POINTER,
+        eligible.ORDINARY,
     ),
     ("matches", "Warehouse pointer"): (
         HOUSE_POINTER,
         HOUSE_POINTER,
         AS_VIEW,
-        eligible.POINTER,
+        eligible.ORDINARY,
     ),
     ("matches", "Folder pointer"): (
         FOLDER_POINTER,
         FOLDER_POINTER,
         AS_FOLDER_SHORTCUT,
-        eligible.POINTER,
+        eligible.ORDINARY,
     ),
     # Installed, but no Registry row.
     ("row missing", "Table"): (TABLE, None, AS_TABLE, eligible.MISSING_ROW),
@@ -1324,11 +1337,6 @@ DECISIONS = {
         AS_TABLE,
         eligible.DRIFT,
     ),
-    # No row and nothing installed: nothing to keep, built as ever.
-    ("brand new", "Table"): (TABLE, None, None, eligible.NEW),
-    ("brand new", "View"): (VIEW, None, None, eligible.NEW),
-    ("brand new", "Folder"): (FOLDER, None, None, eligible.NEW),
-    ("brand new", "pointer"): (LAKE_POINTER, None, None, eligible.NEW),
 }
 REGISTRY_STATES = (
     "matches",
@@ -1348,17 +1356,19 @@ def test_the_registry_decides_whether_no_impact_applies(case):
 
 @weaver_test()
 def test_every_registry_state_is_in_the_decision_table():
-    assert {state for state, _ in DECISIONS} == set(REGISTRY_STATES)
+    # A brand-new object has nothing installed, so it never changed and never
+    # reaches the decision: its lifecycle cell proves it is built as ever.
+    assert {state for state, _ in DECISIONS} == set(REGISTRY_STATES) - {"brand new"}
     refused = {d for (*_kinds, d) in DECISIONS.values()} & set(eligible.REFUSED)
     assert refused == set(eligible.REFUSED)
 
 
 @weaver_test()
 def test_no_impact_keeps_data_only_where_all_three_agree():
-    """Over every combination: in place or redefined only when the Registry
-    records exactly the declared kind and nothing installed contradicts it; a
-    new object only with no row and nothing installed; else refused, unless
-    it is an agreeing pointer."""
+    """Over every combination: in place only when the Registry records exactly
+    the declared kind and nothing installed contradicts it, and the ordinary
+    rules for an agreeing View or pointer, which holds no data; else
+    refused."""
 
     declared_kinds = (TABLE, VIEW, FOLDER, LAKE_POINTER, HOUSE_POINTER, None)
     registered_kinds = (*declared_kinds[:-1], None)
@@ -1382,14 +1392,12 @@ def test_no_impact_keeps_data_only_where_all_three_agree():
             and installed.role in (None, registered.role)
         )
         case = (declared, registered, installed, decision)
-        if registered is None and installed is None:
-            assert decision == eligible.NEW, case
-        elif not agree:
+        if not agree:
             assert decision in eligible.REFUSED, case
-        elif registered.role == "shortcut":
-            assert decision == eligible.POINTER, case
+        elif registered.role == "shortcut" or registered.type == "view":
+            assert decision == eligible.ORDINARY, case
         else:
-            assert decision in (eligible.IN_PLACE, eligible.REDEFINE), case
+            assert decision == eligible.IN_PLACE, case
 
 
 def _registry_row(life, short) -> dict:
@@ -1647,9 +1655,7 @@ def test_a_plan_that_would_drop_no_impact_data_fails_before_any_work(life, monke
     import weaver.build_bundle.incremental as incremental
 
     life.edit(*next(iter(EDITS[("lakehouse_table", "metadata")].items())))
-    monkeypatch.setattr(
-        incremental, "updated_in_place", lambda *a, **k: (set(), set(), set())
-    )
+    monkeypatch.setattr(incremental, "updated_in_place", lambda *a, **k: (set(), set()))
     before = snapshot(life)
     step = life.build(no_impact=[NODES["T"].name])
     assert step.error is not None
@@ -1709,21 +1715,23 @@ def test_after_a_failed_in_place_build_only_a_rerun_with_no_impact_keeps_data(
 
 
 @weaver_test()
-def test_the_install_selection_counts_what_is_updated_and_redefined_in_place(
+def test_the_install_selection_counts_what_is_updated_in_place_and_materialised(
     life, tmp_path
 ):
     directives = _two_in_place(life)
-    life.edit(*next(iter(EDITS[("view", "metadata")].items())))
-    directives["no_impact"].append(NODES["V"].name)
+    borrow(life, "F")
+    life.edit(*next(iter(EDITS[("folder", "metadata")].items())))
+    directives["no_impact"].append(NODES["F"].name)
     step = life.build(**directives)
     assert step.error is None and step.result.succeeded, step.statuses
     lines = [" ".join(line.split()) for line in step.reported]
-    # Sales holds T in place and redefines V; Reporting holds W in place.
+    # Sales holds T in place and materialises F; Reporting holds W in place.
     assert lines.count("updated in place 1") == 2, step.reported
-    assert lines.count("redefined in place 1") == 1, step.reported
+    assert lines.count("materialised 1") == 1, step.reported
 
+    borrow(life, "FO")
     life.edit(*next(iter(EDITS[("lakehouse_table", "metadata")].items())))
-    life.edit(NODES["V"].path, spark_view(described="Revised again."))
+    life.edit(NODES["FO"].path, folder("Raw.Other", described="Revised."))
     shown = life.build(
         cli=[
             "--bundle-only",
@@ -1731,18 +1739,19 @@ def test_the_install_selection_counts_what_is_updated_and_redefined_in_place(
             "--no-impact",
             NODES["T"].name,
             "--no-impact",
-            NODES["V"].name,
+            NODES["FO"].name,
         ]
     )
     assert shown.cli["code"] == 0, shown.cli
     printed = [" ".join(line.split()) for line in shown.cli["stdout"].splitlines()]
     assert "updated in place 1" in printed, printed
-    assert "redefined in place 1" in printed, printed
+    assert "materialised 1" in printed, printed
 
 
 @weaver_test()
-def test_the_command_line_help_states_the_four_rows():
-    """``--no-impact`` and ``--build-policy`` say what each directive does."""
+def test_the_command_line_help_states_the_three_rules():
+    """``--rebuild``, ``--no-impact`` and ``--build-policy`` state the model
+    briefly, and point to AGENTS.md for the tables."""
 
     import importlib
 
@@ -1757,25 +1766,32 @@ def test_the_command_line_help_states_the_four_rows():
         for action in build._actions
         for option in action.option_strings
     }
+    rebuild = helps["--rebuild"]
+    for said_ in (
+        "Drop and rebuild the objects",
+        "though unchanged",
+        "Naming a Prohibit rebuild object here rebuilds it, after a confirmation",
+    ):
+        assert said_ in rebuild, (said_, rebuild)
     no_impact = helps["--no-impact"]
     for said_ in (
-        "Neither: rebuilt if changed, full impact.",
-        "--rebuild: dropped and rebuilt, full impact.",
-        "--no-impact: updated in place, data kept, no impact.",
-        "Both: dropped and rebuilt, no impact.",
-        "A change to its physical shape or its kind is refused before any work",
-        "A View is redefined in place.",
-        "Its _.Registry row decides",
-        "one with no row and nothing installed is new and built as ever",
+        "out of the change, as if their signatures had not changed",
+        "their readers are not impacted",
+        "One that changed keeps its data while its metadata, load procedure and "
+        "module still go",
+        "a mirrored one is materialised",
+        "refused before any work if its declared, _.Registry and installed types "
+        "differ (for a mirrored one, declared and _.Registry only)",
+        "Named in --rebuild too, it is rebuilt and its readers are not impacted.",
+        "AGENTS.md, Build selection, has the tables.",
     ):
         assert said_ in no_impact, (said_, no_impact)
     policy = helps["--build-policy"]
-    assert "no_impact alone updates a changed object in place" in policy, policy
-    assert "rebuild drops and rebuilds" in policy, policy
-    assert "_.Registry row disagrees" in policy, policy
+    assert "meaning what --rebuild and --no-impact mean" in policy, policy
     for text in (no_impact, policy):
         assert "until a Build with it has succeeded" in text, text
         assert "rerunning with it is safe" in text, text
+    assert len(no_impact) < 1000 and len(policy) < 400, (no_impact, policy)
 
 
 # --- Rule 3: a mirrored (borrowed) object is materialised --------------------------
@@ -1874,3 +1890,166 @@ def test_rule_3_a_changed_mirrored_object_under_no_impact_is_materialised(
     )
     assert_untouched(life, before, reader)
     assert_settled(life)
+
+
+# --- Rule 2's exception: a mirrored Prohibit rebuild object ----------------------
+
+#: (state, directive) -> the specification's row, with its directives as the
+#: matrix names them.
+MIRRORED_PROHIBIT_REBUILD = {
+    (state, directive): spec.RULE_2_MIRRORED[(state, named)]
+    for (state, named) in spec.RULE_2_MIRRORED
+    for directive, alias in zip(DIRECTIVES, spec.DIRECTIVES)
+    if alias == named
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "cell", list(MIRRORED_PROHIBIT_REBUILD), ids=lambda cell: "-".join(cell)
+)
+def test_rule_2_a_mirrored_prohibit_rebuild_object(life, cell, route, tmp_path):
+    """A mirror holds none of its own data. Only reached, it is materialised
+    and its readers are impacted; named in rebuild, it is materialised
+    without asking. The command line is given no ``--yes``."""
+
+    state, directive = cell
+    decided = MIRRORED_PROHIBIT_REBUILD[cell]
+    assert decided.itself == incremental.REBUILT
+    borrow(life, "G")
+    for path, text in REACHED.items():
+        life.edit(path, text)
+    given = Cell("prohibit_rebuild", state, directive, route)
+    node = NODES["G"]
+    preview = life.build(dry_run=True, **options(given, tmp_path))
+    assert preview.error is None, preview.error
+    own = [e for e in effects(preview) if e["name"] == node.name]
+    assert [e["consequence"] for e in own] == ["materialised"], own
+    assert not preview.selection.overridden
+
+    before = snapshot(life)
+    if route == "flags":
+        step = life.build(cli=[*flags(given), "--non-interactive"])
+    else:
+        step = run(life, given, tmp_path)
+    assert failed(step) is None, failed(step)
+    assert step.result.succeeded, step.statuses
+    assert not step.asked, step.asked
+    slug = node.identity.replace("/", "--")
+    assert f"materialise-{slug}" in step.calls, step.calls
+    assert life.content(node.target, node.area, node.name) == "copied"
+    assert not life.table_rows("Mirror")
+    if decided.readers:
+        assert_rebuilt(life, before, "GR", step)
+    else:
+        assert_untouched(life, before, "GR")
+    assert_settled(life)
+
+
+# --- a pointer on a View no_impact alone names ------------------------------------
+
+MART = "Warehouse/Mart"
+POINTED_TARGETS = {**TARGETS, MART: "Mart_WH"}
+#: Reporting points at the Lakehouse View Sales.V, and Mart at the Warehouse
+#: View Sales.WV; a Table reads each pointer.
+POINTED = {
+    "lakehouse_view": ("V", f"{REPORTING}/Sales.PV", (REPORTING, "Sales.PVR")),
+    "warehouse_view": ("WV", f"{MART}/Sales.PW", (MART, "Sales.MT")),
+}
+
+
+def _reads(object_id, pointer):
+    return f"""/*
+Table ID: {object_id}
+
+Description: A table.
+
+Lineage: ${pointer}
+
+Primary key: Id
+
+Dependencies:
+  - {pointer}
+*/
+select cast(Id as int) as Id from {pointer}
+"""
+
+
+def _pointed_project():
+    files = project()
+    files[NODES["P"].path] = (
+        pointer() + f"  {REPORTING}/Sales.PV: {SALES}/Tables/Sales.V\n"
+    )
+    files[f"{REPORTING}/Sales.PVR.sql"] = _reads("Sales.PVR", "Sales.PV")
+    files[f"{MART}/schemas/Sales.yml"] = "Schema ID: Sales\nDescription: Sales.\n"
+    files[f"{MART}/shortcuts.yml"] = (
+        f"logical:\n  {MART}/Sales.PW: {REPORTING}/Sales.WV\n"
+    )
+    files[f"{MART}/Sales.MT.sql"] = _reads("Sales.MT", "Sales.PW")
+    return files
+
+
+@pytest.fixture(scope="module")
+def pointed(tmp_path_factory):
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        life = Lifecycle(
+            tmp_path_factory.mktemp("pointed") / "repo",
+            _pointed_project(),
+            monkeypatch,
+            targets=POINTED_TARGETS,
+        )
+        first = life.build()
+        assert first.error is None and first.result.succeeded, first.statuses
+        life.load()
+        return copy.deepcopy((life.rows, life.physical, life.contents))
+    finally:
+        monkeypatch.undo()
+
+
+@weaver_test()
+@pytest.mark.parametrize("kind", list(POINTED))
+def test_a_pointer_on_a_view_no_impact_alone_names_is_refreshed(
+    pointed, kind, tmp_path, monkeypatch
+):
+    """A View holds no data, so the ordinary rules redefine it with a new
+    build datetime. The pointer on it is refreshed in the same Build, so its
+    reader stays loaded and the next ordinary Build plans nothing."""
+
+    life = Lifecycle(
+        tmp_path / "repo",
+        _pointed_project(),
+        monkeypatch,
+        targets=POINTED_TARGETS,
+    )
+    life.rows, life.physical, life.contents = copy.deepcopy(pointed)
+    subject, pointer_identity, (reader_item, reader) = POINTED[kind]
+    reader_target = POINTED_TARGETS[reader_item]
+    reader_identity = f"{reader_item}/{reader}"
+    node = NODES[subject]
+    edit = EDITS[("view" if kind == "lakehouse_view" else "warehouse_view", "metadata")]
+    for path, text in edit.items():
+        life.edit(path, text)
+    pointer_row = copy.deepcopy(life.registered(pointer_identity))
+    reader_row = copy.deepcopy(life.registered(reader_identity))
+    reader_status = life.status(reader_identity)
+    assert life.content(reader_target, "tables", reader) == "loaded"
+
+    step = life.build(no_impact=[node.name])
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert (
+        life.registered(pointer_identity)["build_datetime"]
+        != pointer_row["build_datetime"]
+    ), "the pointer was not refreshed"
+    assert life.registered(reader_identity) == reader_row
+    assert life.status(reader_identity) == reader_status
+    assert life.content(reader_target, "tables", reader) == "loaded"
+
+    settled_step = life.build(dry_run=True)
+    assert settled_step.error is None, settled_step.error
+    assert not settled_step.selection.selected_for_build
+    assert not settled_step.selection.selected_for_drop
+    after = life.build()
+    assert after.error is None and after.result.succeeded, after.statuses
+    assert life.content(reader_target, "tables", reader) == "loaded"

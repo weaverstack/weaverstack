@@ -11,13 +11,13 @@ The model:
 3. Both: ``rebuild`` overrides for the object itself, and its descendants are
    not impacted.
 
-Each table below is a table of the specification, written out by hand, and
-each test is named after the row it proves. The decisions are pure functions:
-:func:`weaver.build_bundle.incremental.treatment` for what happens to an
-object and its readers, and :func:`weaver.build_bundle.in_place.eligibility`
-for whether ``no_impact`` alone may keep it. The lifecycle cells in
-``test_build_no_impact_matrix_cycle.py`` prove the same outcomes end to end,
-by every route.
+Each table below is a table of the specification, written out by hand once,
+and each test is named after the row it proves. The decisions are pure
+functions: :func:`weaver.build_bundle.incremental.treatment` for what happens
+to an object and its readers, and :func:`weaver.build_bundle.in_place.eligibility`
+for whether ``no_impact`` alone may keep it. The lifecycle matrix in
+``test_build_no_impact_matrix_cycle.py`` derives its expected outcomes from
+these tables and proves them end to end, by every route.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from weaver.build_bundle.incremental import (
     KEPT,
     REBUILT,
     Treatment,
+    protected,
     treatment,
 )
 
@@ -129,20 +130,58 @@ def test_rule_2_in_short_no_impact_makes_a_changed_object_an_ad_hoc_prohibit_reb
     assert not ad_hoc.readers and protected.readers
 
 
+#: Rule 2's exception: a mirrored (borrowed) Prohibit rebuild object holds none
+#: of its own data, so Prohibit rebuild does not guard it. Rebuilt, it is
+#: materialised, and nothing asks first.
+RULE_2_MIRRORED = {
+    ("is only reached", "neither"): Treatment(REBUILT, readers=True),
+    ("is only reached", "rebuild"): Treatment(REBUILT, readers=True),
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("cell", list(RULE_2_MIRRORED), ids=" / ".join)
+def test_rule_2_a_mirrored_prohibit_rebuild_object_that(cell):
+    from types import SimpleNamespace
+
+    from weaver.build_bundle.materialisation import protected_mirrors
+    from weaver.declaration.metadata import TABLE as TABLE_KIND
+    from weaver.declaration.model import parse_installed_identity
+
+    identity = parse_installed_identity("Lakehouse/Sales/Tables/Sales.G")
+    source = SimpleNamespace(
+        kind=TABLE_KIND, document=SimpleNamespace(prohibit_rebuild=True)
+    )
+    repository = SimpleNamespace(source_documents={identity: source})
+    registered = {identity: SimpleNamespace(object_role="data")}
+    guarded = protected(repository, registered, {identity}, identity)
+    # Only a guarded object asks first (``BuildSelection.overridden``).
+    assert not guarded
+    state, named = cell
+    decided = treatment(
+        changed=state == "changed", prohibit_rebuild=guarded, **DIRECTIVES[named]
+    )
+    assert decided == RULE_2_MIRRORED[cell]
+    # Its rebuild is a materialisation.
+    assert identity in protected_mirrors(repository, [identity], {identity: "mirror"})
+
+
+#: An unprotected object only reached: rebuilt and passing impact on, unless
+#: no_impact holds it.
+REACHED = {
+    "neither": Treatment(REBUILT, readers=True),
+    "rebuild": Treatment(REBUILT, readers=True),
+    "no_impact only": Treatment(HELD, readers=False),
+    "both": Treatment(REBUILT, readers=False),
+}
+
+
 @weaver_test()
 @pytest.mark.parametrize("named", list(DIRECTIVES))
 def test_an_unprotected_object_only_reached(named):
-    """Reached, it is rebuilt and passes impact on, unless no_impact holds it."""
-
-    expected = {
-        "neither": Treatment(REBUILT, readers=True),
-        "rebuild": Treatment(REBUILT, readers=True),
-        "no_impact only": Treatment(HELD, readers=False),
-        "both": Treatment(REBUILT, readers=False),
-    }[named]
     assert (
         treatment(changed=False, prohibit_rebuild=False, **DIRECTIVES[named])
-        == expected
+        == REACHED[named]
     )
 
 
@@ -175,12 +214,12 @@ RULES_3_AND_4 = {
         False,
         eligible.IN_PLACE,
     ),
-    "rule 3: a View has no data and is redefined in place": (
+    "rule 3: a View has no data: the ordinary rules redefine it": (
         VIEW,
         VIEW,
         AS_VIEW,
         False,
-        eligible.REDEFINE,
+        eligible.ORDINARY,
     ),
     "rule 3: a mirrored Lakehouse Table is materialised": (
         TABLE,
@@ -208,7 +247,7 @@ RULES_3_AND_4 = {
         VIEW,
         AS_VIEW,
         True,
-        eligible.REDEFINE,
+        eligible.ORDINARY,
     ),
     "rule 3: a mirrored object is never refused for being mirrored, whatever stands": (
         TABLE,
@@ -288,20 +327,13 @@ RULES_3_AND_4 = {
         True,
         eligible.MISSING_ROW,
     ),
-    "rule 4: a brand-new object is built normally": (
-        TABLE,
-        None,
-        None,
-        False,
-        eligible.NEW,
-    ),
     # A pointer holds no data: kinds agreeing, it keeps the ordinary rules.
     "a pointer whose kinds agree is repointed": (
         POINTER,
         POINTER,
         AS_SHORTCUT,
         False,
-        eligible.POINTER,
+        eligible.ORDINARY,
     ),
 }
 

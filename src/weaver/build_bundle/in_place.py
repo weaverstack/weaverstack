@@ -14,10 +14,11 @@ Whether ``no_impact`` alone may touch an object at all is decided in one place,
 declares, what its ``_.Registry`` row records (``object_type`` and
 ``object_role``) and what is installed. Mirroring is not a kind: a borrowed
 object's row records what it is, and since a mirror is physically a shortcut
-to its source, only the document and the Registry are compared. A change of kind is never metadata
-and procedures only, so the Registry must agree with both, or the Build is
-refused before any work. An object with no Registry row and nothing installed
-is new, and is built as ever.
+to its source, only the document and the Registry are compared. A change of
+kind is never metadata and procedures only, so the Registry must agree with
+both, or the Build is refused before any work. A View or pointer holds no
+data, so the ordinary rules apply to it. A new object never reaches the
+decision: nothing is installed, so nothing changed.
 
 That is only sound while the installed object still matches the new document.
 A shape change needs a recreate, so it is refused in two places:
@@ -86,16 +87,13 @@ _DICTIONARY_SHAPE = (
 # --- eligibility: one decision from (declared, Registry, installed) --------------
 
 #: What :func:`eligibility` decides for an object ``no_impact`` alone names.
-#: Nothing to keep: no Registry row and nothing installed. Built as ever.
-NEW = "new"
-#: A pointer whose kind matches: it holds no data, so the ordinary rules apply.
-POINTER = "pointer"
 #: A Table or Folder whose kind matches: its data is kept.
 IN_PLACE = "in place"
 #: A borrowed Table or Folder whose kind matches: materialised from its source.
 MATERIALISE = "materialise"
-#: A View whose kind matches: its definition is replaced.
-REDEFINE = "redefine"
+#: A View or pointer whose kind matches: it holds no data, so the ordinary
+#: rules apply.
+ORDINARY = "ordinary"
 #: Installed, but the Registry has no row for it.
 MISSING_ROW = "no Registry row"
 #: The Registry records another kind than the document declares.
@@ -156,8 +154,7 @@ def eligibility(
     ``no_impact`` says a change touches metadata and procedures only, and a
     change of kind never does, whatever the kinds. So the Registry decides:
     its row must record the kind the document declares and the kind that is
-    installed. An object with neither a row nor anything installed has
-    nothing to keep and is built as ever.
+    installed.
 
     ``borrowed`` says ``_.Mirror`` records the object as mirrored. A mirror
     is physically a shortcut or wrapper View over its source, so what is
@@ -167,15 +164,13 @@ def eligibility(
     """
 
     if registered is None:
-        return NEW if installed is None and not borrowed else MISSING_ROW
+        return MISSING_ROW
     if declared is None or declared != registered:
         return KIND_CHANGE
     if not borrowed and not registered.matches(installed):
         return DRIFT
-    if registered.role == ROLE_SHORTCUT:
-        return POINTER
-    if registered.type == "view":
-        return REDEFINE
+    if registered.role == ROLE_SHORTCUT or registered.type == "view":
+        return ORDINARY
     return MATERIALISE if borrowed else IN_PLACE
 
 

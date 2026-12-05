@@ -1,15 +1,20 @@
 """Every directive, object state, kind and route a Build can be given.
 
-How an object named in ``rebuild`` and/or ``no_impact`` is treated:
+The model, of which ``test_build_directive_spec.py`` proves each table cell as
+a pure decision:
 
-==========  ===================================================  ============
-Named in    Itself                                               Downstream
-==========  ===================================================  ============
-neither     rebuilt if changed                                   full impact
-rebuild     dropped and rebuilt, as if its signature changed     full impact
-no_impact   metadata and procedures only: its data is kept       not impacted
-both        dropped and rebuilt                                  not impacted
-==========  ===================================================  ============
+1. ``rebuild``: a candidate for normal treatment, as if its signature had
+   changed. This overrides Prohibit rebuild.
+2. ``no_impact``: taken out of the change, as if its signature had not
+   changed, but its metadata, procedure and module still go; refused if the
+   declared, Registry and physical types differ (for a mirror, declared and
+   Registry only).
+3. Both: ``rebuild`` decides the object itself, and its readers are not
+   impacted.
+
+Each cell's test id starts with the rule of the specification it proves:
+``rule1`` the four directives, ``rule2`` Prohibit rebuild, ``rule3`` what
+``no_impact`` alone keeps and ``rule4`` what it refuses.
 
 :data:`EXPECTED` writes out, by hand, what each cell does to the object and to
 its readers. A cell that cannot occur names why in :data:`NOT_APPLICABLE`, and
@@ -700,11 +705,34 @@ class Cell:
     route: str
 
     @property
+    def rule(self) -> str:
+        """The rule of the specification this cell proves.
+
+        Rule 1 is the four directives; Rule 2 Prohibit rebuild; Rule 3 what
+        no_impact alone keeps; Rule 4 what it refuses.
+        """
+
+        if self.directive == "no_impact" and self.state in (
+            "shape",
+            "to_view",
+            "to_pointer",
+        ):
+            return "rule4"
+        if self.kind == "prohibit_rebuild":
+            return "rule2"
+        if self.directive == "no_impact" and self.state not in ("reached", "untouched"):
+            return "rule3"
+        return "rule1"
+
+    @property
     def id(self) -> str:
-        return f"{self.kind}-{self.state}-{self.directive}-{self.route}"
+        return f"{self.rule}-{self.kind}-{self.state}-{self.directive}-{self.route}"
 
 
-CELLS = [Cell(*axes) for axes in itertools.product(KINDS, STATES, DIRECTIVES, ROUTES)]
+CELLS = sorted(
+    (Cell(*axes) for axes in itertools.product(KINDS, STATES, DIRECTIVES, ROUTES)),
+    key=lambda cell: cell.rule,
+)
 
 
 @weaver_test()
@@ -1049,6 +1077,14 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
     assert step.result.succeeded, step.statuses
     if cell.directive in ("neither", "no_impact"):
         assert not step.asked, step.asked
+    elif (
+        cell.kind == "prohibit_rebuild"
+        and cell.route != "flags"
+        and cell.state not in ("to_view", "to_pointer")
+    ):
+        # Rules 1 and 2: rebuild drops a Prohibit rebuild object after asking.
+        # (Its new document, a View or pointer, no longer declares it.)
+        assert step.asked, step.asked
 
     if outcome == REBUILT:
         assert_rebuilt(life, before, subject, step)
@@ -1125,7 +1161,6 @@ FOLDER = eligible.Kind("folder", "data")
 LAKE_POINTER = eligible.Kind("table", "shortcut")
 HOUSE_POINTER = eligible.Kind("view", "shortcut")
 FOLDER_POINTER = eligible.Kind("folder", "shortcut")
-MIRROR = eligible.Kind("table", "mirror")
 #: What an inventory can see: a kind, and a role only for a listed shortcut.
 AS_TABLE = eligible.Kind("table")
 AS_VIEW = eligible.Kind("view")
@@ -1240,12 +1275,6 @@ DECISIONS = {
         AS_FOLDER,
         eligible.KIND_CHANGE,
     ),
-    ("contradicts declared", "borrowed mirror"): (
-        TABLE,
-        MIRROR,
-        AS_LAKE_SHORTCUT,
-        eligible.KIND_CHANGE,
-    ),
     ("contradicts declared", "document removed"): (
         None,
         TABLE,
@@ -1332,7 +1361,7 @@ def test_no_impact_keeps_data_only_where_all_three_agree():
     it is an agreeing pointer."""
 
     declared_kinds = (TABLE, VIEW, FOLDER, LAKE_POINTER, HOUSE_POINTER, None)
-    registered_kinds = (*declared_kinds[:-1], MIRROR, None)
+    registered_kinds = (*declared_kinds[:-1], None)
     installed_kinds = (
         AS_TABLE,
         AS_VIEW,
@@ -1618,7 +1647,9 @@ def test_a_plan_that_would_drop_no_impact_data_fails_before_any_work(life, monke
     import weaver.build_bundle.incremental as incremental
 
     life.edit(*next(iter(EDITS[("lakehouse_table", "metadata")].items())))
-    monkeypatch.setattr(incremental, "updated_in_place", lambda *a, **k: (set(), set()))
+    monkeypatch.setattr(
+        incremental, "updated_in_place", lambda *a, **k: (set(), set(), set())
+    )
     before = snapshot(life)
     step = life.build(no_impact=[NODES["T"].name])
     assert step.error is not None
@@ -1745,3 +1776,101 @@ def test_the_command_line_help_states_the_four_rows():
     for text in (no_impact, policy):
         assert "until a Build with it has succeeded" in text, text
         assert "rerunning with it is safe" in text, text
+
+
+# --- Rule 3: a mirrored (borrowed) object is materialised --------------------------
+
+
+def borrow(life, short: str) -> None:
+    """Record ``short`` as borrowed from a source estate, as Mirror leaves it:
+    a ``_.Mirror`` row, and a shortcut (a wrapper View in a Warehouse) where
+    the object stood."""
+
+    from weaver.catalogue.tables import MIRROR as MIRROR_TABLE
+    from weaver.declaration.model import WeaverItemId
+
+    node = NODES[short]
+    item_type, item_name = node.identity.split("/")[:2]
+    schema, object_name = node.name.split(".")
+    if node.area == "folders":
+        schema = f"Files/{schema}"  # how the catalogue stores a Files schema
+    warehouse = item_type == "Warehouse"
+    physical = (
+        "view" if warehouse else ("folder" if node.area == "folders" else "table")
+    )
+    life.rows.setdefault(WeaverItemId(item_type, item_name), {}).setdefault(
+        MIRROR_TABLE.name, []
+    ).append(
+        {
+            "item_type": item_type,
+            "item_name": item_name,
+            "schema_name": schema,
+            "object_name": object_name,
+            "source_workspace_name": "Source",
+            "source_target_name": f"{node.target}_Source",
+            "source_schema_name": schema,
+            "source_object_name": object_name,
+            "physical_type": physical,
+        }
+    )
+    held = life.physical.setdefault(node.target, {})
+    if warehouse:
+        held["tables"].discard(node.name)
+        held.setdefault("views", set()).add(node.name)
+    else:
+        held.setdefault(f"shortcut_{node.area}", set()).add(node.name)
+    life.contents.pop((node.target, node.area, node.name.casefold()), None)
+
+
+#: Mirrored kind -> (subject, its reader, the comparison-only or metadata edit).
+MIRRORED = {
+    "mirrored_lakehouse_table": ("T", "TR", ("lakehouse_table", "comparison")),
+    "mirrored_folder": ("F", "FR", ("folder", "metadata")),
+    "mirrored_warehouse_table": ("W", "WR", ("warehouse_table", "comparison")),
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("kind", list(MIRRORED))
+def test_rule_3_a_changed_mirrored_object_under_no_impact_is_materialised(
+    life, kind, route, tmp_path
+):
+    """Materialised exactly as an edited borrowed Prohibit rebuild object is:
+    its source rows are copied in, its retained bookmark stays, its new load
+    definition is deployed and set Pending, and its readers are not
+    impacted. It is never refused for being mirrored."""
+
+    subject, reader, edit = MIRRORED[kind]
+    borrow(life, subject)
+    for path, text in EDITS[edit].items():
+        life.edit(path, text)
+    cell = Cell(edit[0], edit[1], "no_impact", route)
+    preview = life.build(dry_run=True, **options(cell, tmp_path))
+    assert preview.error is None, preview.error
+    node = NODES[subject]
+    assert node.identity in map(str, preview.selection.materialised)
+    own = [e for e in effects(preview) if e["name"] == node.name]
+    assert [e["consequence"] for e in own] == ["materialised"], own
+    assert "materialised by" in said(own[0]), own
+
+    before = snapshot(life)
+    _result, bookmark = life.status(node.identity)
+    step = run(life, cell, tmp_path)
+    assert failed(step) is None, failed(step)
+    assert step.result.succeeded, step.statuses
+    assert not step.asked, step.asked
+    slug = node.identity.replace("/", "--")
+    assert f"materialise-{slug}" in step.calls, step.calls
+    if node.area == "tables":
+        assert f"verify-{slug}" in step.calls, step.calls
+    assert life.content(node.target, node.area, node.name) == "copied"
+    assert not life.table_rows("Mirror")
+    result, kept_bookmark = life.status(node.identity)
+    assert kept_bookmark == bookmark and not is_sentinel(kept_bookmark)
+    assert result == "pending"
+    assert (
+        life.registered(node.identity)["signature"] != before[subject][0]["signature"]
+    )
+    assert_untouched(life, before, reader)
+    assert_settled(life)

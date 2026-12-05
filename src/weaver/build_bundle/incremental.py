@@ -129,9 +129,11 @@ class BuildSelection:
 
     ``in_place`` are changed Tables and Folders named in ``no_impact`` and not
     in ``rebuild``: the Build keeps their data and brings everything else up
-    to the new document, so they are neither dropped nor built. ``redefined``
-    are changed Views named the same way, whose definitions are replaced.
-    Neither impacts its readers.
+    to the new document, so they are neither dropped nor built.
+    ``materialised`` are such Tables and Folders that are borrowed through a
+    mirror: the Build copies their source rows in, as it does for an edited
+    borrowed Prohibit rebuild object. ``redefined`` are changed Views named
+    the same way, whose definitions are replaced. None impacts its readers.
     """
 
     impact: Impact
@@ -142,6 +144,13 @@ class BuildSelection:
     directives: BuildDirectives = field(default_factory=BuildDirectives)
     in_place: tuple[WeaverDocumentId, ...] = ()
     redefined: tuple[WeaverDocumentId, ...] = ()
+    materialised: tuple[WeaverDocumentId, ...] = ()
+
+    @property
+    def kept_data(self) -> tuple[WeaverDocumentId, ...]:
+        """What ``no_impact`` alone keeps the data of: in place or materialised."""
+
+        return _ordered(set(self.in_place) | set(self.materialised))
 
     def to_mapping(self) -> dict:
         return {
@@ -153,6 +162,7 @@ class BuildSelection:
             "directives": self.directives.to_mapping(),
             "in_place": [str(value) for value in self.in_place],
             "redefined": [str(value) for value in self.redefined],
+            "materialised": [str(value) for value in self.materialised],
         }
 
     @classmethod
@@ -182,6 +192,10 @@ class BuildSelection:
             redefined=tuple(
                 parse_installed_identity(value)
                 for value in mapping.get("redefined", ())
+            ),
+            materialised=tuple(
+                parse_installed_identity(value)
+                for value in mapping.get("materialised", ())
             ),
         )
 
@@ -216,6 +230,8 @@ class BuildSelection:
         cut = directives.label(identity, NO_IMPACT)
         if identity in self.in_place:
             return f"{reason}; updated in place by {cut} (data kept)"
+        if identity in self.materialised:
+            return f"{reason}; materialised by {cut} (data kept)"
         if identity in self.redefined:
             return f"{reason}; redefined in place by {cut}"
         if cut is not None and identity not in self.prohibited:
@@ -392,6 +408,56 @@ def declared_signatures(
     return signatures
 
 
+# --- the decision: rebuild, no_impact and Prohibit rebuild -------------------------
+#
+# 1. rebuild: the object is a candidate for normal treatment, as if its
+#    signature had changed. This overrides Prohibit rebuild.
+# 2. no_impact: the object is taken out of the change, as if its signature
+#    had not changed, but its metadata, procedure and module still go
+#    (refused unless its kinds agree: :mod:`.in_place`).
+# 3. Both: rebuild decides the object itself, and its readers are not
+#    impacted.
+#
+# Prohibit rebuild only stops the object's own rebuild: a changed one is kept
+# and its readers are impacted; one impact merely reaches passes nothing on.
+
+#: What a Build does to the object itself.
+REBUILT = "rebuilt"
+#: Kept, and brought up to its document in place: Prohibit rebuild.
+KEPT = "kept"
+#: Kept, and brought up to its document in place, by no_impact.
+IN_PLACE = "in place"
+#: Reached by impact, and left as installed by no_impact.
+HELD = "held"
+
+
+@dataclass(frozen=True)
+class Treatment:
+    """What happens to one object a Build reaches: ``itself``, and whether
+    its readers are impacted."""
+
+    itself: str
+    readers: bool
+
+
+def treatment(
+    *, changed: bool, rebuild: bool, no_impact: bool, prohibit_rebuild: bool
+) -> Treatment:
+    """The decision for one changed, requested or reached object.
+
+    ``changed`` is its own change, or its ``lib/`` helper's; otherwise impact
+    reached it. ``prohibit_rebuild`` is Prohibit rebuild over data it holds.
+    """
+
+    if rebuild:  # 1, and 3 when no_impact names it too
+        return Treatment(REBUILT, readers=not no_impact)
+    if no_impact:  # 2
+        return Treatment(IN_PLACE if changed else HELD, readers=False)
+    if prohibit_rebuild:  # stops its own rebuild only
+        return Treatment(KEPT, readers=changed)
+    return Treatment(REBUILT, readers=True)
+
+
 def determine_impact(
     repository: WeaverRepository,
     registered: Mapping[WeaverDocumentId, RegisteredDocument],
@@ -410,14 +476,11 @@ def determine_impact(
     destinations carry impact across items; unselected items are deferred, and
     selected identities absent from the graph end propagation.
 
-    Impact passes through no object in ``no_impact`` or ``kept``. One impact
-    reaches is held where it is: a ``no_impact`` object stays as installed, and
-    a kept one is reported as impacted, for the caller to keep. A kept object
-    that changed itself, or runs a ``lib/`` helper that did, still impacts its
-    readers, unless ``no_impact`` names it. A ``no_impact``
-    object that changed or was named in ``rebuild`` impacts none of its
-    readers; :func:`select_build` rebuilds it when ``rebuild`` names it and
-    otherwise updates it in place.
+    Whether impact passes through an object, and whether one it reaches is
+    held, is :func:`treatment`, given ``rebuild``, ``no_impact`` and
+    ``kept``, the Prohibit rebuild objects holding data. A held object is
+    reported in ``held``; every other one impact reaches is impacted, for
+    :func:`select_build` to rebuild or keep.
 
     A ``lib/`` helper is not a graph node; what it changes is the code its
     importers run. A helper whose Registry row differs from its bytes, that
@@ -449,7 +512,7 @@ def determine_impact(
     existing = set(physical_types)
     requested = set(rebuild) & selected_set & existing
     no_impact = set(no_impact) & selected_set
-    stops = no_impact | (set(kept) - requested)
+    kept = set(kept)
     items = {identity.item for identity in selected_set}
     helpers = {identity for identity in selected_set if helper_path(identity)}
     reach, cut_off = helper_reach(
@@ -474,15 +537,27 @@ def determine_impact(
         for document, found in reach.items()
         if runs.get(document) in existing and runs[document] not in changed | requested
     }
-    rebuilt = changed | requested | set(imported)
+    own = changed | set(imported)
+
+    def treated(identity) -> Treatment:
+        return treatment(
+            changed=identity in own,
+            rebuild=identity in requested,
+            no_impact=identity in no_impact,
+            prohibit_rebuild=identity in kept,
+        )
+
+    rebuilt = own | requested
     stale = {
         identity
         for identity in stale_consumers
         if identity in existing and identity in selected_set
     }
-    # A stale object was reached by impact in an earlier Build, so a cut there
-    # holds it like any other object impact reaches.
-    held = (stale & no_impact) - rebuilt
+    # A stale object was reached by impact in an earlier Build, so it is
+    # treated like any other object impact reaches.
+    held = {
+        identity for identity in stale - rebuilt if treated(identity).itself == HELD
+    }
     stale -= held
     # What only a cut helper keeps from impact is held by that cut.
     kept_by_cut = {
@@ -513,7 +588,8 @@ def determine_impact(
         by_text = {str(identity): identity for identity in selected_set}
 
         def stop(node: str) -> bool:
-            return by_text.get(node) in stops
+            found = by_text.get(node)
+            return found is not None and not treated(found).readers
 
         # The root nearest a descendant names its impact: downstream roots go
         # first, and the first root to reach a descendant is recorded.
@@ -524,17 +600,13 @@ def determine_impact(
             # Some selected identities are not graph nodes: runtime
             # artefacts, schema shortcuts and physical shortcut destinations end
             # propagation because nothing declares a dependency on them here.
-            if str(root) not in graph or root in no_impact:
-                continue
-            # A kept Prohibit rebuild object passes on no impact that reaches
-            # it, but its own change, or its helper's, reaches its readers.
-            if root in stops and root not in changed | set(imported):
+            if str(root) not in graph or not treated(root).readers:
                 continue
             for node in graph.descendants(str(root), stop=stop):
                 descendant = by_text.get(node)
                 if descendant is None or descendant not in existing:
                     continue
-                if descendant in no_impact and descendant not in rebuilt:
+                if treated(descendant).itself == HELD:
                     held.add(descendant)
                     continue
                 impacted.add(descendant)
@@ -759,11 +831,9 @@ def select_build(
 ) -> BuildSelection:
     """Decide what a Build creates, drops and rebuilds.
 
-    A Prohibit rebuild object impact reaches is kept, and impact goes no
-    further through it: it was not rebuilt, so what reads it reads what it read
-    before. One that changed itself, or runs a ``lib/`` helper that did, is
-    kept too, but impacts its readers like any changed object, unless
-    ``no_impact`` names it. Naming it in ``rebuild`` is the one override.
+    Each object impact reaches is given its :func:`treatment`. One rebuilt is
+    dropped and built; one Prohibit rebuild keeps is ``prohibited``; one
+    ``no_impact`` keeps is decided by :func:`updated_in_place`.
     """
 
     selected = set(selected)
@@ -790,15 +860,25 @@ def select_build(
         kept=guarded,
     )
     requested = set(impact.requested)
-    in_place, redefined = updated_in_place(
+    own = set(impact.changed) | set(impact.imported)
+    itself = {
+        identity: treatment(
+            changed=identity in own,
+            rebuild=identity in requested,
+            no_impact=identity in directives.no_impact,
+            prohibit_rebuild=identity in guarded,
+        ).itself
+        for identity in impact.impacted
+    }
+    prohibited = {identity for identity, done in itself.items() if done == KEPT}
+    in_place, redefined, materialised = updated_in_place(
         repository,
-        impact,
+        {identity for identity, done in itself.items() if done == IN_PLACE},
         directives,
         registered=registered,
         mirrored=mirrored,
         inventories=inventories,
     )
-    prohibited = (set(impact.impacted) & guarded) - requested - in_place
     relinked = relinked_pointers(
         repository,
         impact,
@@ -843,73 +923,76 @@ def select_build(
         directives=directives,
         in_place=_ordered(in_place),
         redefined=_ordered(redefined),
+        materialised=_ordered(materialised),
     )
 
 
 def updated_in_place(
     repository,
-    impact: Impact,
+    candidates: set[WeaverDocumentId],
     directives: BuildDirectives,
     *,
     registered,
     mirrored,
     inventories,
-) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId]]:
-    """The changed objects a ``no_impact`` instruction alone updates in place.
+) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId], set[WeaverDocumentId]]:
+    """How ``no_impact`` keeps each changed object it alone names, and how.
 
-    Each changed object, or importer of a changed ``lib/`` helper, that
-    ``no_impact`` names and ``rebuild`` does not is decided once, by
+    Each of ``candidates`` (:data:`IN_PLACE` by :func:`treatment`) is decided
+    once, by
     :func:`~weaver.build_bundle.in_place.eligibility`, from the kind its
     document declares, the kind its Registry row records and the kind that is
-    installed. A Table or Folder keeping its kind keeps its data: the first
-    set. A View keeping its kind is redefined: the second. A pointer keeping
-    its kind, and a new object with no Registry row and nothing installed,
-    follow the ordinary rules. Any disagreement refuses the Build here,
-    before any work: a change of kind is never metadata and procedures only.
+    installed. For a borrowed object, one ``mirrored`` holds, what is
+    installed is its mirror's shortcut, so only the first two are compared.
+
+    It returns three sets. A Table or Folder keeping its kind keeps its data
+    in place: the first. A View keeping its kind is redefined: the second. A
+    borrowed Table or Folder keeping its kind is materialised: the third. A
+    pointer keeping its kind, and a new object with no Registry row and
+    nothing installed, follow the ordinary rules. Any disagreement refuses the
+    Build here, before any work: a change of kind is never metadata and
+    procedures only.
     """
 
-    from .in_place import (
-        IN_PLACE,
-        REDEFINE,
-        REFUSED,
-        declared_kind,
-        eligibility,
-        installed_kind,
-        refuse_ineligible,
-        registered_kind,
-    )
+    from . import in_place as eligible
     from .policy import NO_IMPACT
 
-    named = set(directives.no_impact) - set(directives.rebuild)
-    candidates = (set(impact.changed) | set(impact.imported)) & named
-    mirrored = set(mirrored)
     pointers = shortcut_destinations(repository)
-    data, views, refused = set(), set(), []
+    kept = {
+        eligible.IN_PLACE: set(),
+        eligible.REDEFINE: set(),
+        eligible.MATERIALISE: set(),
+    }
+    refused = []
     for identity in sorted(candidates, key=str):
         inventory = inventories.get(identity.item)
-        declared = declared_kind(
+        declared = eligible.declared_kind(
             repository,
             identity,
             pointers=pointers,
             warehouse=getattr(inventory, "kind", None) == "warehouse",
         )
-        recorded = registered_kind(registered, mirrored, identity)
+        recorded = eligible.registered_kind(registered, identity)
         if declared is None and (
             recorded is None or recorded.type not in ("table", "view", "folder")
         ):
             # A lib/ helper or a validation: a runtime artefact, deployed as ever.
             continue
-        installed = installed_kind(inventory, identity)
-        decided = eligibility(declared, recorded, installed)
-        if decided == IN_PLACE:
-            data.add(identity)
-        elif decided == REDEFINE:
-            views.add(identity)
-        elif decided in REFUSED:
+        installed = eligible.installed_kind(inventory, identity)
+        decided = eligible.eligibility(
+            declared, recorded, installed, borrowed=identity in mirrored
+        )
+        if decided in kept:
+            kept[decided].add(identity)
+        elif decided in eligible.REFUSED:
             label = directives.label(identity, NO_IMPACT)
             refused.append((identity, label, declared, recorded, installed))
-    refuse_ineligible(refused)
-    return data, views
+    eligible.refuse_ineligible(refused)
+    return (
+        kept[eligible.IN_PLACE],
+        kept[eligible.REDEFINE],
+        kept[eligible.MATERIALISE],
+    )
 
 
 def _physical_types(repository, *, selected, inventories) -> dict:

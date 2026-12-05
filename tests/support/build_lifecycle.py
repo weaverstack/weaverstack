@@ -449,9 +449,16 @@ class Lifecycle:
                     if kind in _HOLDS_DATA and self.contents.pop(key, None):
                         step.dropped.add(f"{name}:{change['name']}")
                 else:
+                    copied = change["action_id"].startswith("materialise-")
+                    if copied:
+                        # Materialising replaces the mirror's shortcut or
+                        # wrapper View with the object itself.
+                        for borrowed in (*_SHORTCUTS, "views"):
+                            held.get(borrowed, set()).discard(
+                                folded.get(change["name"].casefold(), change["name"])
+                            )
                     held.setdefault(kind, set()).add(change["name"])
                     if kind in _HOLDS_DATA:
-                        copied = change["action_id"].startswith("materialise-")
                         self.contents[key] = "copied" if copied else "empty"
                         step.created.add(f"{name}:{change['name']}")
         certification = envelope.get("certification", {})

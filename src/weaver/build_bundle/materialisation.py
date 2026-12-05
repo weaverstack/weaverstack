@@ -16,7 +16,14 @@ from .stages import BUILD, PlannedStage
 MATERIALISE_MIRROR = "materialise_mirror"
 
 
-def protected_mirrors(repository, selected, mirrored):
+def protected_mirrors(repository, selected, mirrored, kept=()):
+    """The selected borrowed Tables and Folders Build materialises.
+
+    Each is marked Prohibit rebuild, or is in ``kept``: a changed object that
+    ``no_impact`` alone names, which keeps its data the same way.
+    """
+
+    kept = set(kept)
     return {
         identity: mirrored[identity]
         for identity in selected
@@ -24,7 +31,10 @@ def protected_mirrors(repository, selected, mirrored):
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)
         and identity in repository.source_documents
         and repository.source_documents[identity].kind in (FOLDER, TABLE)
-        and repository.source_documents[identity].document.prohibit_rebuild
+        and (
+            repository.source_documents[identity].document.prohibit_rebuild
+            or identity in kept
+        )
     }
 
 

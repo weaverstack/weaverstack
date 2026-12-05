@@ -198,7 +198,7 @@ def generate_item_build_bundle(
     selected_for_drop = set(selection.selected_for_drop)
     selected_for_build = set(selection.selected_for_build)
     removed = set(registered) - selected_ids
-    if selection.in_place:
+    if selection.kept_data:
         from .in_place import refuse_shape_changes
 
         refuse_shape_changes(repository, catalogue, selection, inventories)
@@ -258,7 +258,10 @@ def generate_item_build_bundle(
             target_by_item=target_by_item,
             inventories=inventories,
             materialised=protected_mirrors(
-                repository, selected_for_build, catalogue.mirrors
+                repository,
+                selected_for_build,
+                catalogue.mirrors,
+                selection.materialised,
             ),
         )
     )
@@ -312,7 +315,10 @@ def generate_item_build_bundle(
         | changed_semantic_validations(repository, catalogue, items=target_by_item),
         holds_table=_catalogue_holds(inventories),
         preserved_data=protected_mirrors(
-            repository, selected_for_build, catalogue.mirrors
+            repository,
+            selected_for_build,
+            catalogue.mirrors,
+            selection.materialised,
         ),
     )
     reconciliation = render_runtime_state_reconciliation(
@@ -357,6 +363,7 @@ def generate_item_build_bundle(
                 catalogue_target=catalogue_target,
                 mirrored=catalogue.mirrors,
                 in_place=set(selection.in_place),
+                materialised=set(selection.materialised),
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
@@ -426,7 +433,6 @@ def generate_item_build_bundle(
     refuse_data_loss(
         selection,
         registered=registered,
-        mirrored=catalogue.mirrors,
         inventories=inventories,
         target_by_item=target_by_item,
         effects=effects,
@@ -715,12 +721,14 @@ def plan_item_build(
     shortcut_sources=None,
     mirrored=(),
     in_place=(),
+    materialised=(),
 ) -> PlannedItem:
     """Plan one item's ordered physical stages from a selection and inventory.
 
     ``in_place`` are the Tables and Folders whose data the Build keeps while
-    it brings the rest up to their documents; each Table's shape is checked
-    before any other action in the plan (:mod:`.in_place`).
+    it brings the rest up to their documents, and ``materialised`` the
+    borrowed ones ``no_impact`` alone materialises; each Table's shape is
+    checked before any other action in the plan (:mod:`.in_place`).
     """
 
     arguments = dict(
@@ -740,6 +748,7 @@ def plan_item_build(
         shortcut_sources=shortcut_sources,
         mirrored=mirrored,
         in_place=set(in_place),
+        materialised=set(materialised),
     )
     if item.item_type == SEMANTIC_MODEL:
         from .semantic import semantic_readback_stage, semantic_stage
@@ -815,6 +824,7 @@ def _plan_item(
     shortcut_sources,
     mirrored,
     in_place,
+    materialised,
     shortcut_planner,
     prune_planner,
     drop_planner,
@@ -825,7 +835,9 @@ def _plan_item(
 ) -> PlannedItem:
     from .materialisation import materialisation_stages, protected_mirrors
 
-    preserved = protected_mirrors(repository, selected_for_build, mirrored)
+    preserved = protected_mirrors(
+        repository, selected_for_build, mirrored, materialised
+    )
     selected_for_drop = selected_for_drop - preserved.keys()
     selected_for_build = selected_for_build - preserved.keys()
     shortcuts = shortcut_planner(
@@ -900,7 +912,9 @@ def _plan_item(
     )
     from .in_place import verify_stage
 
-    verified = verify_stage(repository, in_place, item=item, target=target)
+    verified = verify_stage(
+        repository, in_place | materialised, item=item, target=target
+    )
     if verified is not None:
         stages.append(verified)
 

@@ -3,12 +3,18 @@
 A changed Table or Folder that a ``no_impact`` instruction alone names keeps
 its rows, Delta history, Bookmark and LoadStatus. Build republishes its
 Registry row and catalogue entries, and redeploys its load procedure or module,
-as it does for any changed runtime artefact. Nothing drops or creates it.
+as it does for any changed runtime artefact. Nothing drops or creates it. A
+borrowed (mirrored) Table or Folder is materialised instead, exactly as Build
+materialises an edited borrowed Prohibit rebuild object
+(:mod:`.materialisation`): its source rows are copied into a local object and
+its retained bookmarks stay.
 
 Whether ``no_impact`` alone may touch an object at all is decided in one place,
 :func:`eligibility`, from three readings of its kind: what the document
 declares, what its ``_.Registry`` row records (``object_type`` and
-``object_role``) and what is installed. A change of kind is never metadata
+``object_role``) and what is installed. Mirroring is not a kind: a borrowed
+object's row records what it is, and since a mirror is physically a shortcut
+to its source, only the document and the Registry are compared. A change of kind is never metadata
 and procedures only, so the Registry must agree with both, or the Build is
 refused before any work. An object with no Registry row and nothing installed
 is new, and is built as ever.
@@ -79,10 +85,6 @@ _DICTIONARY_SHAPE = (
 
 # --- eligibility: one decision from (declared, Registry, installed) --------------
 
-#: The role a Registry row is read as while ``_.Mirror`` records the object as
-#: borrowed from another catalogue: its row still says what it is logically.
-ROLE_MIRROR = "mirror"
-
 #: What :func:`eligibility` decides for an object ``no_impact`` alone names.
 #: Nothing to keep: no Registry row and nothing installed. Built as ever.
 NEW = "new"
@@ -90,6 +92,8 @@ NEW = "new"
 POINTER = "pointer"
 #: A Table or Folder whose kind matches: its data is kept.
 IN_PLACE = "in place"
+#: A borrowed Table or Folder whose kind matches: materialised from its source.
+MATERIALISE = "materialise"
 #: A View whose kind matches: its definition is replaced.
 REDEFINE = "redefine"
 #: Installed, but the Registry has no row for it.
@@ -128,10 +132,7 @@ class Kind:
     def matches(self, other: "Kind | None") -> bool:
         if other is None or self.type != other.type:
             return False
-        if self.role is None or other.role is None:
-            return True
-        pointers = {ROLE_SHORTCUT, ROLE_MIRROR}
-        return self.role == other.role or {self.role, other.role} <= pointers
+        return self.role is None or other.role is None or self.role == other.role
 
     def __str__(self) -> str:
         from ..catalogue.tables import OBJECT_ROLE_VOCABULARY, OBJECT_TYPE_VOCABULARY
@@ -144,7 +145,11 @@ class Kind:
 
 
 def eligibility(
-    declared: Kind | None, registered: Kind | None, installed: Kind | None
+    declared: Kind | None,
+    registered: Kind | None,
+    installed: Kind | None,
+    *,
+    borrowed: bool = False,
 ) -> str:
     """Whether ``no_impact`` alone can update one changed object, and how.
 
@@ -153,17 +158,25 @@ def eligibility(
     its row must record the kind the document declares and the kind that is
     installed. An object with neither a row nor anything installed has
     nothing to keep and is built as ever.
+
+    ``borrowed`` says ``_.Mirror`` records the object as mirrored. A mirror
+    is physically a shortcut or wrapper View over its source, so what is
+    installed is not considered: the document and the Registry decide alone.
+    A borrowed Table or Folder whose kinds agree keeps its data by being
+    materialised.
     """
 
     if registered is None:
-        return NEW if installed is None else MISSING_ROW
+        return NEW if installed is None and not borrowed else MISSING_ROW
     if declared is None or declared != registered:
         return KIND_CHANGE
-    if not registered.matches(installed):
+    if not borrowed and not registered.matches(installed):
         return DRIFT
     if registered.role == ROLE_SHORTCUT:
         return POINTER
-    return REDEFINE if registered.type == "view" else IN_PLACE
+    if registered.type == "view":
+        return REDEFINE
+    return MATERIALISE if borrowed else IN_PLACE
 
 
 def declared_kind(repository, identity, *, pointers, warehouse: bool) -> Kind | None:
@@ -184,16 +197,14 @@ def declared_kind(repository, identity, *, pointers, warehouse: bool) -> Kind | 
     return None if kind is None else Kind(kind, ROLE_DATA)
 
 
-def registered_kind(registered, mirrored, identity) -> Kind | None:
-    """The kind its ``_.Registry`` row records; a borrowed mirror's role is
-    :data:`ROLE_MIRROR`."""
+def registered_kind(registered, identity) -> Kind | None:
+    """The kind its ``_.Registry`` row records. A borrowed object's row
+    records what it is, like any other."""
 
     row = registered.get(identity)
     if row is None:
         return None
-    return Kind(
-        row.object_type, ROLE_MIRROR if identity in mirrored else row.object_role
-    )
+    return Kind(row.object_type, row.object_role)
 
 
 def installed_kind(inventory, identity) -> Kind | None:
@@ -240,8 +251,9 @@ def refuse_ineligible(refused) -> None:
 def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
     """Refuse, before any work, an in-place update the plan can see is a recreate.
 
-    :func:`eligibility` has already proved each object keeps its kind. A
-    Folder has no shape. A Table's primary key, Not null list and identity
+    :func:`eligibility` has already proved each object keeps its kind. Each
+    is updated in place or, borrowed, materialised (``selection.kept_data``).
+    A Folder has no shape. A Table's primary key, Not null list and identity
     column, recorded in ``_.TableDictionary``, must be unchanged; anything
     else about its shape is checked where it is known. A shape a query infers
     must not read anything this Build rebuilds.
@@ -258,7 +270,7 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
         str(identity)
         for identity in (*selection.selected_for_drop, *selection.impact.new)
     }
-    for identity in selection.in_place:
+    for identity in selection.kept_data:
         source = repository.source_documents[identity]
         label = selection.directives.label(identity, NO_IMPACT)
         if source.kind != TABLE:
@@ -647,20 +659,21 @@ def shape_differences(wanted, installed, detail, declared=None) -> list[str]:
 
 
 def refuse_data_loss(
-    selection, *, registered, mirrored, inventories, target_by_item, effects, changes
+    selection, *, registered, inventories, target_by_item, effects, changes
 ) -> None:
     """Fail, before any work, a plan that drops data ``no_impact`` alone keeps.
 
     An object ``no_impact`` names and ``rebuild`` does not keeps its data,
     whatever path the planner took. Every installed table or folder holding
-    its own data is checked against the plan's effects and the physical
-    changes its actions declare; one dropped or removed is a defect in
-    Weaver, never a plan to carry out.
+    data, its own or, mirrored, its source's, is checked against the plan's
+    effects and the physical changes its actions declare; one dropped or
+    removed is a defect in Weaver, never a plan to carry out. A pointer holds
+    none, so repointing one loses nothing.
     """
 
+    from ..catalogue.tables import ROLE_SHORTCUT
     from ..dry_run import DROPPED_DATA, PRUNED
     from .effects import DATA_LOST
-    from .incremental import installed_as_pointer
 
     named = set(selection.directives.no_impact) - set(selection.directives.rebuild)
     kept = {}
@@ -670,8 +683,9 @@ def refuse_data_loss(
         if inventory is None or target is None:
             continue
         installed = inventory.physical_type(identity)
-        if installed not in ("table", "folder") or installed_as_pointer(
-            registered, set(mirrored), identity
+        row = registered.get(identity)
+        if installed not in ("table", "folder") or (
+            row is not None and row.object_role == ROLE_SHORTCUT
         ):
             continue
         kept[(target.id, installed, identity.object_id.qualified.casefold())] = identity

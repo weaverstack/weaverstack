@@ -605,35 +605,57 @@ first, so each impacted object records the root it came from
 (`Impact.origins`), which the dry run gives as its reason
 (`BuildSelection.cause`).
 
-How an object named in `rebuild` and/or `no_impact` is treated, when it has
-changed or been requested:
+The directives are one decision, `incremental.treatment`, which follows
+the model:
 
-| Named in | Itself | Downstream |
+1. `rebuild`: the object is a candidate for normal treatment, as if its
+   signature had changed. This overrides Prohibit rebuild.
+2. `no_impact`: the object is taken out of the change, as if its signature
+   had not changed, but its metadata, procedure and module still go. This is
+   refused if the declared, Registry and physical types differ; for a
+   mirrored object the physical type is not considered.
+3. Both: `rebuild` decides the object itself, and its readers are not
+   impacted.
+
+For a changed (or requested) object:
+
+| Named in | The object itself | Its readers |
 |---|---|---|
-| neither | rebuilt if changed | full impact |
-| `rebuild` | dropped and rebuilt, as if its signature had changed | full impact |
-| `no_impact` | metadata and procedures only: its data is kept | not impacted |
-| both | dropped and rebuilt | not impacted |
+| neither | rebuilt (dropped and rebuilt) | impacted |
+| `rebuild` | dropped and rebuilt (asks first if Prohibit rebuild) | impacted |
+| `no_impact` only | kept: metadata and load artefacts updated in place | not impacted |
+| both | dropped and rebuilt (asks first if Prohibit rebuild) | not impacted |
 
-Impact passes through no `no_impact` object and no kept Prohibit rebuild
-object. A `no_impact` object impact reaches is held: its Registry row,
-certification, Bookmark and LoadStatus stay as they are.
+Prohibit rebuild only stops the object's own rebuild:
 
-The Registry decides whether `no_impact` alone may touch an object that
+| A Prohibit rebuild object that… | Not named | `no_impact` only | `rebuild` | both |
+|---|---|---|---|---|
+| changed | kept, readers impacted | kept, readers not impacted | dropped and rebuilt after asking, readers impacted | dropped and rebuilt after asking, readers not impacted |
+| is only reached | kept, passes nothing on | held | dropped and rebuilt after asking, readers impacted | dropped and rebuilt after asking, readers not impacted |
+
+`determine_impact` asks `treatment` whether impact passes through each object
+and whether one it reaches is held; `select_build` asks it what happens to
+each object impact reached. A `no_impact` object impact reaches is held: its
+Registry row, certification, Bookmark and LoadStatus stay as they are.
+
+The Registry decides whether `no_impact` alone may keep an object that
 changed (`in_place.eligibility`, called once per object from
 `incremental.updated_in_place`). It reads three kinds, each as an
 `object_type` and `object_role`: what the document declares, what the
-object's `_.Registry` row records (a borrowed mirror's role is mirror) and
-what is installed. A change of kind is never metadata and procedures only,
-for any kinds, so the Build is refused before any work, with
-`registry type and declared type mismatch, cannot use no-impact`, when:
+object's `_.Registry` row records and what is installed. Mirroring is not a
+kind: a mirrored object's row records what it is, and since a mirror is
+physically a shortcut or wrapper View over its source, only the declared
+and Registry kinds are compared for it. A change of kind is never metadata
+and procedures only, for any kinds, so the Build is refused before any
+work, with `registry type and declared type mismatch, cannot use
+no-impact`, when:
 - the object is installed and has no Registry row;
 - the Registry's kind differs from the declared document's: Table, View,
-  Folder, pointer and mirror, in any direction;
-- the Registry's kind differs from what is installed (drift). Build first
-  withdraws Registry rows the inventory disproves, so a drift of type reaches
-  this as a missing row; a drift of role is an owned row where the inventory
-  lists a shortcut.
+  Folder and pointer, in any direction;
+- the Registry's kind differs from what is installed (drift), for an object
+  that is not mirrored. Build first withdraws Registry rows the inventory
+  disproves, so a drift of type reaches this as a missing row; a drift of
+  role is an owned row where the inventory lists a shortcut.
 
 The refusal names each object, what the Registry records, what is declared
 and what is installed. For a real change of kind, name it in both `rebuild`
@@ -644,7 +666,12 @@ readers), then use `no_impact`. An object with no Registry row and
 nothing installed is new: it is built as ever, so a broad pattern never
 blocks it.
 
-When all three agree, an installed Table or Folder, Prohibit rebuild or not,
+When the kinds agree, a mirrored Table or Folder is materialised
+(`BuildSelection.materialised`) exactly as an edited mirrored Prohibit rebuild
+object is (below, "Build materialises selected edited borrowed objects"): its
+source rows are copied into a local object, retained bookmarks stay, its new
+load definition is deployed and set Pending, and its readers are not
+impacted. Any other installed Table or Folder, Prohibit rebuild or not,
 is updated in place (`BuildSelection.in_place`, `build_bundle.in_place`):
 nothing drops or creates it, so its rows, Delta history, Bookmark and
 LoadStatus stay, while publication brings its Registry row and catalogue
@@ -656,8 +683,8 @@ LoadStatus is not reset, because the data did not change. A View is
 redefined (`redefined`). A pointer holds no data of its own and keeps the
 ordinary rules.
 
-A Table whose kind agrees can still not be updated in place when its shape
-changes, and the Build refuses it before any work, naming the object and the
+A Table whose kind agrees, mirrored or not, can still not be kept when its
+shape changes, and the Build refuses it before any work, naming the object and the
 difference and saying to add it to `rebuild` or remove it from `no_impact`:
 - a changed primary key, Not null list or identity column, compared from
   `_.TableDictionary`;
@@ -676,8 +703,8 @@ difference and saying to add it to `rebuild` or remove it from `no_impact`:
   collation in `sys.columns`, and drops it.
 
 The planner then asserts that no `dropped_data` effect, data-losing prune or
-table or folder removal names an object `no_impact` alone keeps
-(`in_place.refuse_data_loss`); a plan that would is a defect and fails before
+table or folder removal names an object `no_impact` alone keeps, mirrored
+ones included (`in_place.refuse_data_loss`); a plan that would is a defect and fails before
 any work.
 
 Stored row signatures were taken over the old comparison columns, so after an
@@ -713,7 +740,9 @@ nothing. So a T1 Folder whose code or imported helper changes rebuilds the
 Tables reading it. `rebuild` is the one
 override, and the CLI and `weaver.build(confirm=...)` ask before it drops one;
 updating one in place drops nothing and asks nothing, and a dry run never
-asks. A borrowed mirror is materialised, not overridden, so it asks nothing. A
+asks. A borrowed mirror holds none of its own data, so Prohibit rebuild does
+not guard it: a changed or requested one is materialised, not overridden, and
+asks nothing. A
 pointer impact reaches is refreshed in place; one that a cut holds, or that
 stands directly on a cut object that is rebuilt, is refreshed too, so it reads
 the rebuilt object while impact stops.

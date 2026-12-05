@@ -36,6 +36,7 @@ nullability, identity and collation in ``sys.columns``, and drops it.
 from __future__ import annotations
 
 import json
+import re
 
 from ..declaration.metadata import FOLDER, TABLE
 from ..errors import BuildError
@@ -400,15 +401,67 @@ def describe_shape(rows) -> list[tuple[str, str]]:
     return found
 
 
+# Spellings Spark's type parser reads as the same type: ``real`` is FloatType,
+# ``timestamp_ltz`` is TimestampType, ``dec`` and ``numeric`` are DecimalType.
+# ``char(n)`` and ``varchar(n)`` are not here: on Delta, Spark keeps the length
+# and enforces it on every write, so they differ from ``string``.
+_SPARK_ALIASES = {"real": "float", "timestamp_ltz": "timestamp"}
+_SPARK_DECIMAL = re.compile(r"(?:decimal|dec|numeric)(?:\((\d+)(?:,(\d+))?\))?")
+
+
 def spark_type(value: str) -> str:
-    """A Spark type as Delta records it, so aliases compare equal."""
+    """A Spark type in one spelling, so spellings Spark reads alike compare equal.
+
+    ``decimal`` is ``decimal(10,0)`` and ``decimal(p)`` is ``decimal(p,0)``,
+    as Spark defaults them. Element, key, value and field types of ``array``,
+    ``map`` and ``struct`` are normalised the same way. A type that is
+    genuinely different, ``varchar(n)`` against ``string`` included, keeps a
+    different spelling.
+    """
 
     from ..sessions.delta_profile import _delta_type
 
+    compact = re.sub(r"\s*([<>(),:])\s*", r"\1", " ".join(value.lower().split()))
     try:
-        return _delta_type(value)
+        return _spark_type(compact, _delta_type)
     except ValueError:
-        return " ".join(value.lower().split())
+        return compact
+
+
+def _spark_type(text: str, delta_type) -> str:
+    for prefix in ("array<", "map<", "struct<"):
+        if text.startswith(prefix) and text.endswith(">"):
+            parts = _split_top_level(text[len(prefix) : -1])
+            if prefix == "struct<":
+                fields = []
+                for part in parts:
+                    name, colon, inner = part.partition(":")
+                    if not colon:
+                        raise ValueError(text)
+                    fields.append(f"{name}:{_spark_type(inner, delta_type)}")
+                return f"struct<{','.join(fields)}>"
+            if len(parts) != (1 if prefix == "array<" else 2):
+                raise ValueError(text)
+            inner = ",".join(_spark_type(part, delta_type) for part in parts)
+            return f"{prefix}{inner}>"
+    if match := _SPARK_DECIMAL.fullmatch(text):
+        precision, scale = match.groups()
+        text = f"decimal({precision or 10},{scale or 0})"
+    return delta_type(_SPARK_ALIASES.get(text, text))
+
+
+def _split_top_level(text: str) -> list[str]:
+    parts, depth, start = [], 0, 0
+    for index, character in enumerate(text):
+        if character in "<(":
+            depth += 1
+        elif character in ">)":
+            depth -= 1
+        elif character == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
 
 
 def shape_differences(wanted, installed, detail, declared=None) -> list[str]:

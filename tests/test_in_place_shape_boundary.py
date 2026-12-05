@@ -15,6 +15,7 @@ from weaver.build_bundle.in_place import (
     describe_shape,
     scratch_table,
     shape_differences,
+    spark_type,
     warehouse_shape_check,
 )
 from weaver.declaration.source import read_source_document
@@ -91,6 +92,63 @@ def test_describe_stops_at_the_first_section():
 )
 def test_a_delta_shape_difference(installed, detail, declared, expected):
     assert shape_differences(WANTED, installed, detail, declared) == expected
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "declared, described",
+    [
+        ("real", "float"),
+        ("FLOAT", "float"),
+        ("bigint", "long"),
+        ("integer", "int"),
+        ("smallint", "short"),
+        ("tinyint", "byte"),
+        ("decimal", "decimal(10,0)"),
+        ("decimal(12)", "decimal(12,0)"),
+        ("numeric(12, 2)", "decimal(12,2)"),
+        ("dec(5,1)", "decimal(5,1)"),
+        ("timestamp_ltz", "timestamp"),
+        ("ARRAY< INTEGER >", "array<int>"),
+        ("map<string, real>", "map<string,float>"),
+        ("struct<a: bigint, b: decimal>", "struct<a:long,b:decimal(10,0)>"),
+    ],
+)
+def test_spellings_spark_reads_as_one_type_compare_equal(declared, described):
+    assert spark_type(declared) == spark_type(described)
+    assert (
+        shape_differences(
+            [("Id", "string", True), ("Amount", declared, False)],
+            [("Id", "string"), ("Amount", described)],
+            {},
+        )
+        == []
+    )
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "declared, described",
+    [
+        ("string", "varchar(10)"),
+        ("varchar(10)", "varchar(20)"),
+        ("string", "char(10)"),
+        ("float", "double"),
+        ("decimal", "decimal(12,0)"),
+        ("decimal(10,2)", "decimal(10,0)"),
+        ("timestamp", "timestamp_ntz"),
+        ("int", "bigint"),
+        ("array<int>", "array<bigint>"),
+        ("struct<a:int>", "struct<b:int>"),
+    ],
+)
+def test_genuinely_different_types_are_still_refused(declared, described):
+    assert spark_type(declared) != spark_type(described)
+    assert shape_differences(
+        [("Id", "string", True), ("Amount", declared, False)],
+        [("Id", "string"), ("Amount", described)],
+        {},
+    ) == [f"column 2 is Amount {described} and would be Amount {declared}"]
 
 
 @weaver_test()

@@ -12,12 +12,15 @@ saying Pending with the bookmark sentinel, and nothing else does.
 The estate mixes an authored change, a dependency impact, a borrowed object, a
 Folder, a View, a table Weaver does not load, a Static table and a table that
 refuses rebuild, so a shape that falls out of the establishment population
-shows up here as a rebuilt object with no row.
+shows up here as a rebuilt object with no row. Every borrowed table is reset
+by ``rebuild``: without it, a mirror is materialised (R4), which keeps its
+Bookmark, and the second half checks that.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -39,6 +42,7 @@ from warehouse_mirror import (
 )
 
 from weaver.build_bundle import WarehouseBinding, generate_item_build_bundle
+from weaver.build_bundle.policy import BuildRequest
 from weaver.build_bundle.runtime_tables import RECONCILE_SLUG
 from weaver.catalogue.builtin import BUILTIN_ITEM
 from weaver.catalogue.state import Catalogue, reconcile_catalogue_state
@@ -65,6 +69,9 @@ BORROWED = (
     "Frozen",
     "Protected",
 )
+
+#: Named in ``rebuild``: every borrowed table but the Prohibit rebuild one.
+RESET = ("Source", "Aggregate", "Report", "Unloaded", "Frozen")
 
 #: The action kinds that mean the object at that address was physically touched.
 REBUILDING = frozenset(
@@ -204,8 +211,7 @@ def _settled(catalogue: Catalogue, repository) -> Catalogue:
     )
 
 
-@pytest.fixture
-def rebuilt(tmp_path):
+def _build(tmp_path, *, request=None):
     """A build of a changed ``Sales.Source`` over a fully borrowed, settled estate."""
 
     installed = _estate(tmp_path / "installed")
@@ -230,7 +236,35 @@ def rebuilt(tmp_path):
         catalogue_binding=WarehouseBinding(
             ItemRef("Weaver_Control"), workspace_name=WORKSPACE
         ),
+        request=request,
     )
+
+
+@pytest.fixture
+def rebuilt(tmp_path):
+    """The borrowed tables but ``Protected`` named in ``rebuild``."""
+
+    return _build(
+        tmp_path,
+        request=BuildRequest.of(
+            rebuild=[f"{re.escape(ITEM)}/Sales\\.{name}" for name in RESET]
+        ),
+    )
+
+
+@pytest.fixture
+def materialised(tmp_path):
+    """The same change with no instruction."""
+
+    return _build(tmp_path)
+
+
+def _materialised(bundle) -> set[str]:
+    return {
+        action.resource_node_id
+        for _sequence, _batch, action in bundle.plan.actions()
+        if action.kind == "materialise_mirror"
+    }
 
 
 def _physically_rebuilt(bundle) -> set[str]:
@@ -328,17 +362,19 @@ def test_the_estate_declares_the_loadables_this_module_says_it_does(tmp_path):
 def test_nothing_the_build_left_standing_is_reset(rebuilt):
     """The other half. A reset that reached everything would pass the first test.
 
-    ``Sales.Owned`` refuses rebuild and holds its own rows, and
-    ``Sales.Reference`` depends on nothing, so the build reaches neither and
-    both keep the state they had.
+    ``Sales.Owned`` refuses rebuild and holds its own rows, so impact reaching
+    it keeps it (R5): Pending, its Bookmark kept, never touched.
+    ``Sales.Reference`` depends on nothing, so the build reaches it not at all.
     """
 
-    statuses = _established(rebuilt).get(LOAD_STATUS.name, {})
+    established = _established(rebuilt)
+    statuses = established.get(LOAD_STATUS.name, {})
     touched = _names(_physically_rebuilt(rebuilt))
 
     assert "Owned" not in touched
     assert "Reference" not in touched
-    assert "Owned" not in statuses
+    assert statuses["Owned"]["result"] == PENDING
+    assert "Owned" not in established.get(BOOKMARK.name, {})
     assert "Reference" not in statuses
 
 
@@ -359,7 +395,6 @@ def test_refusing_rebuild_protects_owned_rows_and_not_a_borrowed_address(rebuilt
     assert statuses["Protected"]["result"] == PENDING
     assert "Protected" not in _established(rebuilt).get(BOOKMARK.name, {})
     assert "Owned" not in touched
-    assert "Owned" not in statuses
 
 
 @weaver_test()
@@ -378,11 +413,21 @@ def test_the_shapes_this_estate_is_here_to_cover_all_reach_the_build(rebuilt):
         "Unloaded",
         "Frozen",
         "Protected",
-    } <= _names(
-        _physically_rebuilt(rebuilt)
-        | {
-            a.resource_node_id
-            for _, _, a in rebuilt.plan.actions()
-            if a.kind == "materialise_mirror"
-        }
-    )
+    } <= _names(_physically_rebuilt(rebuilt) | _materialised(rebuilt))
+
+
+@weaver_test()
+def test_without_rebuild_every_touched_mirror_is_materialised_and_kept(materialised):
+    """R4: no borrowed loadable is dropped; each is Pending with its Bookmark."""
+
+    established = _established(materialised)
+    statuses = established.get(LOAD_STATUS.name, {})
+    bookmarks = established.get(BOOKMARK.name, {})
+    copied = _names(_materialised(materialised))
+
+    assert not _names(_physically_rebuilt(materialised)) & DECLARED_LOADABLES
+    assert copied == {*RESET, "Protected"}
+    kept = (copied | {"Owned"}) & DECLARED_LOADABLES
+    assert {name for name in kept if statuses[name]["result"] == PENDING} == kept
+    assert not kept & set(bookmarks)
+    assert "Reference" not in statuses

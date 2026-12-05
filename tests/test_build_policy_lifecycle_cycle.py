@@ -39,8 +39,11 @@ def life(settled, tmp_path, monkeypatch):
     return fresh(settled, tmp_path, monkeypatch)
 
 
-#: The objects ``A`` reaches, beside the ones a case names.
-A_REACH = ("B", "C", "WSum", "WLive", "Back")
+#: What ``A`` reaches: the objects rebuilt, the pointers refreshed, and the
+#: Prohibit rebuild table kept.
+A_REACH = ("B", "C", "WSum", "WLive", "WTail", "Back")
+A_POINTERS = ("Portable", "Echo")
+A_KEPT = ("WGuard",)
 
 
 def name(short: str) -> str:
@@ -72,56 +75,23 @@ def refused_before_work(step, *fragments: str) -> None:
 
 
 @weaver_test()
-def test_a_cut_on_one_side_of_a_diamond_stops_only_that_path(life):
+def test_no_impact_on_an_object_impact_reaches_does_not_stop_it(life):
+    """``no_impact`` sets aside only its object's own change."""
+
     change(life, "Root")
     preview = life.build(dry_run=True, no_impact=[name("Left")])
     assert_previewed(
         preview,
-        reasons={"Root": "changed", "Right": "impact from", "Join": "impact from"},
-        kept={"Left": "--no-impact"},
+        reasons={
+            "Root": "changed",
+            "Left": "impact from Sales.Root",
+            "Right": "impact from",
+            "Join": "impact from",
+        },
     )
     before = snapshot(life)
     step = life.build(no_impact=[name("Left")])
-    assert_outcome(life, before, step, rebuilt=("Root", "Right", "Join"))
-    assert_settled(life)
-
-
-@weaver_test()
-def test_a_cut_mid_chain_keeps_everything_beneath_it_on_that_path(life):
-    change(life, "A")
-    before = snapshot(life)
-    step = life.build(no_impact=[name("B")])
-    assert_outcome(
-        life,
-        before,
-        step,
-        rebuilt=("A", "WSum", "WLive", "Back"),
-        refreshed=("Portable", "Echo"),
-    )
-    assert_settled(life)
-
-
-@weaver_test()
-def test_a_cut_in_another_item_stops_impact_there(life):
-    change(life, "A")
-    preview = life.build(dry_run=True, no_impact=[name("WSum")])
-    assert_previewed(
-        preview,
-        reasons={"A": "changed", "B": "impact from"},
-        kept={"WSum": "--no-impact"},
-    )
-    before = snapshot(life)
-    step = life.build(no_impact=[name("WSum")])
-    assert_outcome(life, before, step, rebuilt=("A", "B", "C"), refreshed=("Portable",))
-    assert_settled(life)
-
-
-@weaver_test()
-def test_a_multi_match_cut_keeps_every_object_it_names(life):
-    change(life, "Root")
-    before = snapshot(life)
-    step = life.build(no_impact=[r"Sales\.(Left|Right)"])
-    assert_outcome(life, before, step, rebuilt=("Root",))
+    assert_outcome(life, before, step, rebuilt=("Root", "Left", "Right", "Join"))
     assert_settled(life)
 
 
@@ -135,13 +105,116 @@ def test_a_multi_match_rebuild_rebuilds_each_and_their_readers(life):
 
 @weaver_test()
 def test_rebuild_and_no_impact_on_different_objects_combine(life):
+    """``no_impact`` on objects ``A`` reaches sets aside nothing."""
+
     before = snapshot(life)
     step = life.build(rebuild=[name("A")], no_impact=[name("WSum"), name("B")])
-    assert_outcome(life, before, step, rebuilt=("A",), refreshed=("Portable",))
+    assert_outcome(
+        life,
+        before,
+        step,
+        rebuilt=("A", *A_REACH),
+        refreshed=A_POINTERS,
+        kept=A_KEPT,
+    )
     assert_settled(life)
 
 
-# --- what a rebuild or a cut may name --------------------------------------------------
+# --- each outcome, by each route ------------------------------------------------------
+
+
+#: A property edit: the Registry signature moves, the physical shape does not.
+def describe(life, short: str) -> None:
+    node = NODES[short]
+    life.edit(
+        node.path,
+        node.write(False).replace("Description: A table.", "Description: Edited."),
+    )
+
+
+def through(life, tmp_path, route: str, *, rebuild=(), no_impact=()):
+    """One Build by flags, by a build policy, or by a bundle then installed."""
+
+    if route == "flags":
+        return life.build(rebuild=list(rebuild), no_impact=list(no_impact))
+    path = write_policy(
+        tmp_path, policy_text(rebuild=list(rebuild), no_impact=list(no_impact))
+    )
+    if route == "policy":
+        return life.build(build_policy=path)
+    bundle = tmp_path / "bundle"
+    written = life.build(build_policy=path, bundle_only=True, bundle_path=str(bundle))
+    assert written.error is None and not written.calls, written.error
+    return life.install(bundle)
+
+
+ROUTES = ("flags", "policy", "bundle")
+
+
+@weaver_test()
+@pytest.mark.parametrize("route", ROUTES)
+def test_no_impact_alone_updates_a_table_in_place(life, tmp_path, route):
+    """Rule 4: properties move; data, run state, definition and date stay."""
+
+    describe(life, "B")
+    before = snapshot(life)
+    step = through(life, tmp_path, route, no_impact=[r"Sales\.B"])
+    assert_outcome(life, before, step, in_place=("B",))
+    assert life.registered(identity("B")) != before.registry["B"]
+    assert_settled(life)
+
+
+@weaver_test()
+@pytest.mark.parametrize("route", ROUTES)
+def test_rebuild_with_no_impact_rebuilds_and_keeps_the_date(life, tmp_path, route):
+    """Both: rebuilt, its readers not impacted, its build date kept."""
+
+    before = snapshot(life)
+    step = through(
+        life, tmp_path, route, rebuild=[r"Sales\.B"], no_impact=[r"Sales\.B"]
+    )
+    assert_outcome(life, before, step, rebuilt=("B",), dated=())
+    assert_settled(life)
+
+
+@weaver_test()
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_reached_prohibit_rebuild_table_is_kept_and_its_readers_rebuilt(
+    life, tmp_path, route
+):
+    """R5: never touched, Pending with its Bookmark, its date moved (R3a)."""
+
+    before = snapshot(life)
+    step = through(life, tmp_path, route, rebuild=[r"Sales\.P1"])
+    assert_outcome(life, before, step, rebuilt=("P1", "P3"), kept=("Guard",))
+    assert_settled(life)
+
+
+@weaver_test()
+@pytest.mark.parametrize("directives", ["both", "no_impact"])
+def test_a_build_narrowed_to_one_item_leaves_nothing_for_the_next(life, directives):
+    """``A``'s date is kept, so Reporting's pointer onto it is not stale.
+
+    Narrowed to Sales, the Build neither refreshes the pointer nor needs to:
+    the next ordinary Build over every item plans nothing.
+    """
+
+    if directives == "both":
+        options = {"rebuild": [name("A")], "no_impact": [name("A")]}
+    else:
+        describe(life, "A")
+        options = {"no_impact": [name("A")]}
+    before = snapshot(life)
+    step = life.build(items=[SALES], **options)
+    assert step.error is None and step.result.succeeded, step.error
+    assert (
+        life.registered(identity("A"))["build_datetime"]
+        == (before.registry["A"]["build_datetime"])
+    )
+    assert_settled(life)
+
+
+# --- what a rebuild or a no_impact may name --------------------------------------------------
 
 
 @weaver_test()
@@ -173,22 +246,22 @@ def test_an_area_qualified_name_selects_the_folder(life):
 
 @weaver_test()
 def test_a_changed_prohibit_rebuild_object_keeps_its_data(life):
-    """Its new definition is certified over the data it holds, as before."""
+    """Its new definition is certified over the data it holds (R5).
+
+    Kept: Pending with its Bookmark, so the next load continues from it, and
+    its date moves, so its reader is rebuilt.
+    """
 
     change(life, "Guard")
     preview = life.build(dry_run=True)
-    assert_previewed(preview, kept={"Guard": "Prohibit rebuild"})
+    assert_previewed(
+        preview, reasons={"P3": "impact from"}, kept={"Guard": "Prohibit rebuild"}
+    )
     before = snapshot(life)
     step = life.build()
-    assert step.error is None and step.result.succeeded, step.statuses
-    guard = NODES["Guard"]
-    assert life.content(guard.target, guard.area, guard.name) == "loaded"
-    assert life.status(guard.identity) == before.status["Guard"]
-    assert not object_actions(step, "Guard")
-    assert not step.dropped
-    p3 = NODES["P3"]
-    assert life.registered(p3.identity) == before.registry["P3"]
-    assert life.content(p3.target, p3.area, p3.name) == "loaded"
+    assert_outcome(life, before, step, rebuilt=("P3",), kept=("Guard",))
+    assert step.dropped == {"Sales_LH:Sales.P3"}
+    assert_settled(life)
 
 
 @weaver_test()
@@ -201,12 +274,12 @@ def test_rebuild_overrides_prohibit_rebuild_once(life):
     assert_outcome(life, before, step, rebuilt=("Guard", "P3"))
     life.load()
 
-    # Protected again: impact from its source keeps it, and its reader.
+    # Protected again: impact from its source keeps it and rebuilds its reader.
     change(life, "P1")
     before = snapshot(life)
     again = life.build(answer=False)
     assert not again.asked
-    assert_outcome(life, before, again, rebuilt=("P1",))
+    assert_outcome(life, before, again, rebuilt=("P1", "P3"), kept=("Guard",))
 
 
 @weaver_test()
@@ -214,7 +287,7 @@ def test_rebuild_and_no_impact_on_one_protected_object_rebuild_it_alone(life):
     before = snapshot(life)
     step = life.build(rebuild=[name("Kept")], no_impact=[name("Kept")], answer=True)
     assert step.asked == [(identity("Kept"),)]
-    assert_outcome(life, before, step, rebuilt=("Kept",))
+    assert_outcome(life, before, step, rebuilt=("Kept",), dated=())
     assert_settled(life)
 
 
@@ -244,7 +317,12 @@ def test_an_ordinary_rebuild_asks_nothing(life):
     step = life.build(rebuild=[name("A")], answer=False)
     assert not step.asked
     assert_outcome(
-        life, before, step, rebuilt=("A", *A_REACH), refreshed=("Portable", "Echo")
+        life,
+        before,
+        step,
+        rebuilt=("A", *A_REACH),
+        refreshed=A_POINTERS,
+        kept=A_KEPT,
     )
 
 
@@ -340,6 +418,66 @@ def test_a_borrowed_protected_object_is_materialised_without_asking(life):
 
 
 @weaver_test()
+def test_a_borrowed_object_impact_reaches_is_materialised_and_re_dated(life):
+    """R4: copied in, Pending, its readers rebuilt; R3a: its date moves."""
+
+    borrow(life, "B")
+    change(life, "Solo")
+    life.edit(NODES["A"].path, NODES["A"].write(True))
+    before = snapshot(life)
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    b = NODES["B"]
+    assert f"materialise-{identity('B').replace('/', '--')}" in step.calls
+    assert life.content(b.target, "tables", b.name) == "copied"
+    assert life.status(b.identity)[0] == "pending"
+    assert (
+        life.registered(b.identity)["build_datetime"]
+        != (before.registry["B"]["build_datetime"])
+    )
+    assert life.content(NODES["C"].target, "tables", name("C")) == "empty"
+    assert not life.table_rows("Mirror")
+    assert_settled(life)
+
+
+@weaver_test()
+def test_a_borrowed_object_under_no_impact_is_materialised_with_its_date(life):
+    """Rule 1 before rule 4: copied in, its readers not impacted, its date kept."""
+
+    borrow(life, "B")
+    describe(life, "B")
+    before = snapshot(life)
+    step = life.build(no_impact=[name("B")])
+    assert step.error is None and step.result.succeeded, step.statuses
+    b = NODES["B"]
+    assert life.content(b.target, "tables", b.name) == "copied"
+    assert (
+        life.registered(b.identity)["build_datetime"]
+        == (before.registry["B"]["build_datetime"])
+    )
+    assert life.content(NODES["C"].target, "tables", name("C")) == "loaded"
+    assert not life.table_rows("Mirror")
+    assert_settled(life)
+
+
+@weaver_test()
+def test_a_borrowed_protected_object_named_in_rebuild_asks_and_is_reset(life):
+    """Rule 2: reset as an empty local object, no longer borrowed."""
+
+    borrow(life, "Kept")
+    step = life.build(rebuild=[name("Kept")], answer=True)
+    assert step.asked == [(identity("Kept"),)]
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert f"materialise-{identity('Kept').replace('/', '--')}" not in step.calls
+    assert life.content(NODES["Kept"].target, "tables", name("Kept")) == "empty"
+    assert life.content(NODES["KeptChild"].target, "tables", name("KeptChild")) == (
+        "empty"
+    )
+    assert not life.table_rows("Mirror")
+    assert_settled(life)
+
+
+@weaver_test()
 def test_an_unchanged_borrowed_object_stays_borrowed(life):
     borrow(life, "Kept")
     step = life.build(no_impact=[name("Kept")], answer=False)
@@ -363,17 +501,22 @@ def policy_text(*, rebuild=(), no_impact=()) -> str:
 @weaver_test()
 def test_a_policy_acts_as_its_flags_would(life, tmp_path):
     path = write_policy(
-        tmp_path, policy_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
+        tmp_path, policy_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.Recent"])
     )
-    change(life, "A")
+    change(life, "A", "Recent")
 
     preview = life.build(dry_run=True, build_policy=path)
     assert_previewed(
         preview,
-        reasons={"Solo": "rebuild in build policy", "A": "changed"},
-        kept={"B": "no_impact in build policy"},
+        reasons={
+            "Solo": "rebuild in build policy",
+            "A": "changed",
+            "Recent": "readers not impacted, by no_impact in build policy",
+        },
     )
-    flags = life.build(dry_run=True, rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
+    flags = life.build(
+        dry_run=True, rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.Recent"]
+    )
     assert {str(each) for each in preview.selection.selected_for_build} == {
         str(each) for each in flags.selection.selected_for_build
     }
@@ -384,8 +527,10 @@ def test_a_policy_acts_as_its_flags_would(life, tmp_path):
         life,
         before,
         step,
-        rebuilt=("Solo", "A", "WSum", "WLive", "Back"),
-        refreshed=("Portable", "Echo"),
+        rebuilt=("Solo", "A", *A_REACH),
+        refreshed=A_POINTERS,
+        kept=A_KEPT,
+        in_place=("Recent",),
     )
     assert_settled(life)
 
@@ -508,7 +653,7 @@ def test_a_declined_bundle_is_not_written(life, tmp_path):
 
 PARITY = {
     "rebuild-protected": (["--rebuild", "Sales.Guard"], {"rebuild": ["Sales.Guard"]}),
-    "cut": (["--no-impact", "Sales.B"], {"no_impact": ["Sales.B"]}),
+    "no_impact": (["--no-impact", "Sales.B"], {"no_impact": ["Sales.B"]}),
     "both": (
         ["--rebuild", "Sales.A", "--no-impact", "Sales.WSum"],
         {"rebuild": ["Sales.A"], "no_impact": ["Sales.WSum"]},
@@ -561,7 +706,8 @@ def test_the_dry_run_text_and_json_say_the_same(life, tmp_path):
     reasons = {effect["name"]: effect.get("reason") for effect in effects}
     assert reasons["Sales.Guard"] == "--rebuild"
     assert reasons["Sales.Root"] == "changed"
-    assert reasons["Sales.Left"] == "no_impact in build policy"
+    # Reached, so the policy's no_impact sets nothing aside.
+    assert reasons["Sales.Left"] == "impact from Sales.Root"
     assert "impact from Sales.Root" in reasons["Sales.Join"]
     directives = preview["preview"]["directives"]
     assert any(

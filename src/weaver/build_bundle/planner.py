@@ -250,17 +250,12 @@ def generate_item_build_bundle(
         else []
     )
     omitted: list[OmittedNode] = []
-    from .materialisation import protected_mirrors
-
-    materialised = protected_mirrors(
-        repository, selected_for_build, catalogue.mirrors, selection.materialised
-    )
+    materialised = {
+        identity: catalogue.mirrors[identity] for identity in selection.materialised
+    }
     effects: list[PlannedEffect] = list(
         prohibited_effects(
-            selection,
-            target_by_item=target_by_item,
-            inventories=inventories,
-            materialised=materialised,
+            selection, target_by_item=target_by_item, inventories=inventories
         )
     )
     effects.extend(
@@ -583,7 +578,7 @@ def select_items(
     stale_consumers = stale_through_shortcuts(
         repository, catalogue.registered, bound_items=by_item
     )
-    return select_build(
+    selection = select_build(
         repository,
         _registered_in(catalogue, by_item),
         selected=documents | shortcuts | loads,
@@ -592,6 +587,10 @@ def select_items(
         mirrored=catalogue.mirrors,
         directives=directives,
     )
+    from .in_place import refuse_downstream_outside
+
+    refuse_downstream_outside(catalogue, selection, items=by_item)
+    return selection
 
 
 def _registered_in(catalogue, by_item: Mapping) -> dict:
@@ -721,9 +720,8 @@ def plan_item_build(
     ``checked`` are the Tables and Folders whose data ``no_impact`` alone
     keeps, in place or materialised; each Table's shape is checked before any
     other action in the plan (:mod:`.in_place`). ``materialised`` maps the
-    borrowed Tables and Folders the Build materialises to their mirrors
-    (:func:`~weaver.build_bundle.materialisation.protected_mirrors`, which
-    gives it when it is not given).
+    mirrors the Build materialises (``BuildSelection.materialised``) to their
+    ``_.Mirror`` rows.
     """
 
     arguments = dict(
@@ -743,7 +741,7 @@ def plan_item_build(
         shortcut_sources=shortcut_sources,
         mirrored=mirrored,
         checked=set(checked),
-        materialised=materialised,
+        materialised=dict(materialised or {}),
     )
     if item.item_type == SEMANTIC_MODEL:
         from .semantic import semantic_readback_stage, semantic_stage
@@ -828,15 +826,10 @@ def _plan_item(
     runtime_destination,
     endpoint_planner,
 ) -> PlannedItem:
-    from .materialisation import materialisation_stages, protected_mirrors
+    from .materialisation import materialisation_stages
 
-    preserved = (
-        protected_mirrors(repository, selected_for_build, mirrored)
-        if materialised is None
-        else materialised
-    )
-    selected_for_drop = selected_for_drop - preserved.keys()
-    selected_for_build = selected_for_build - preserved.keys()
+    selected_for_drop = selected_for_drop - materialised.keys()
+    selected_for_build = selected_for_build - materialised.keys()
     shortcuts = shortcut_planner(
         repository,
         item=item,
@@ -853,7 +846,7 @@ def _plan_item(
     )
     stages: list[PlannedStage] = []
     stages.extend(
-        materialisation_stages(repository, preserved, item=item, target=target)
+        materialisation_stages(repository, materialised, item=item, target=target)
     )
 
     # Prune sees every declared shortcut destination, not only selected ones; an
@@ -947,7 +940,7 @@ def _plan_item(
             - set(shortcuts.omitted_destinations),
             registered=registered,
             mirrored=mirrored,
-            materialised=preserved,
+            materialised=materialised,
             schemas=schemas,
         ),
     )
@@ -1142,7 +1135,7 @@ def deployment_effects(stages, target) -> tuple[PlannedEffect, ...]:
 
 
 def prohibited_effects(
-    selection, *, target_by_item, inventories, materialised
+    selection, *, target_by_item, inventories
 ) -> tuple[PlannedEffect, ...]:
     """The Prohibit rebuild objects a Build keeps as they are."""
 
@@ -1151,7 +1144,7 @@ def prohibited_effects(
     effects = []
     for identity in selection.prohibited:
         target = target_by_item.get(identity.item)
-        if target is None or identity in materialised:
+        if target is None:
             continue
         kind = inventories[identity.item].physical_type(identity) or (
             "folder" if identity.is_files else "table"
@@ -1176,13 +1169,12 @@ def held_effects(
     """The objects a ``no_impact`` instruction keeps as they are."""
 
     from ..dry_run import KEPT
-    from .effects import HELD
+    from .effects import IMPACT_HELD
 
-    rebuilt = set(selection.selected_for_build)
     effects = []
     for identity in selection.impact.held:
         target = target_by_item.get(identity.item)
-        if target is None or identity in rebuilt:
+        if target is None:
             continue
         kind = inventories[identity.item].physical_type(identity) or (
             "folder" if identity.is_files else "table"
@@ -1193,7 +1185,7 @@ def held_effects(
                 KEPT,
                 kind,
                 identity.object_id.qualified,
-                HELD,
+                IMPACT_HELD,
                 reason=selection.cause(identity),
             )
         )

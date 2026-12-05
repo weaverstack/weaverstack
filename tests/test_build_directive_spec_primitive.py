@@ -13,9 +13,9 @@ The model:
 
 Each table below is a table of the specification, written out by hand once,
 and each test is named after the row it proves. The decisions are pure
-functions: :func:`weaver.build_bundle.incremental.treatment` for what happens
+functions: :func:`weaver.build_bundle.incremental.outcome` for what happens
 to an object and its readers, and :func:`weaver.build_bundle.in_place.eligibility`
-for whether ``no_impact`` alone may keep it. The lifecycle matrix in
+for what ``no_impact`` alone does to a changed one, or why it refuses. The lifecycle matrix in
 ``test_build_no_impact_matrix_cycle.py`` derives its expected outcomes from
 these tables and proves them end to end, by every route.
 """
@@ -30,10 +30,12 @@ from weaver.build_bundle.incremental import (
     HELD,
     IN_PLACE,
     KEPT,
+    MATERIALISED,
     REBUILT,
-    Treatment,
+    REFUSED,
+    Outcome,
+    outcome,
     protected,
-    treatment,
 )
 
 DIRECTIVES = {
@@ -47,10 +49,10 @@ DIRECTIVES = {
 
 #: Named in -> (the object itself, its readers impacted).
 RULE_1 = {
-    "neither": Treatment(REBUILT, readers=True),
-    "rebuild": Treatment(REBUILT, readers=True),
-    "no_impact only": Treatment(IN_PLACE, readers=False),
-    "both": Treatment(REBUILT, readers=False),
+    "neither": Outcome(REBUILT, readers=True),
+    "rebuild": Outcome(REBUILT, readers=True),
+    "no_impact only": Outcome(IN_PLACE, readers=False),
+    "both": Outcome(REBUILT, readers=False),
 }
 
 
@@ -58,7 +60,7 @@ RULE_1 = {
 @pytest.mark.parametrize("named", list(RULE_1))
 def test_rule_1_a_changed_object_named_in(named):
     assert (
-        treatment(changed=True, prohibit_rebuild=False, **DIRECTIVES[named])
+        outcome(changed=True, prohibit_rebuild=False, **DIRECTIVES[named])
         == (RULE_1[named])
     )
 
@@ -69,7 +71,7 @@ def test_rule_1_a_requested_unchanged_object_named_in(named):
     """``rebuild`` treats it as if its signature had changed."""
 
     assert (
-        treatment(changed=False, prohibit_rebuild=False, **DIRECTIVES[named])
+        outcome(changed=False, prohibit_rebuild=False, **DIRECTIVES[named])
         == (RULE_1[named])
     )
 
@@ -78,14 +80,14 @@ def test_rule_1_a_requested_unchanged_object_named_in(named):
 
 #: (A Prohibit rebuild object that..., named in) -> (itself, readers impacted).
 RULE_2 = {
-    ("changed", "neither"): Treatment(KEPT, readers=True),
-    ("changed", "no_impact only"): Treatment(IN_PLACE, readers=False),
-    ("changed", "rebuild"): Treatment(REBUILT, readers=True),
-    ("changed", "both"): Treatment(REBUILT, readers=False),
-    ("is only reached", "neither"): Treatment(KEPT, readers=False),
-    ("is only reached", "no_impact only"): Treatment(HELD, readers=False),
-    ("is only reached", "rebuild"): Treatment(REBUILT, readers=True),
-    ("is only reached", "both"): Treatment(REBUILT, readers=False),
+    ("changed", "neither"): Outcome(KEPT, readers=True),
+    ("changed", "no_impact only"): Outcome(IN_PLACE, readers=False),
+    ("changed", "rebuild"): Outcome(REBUILT, readers=True),
+    ("changed", "both"): Outcome(REBUILT, readers=False),
+    ("is only reached", "neither"): Outcome(KEPT, readers=False),
+    ("is only reached", "no_impact only"): Outcome(HELD, readers=False),
+    ("is only reached", "rebuild"): Outcome(REBUILT, readers=True),
+    ("is only reached", "both"): Outcome(REBUILT, readers=False),
 }
 
 
@@ -94,9 +96,7 @@ RULE_2 = {
 def test_rule_2_a_prohibit_rebuild_object_that(cell):
     state, named = cell
     assert (
-        treatment(
-            changed=state == "changed", prohibit_rebuild=True, **DIRECTIVES[named]
-        )
+        outcome(changed=state == "changed", prohibit_rebuild=True, **DIRECTIVES[named])
         == (RULE_2[cell])
     )
 
@@ -110,7 +110,7 @@ def test_rule_2_prohibit_rebuild_never_changes_what_happens_to_readers_of_a_chan
     unprotected object's do."""
 
     protected, ordinary = (
-        treatment(changed=True, prohibit_rebuild=flag, **DIRECTIVES[named])
+        outcome(changed=True, prohibit_rebuild=flag, **DIRECTIVES[named])
         for flag in (True, False)
     )
     assert protected.readers == ordinary.readers
@@ -120,10 +120,10 @@ def test_rule_2_prohibit_rebuild_never_changes_what_happens_to_readers_of_a_chan
 def test_rule_2_in_short_no_impact_makes_a_changed_object_an_ad_hoc_prohibit_rebuild():
     """Kept, as Prohibit rebuild keeps one, but its readers are not impacted."""
 
-    ad_hoc = treatment(
+    ad_hoc = outcome(
         changed=True, rebuild=False, no_impact=True, prohibit_rebuild=False
     )
-    protected = treatment(
+    protected = outcome(
         changed=True, rebuild=False, no_impact=False, prohibit_rebuild=True
     )
     assert ad_hoc.itself in (IN_PLACE, KEPT) and protected.itself == KEPT
@@ -131,11 +131,17 @@ def test_rule_2_in_short_no_impact_makes_a_changed_object_an_ad_hoc_prohibit_reb
 
 
 #: Rule 2's exception: a mirrored (borrowed) Prohibit rebuild object holds none
-#: of its own data, so Prohibit rebuild does not guard it. Rebuilt, it is
-#: materialised, and nothing asks first.
+#: of its own data. A touched mirror is materialised, and nothing asks first;
+#: its readers follow the ordinary rules.
 RULE_2_MIRRORED = {
-    ("is only reached", "neither"): Treatment(REBUILT, readers=True),
-    ("is only reached", "rebuild"): Treatment(REBUILT, readers=True),
+    ("changed", "neither"): Outcome(MATERIALISED, readers=True),
+    ("changed", "no_impact only"): Outcome(MATERIALISED, readers=False),
+    ("changed", "rebuild"): Outcome(MATERIALISED, readers=True),
+    ("changed", "both"): Outcome(MATERIALISED, readers=False),
+    ("is only reached", "neither"): Outcome(MATERIALISED, readers=True),
+    ("is only reached", "no_impact only"): Outcome(MATERIALISED, readers=False),
+    ("is only reached", "rebuild"): Outcome(MATERIALISED, readers=True),
+    ("is only reached", "both"): Outcome(MATERIALISED, readers=False),
 }
 
 
@@ -154,25 +160,37 @@ def test_rule_2_a_mirrored_prohibit_rebuild_object_that(cell):
     )
     repository = SimpleNamespace(source_documents={identity: source})
     registered = {identity: SimpleNamespace(object_role="data")}
-    guarded = protected(repository, registered, {identity}, identity)
     # Only a guarded object asks first (``BuildSelection.overridden``).
+    guarded = protected(repository, registered, {identity}, identity)
     assert not guarded
     state, named = cell
-    decided = treatment(
-        changed=state == "changed", prohibit_rebuild=guarded, **DIRECTIVES[named]
+    decided = outcome(
+        changed=state == "changed",
+        prohibit_rebuild=guarded,
+        mirror=identity in protected_mirrors(repository, [identity], {identity}),
+        kinds=lambda: MATERIALISED,
+        **DIRECTIVES[named],
     )
     assert decided == RULE_2_MIRRORED[cell]
-    # Its rebuild is a materialisation.
-    assert identity in protected_mirrors(repository, [identity], {identity: "mirror"})
+
+
+@weaver_test()
+def test_a_pointer_is_never_held_it_is_refreshed_and_passes_nothing_on():
+    """A pointer holds no data, so impact reaching one ``no_impact`` names
+    refreshes it over its own address."""
+
+    assert outcome(
+        changed=False, rebuild=False, no_impact=True, pointer=True
+    ) == Outcome(REBUILT, readers=False)
 
 
 #: An unprotected object only reached: rebuilt and passing impact on, unless
 #: no_impact holds it.
 REACHED = {
-    "neither": Treatment(REBUILT, readers=True),
-    "rebuild": Treatment(REBUILT, readers=True),
-    "no_impact only": Treatment(HELD, readers=False),
-    "both": Treatment(REBUILT, readers=False),
+    "neither": Outcome(REBUILT, readers=True),
+    "rebuild": Outcome(REBUILT, readers=True),
+    "no_impact only": Outcome(HELD, readers=False),
+    "both": Outcome(REBUILT, readers=False),
 }
 
 
@@ -180,7 +198,7 @@ REACHED = {
 @pytest.mark.parametrize("named", list(DIRECTIVES))
 def test_an_unprotected_object_only_reached(named):
     assert (
-        treatment(changed=False, prohibit_rebuild=False, **DIRECTIVES[named])
+        outcome(changed=False, prohibit_rebuild=False, **DIRECTIVES[named])
         == REACHED[named]
     )
 
@@ -205,56 +223,56 @@ RULES_3_AND_4 = {
         TABLE,
         AS_TABLE,
         False,
-        eligible.IN_PLACE,
+        IN_PLACE,
     ),
     "rule 3: a Folder keeps its files": (
         FOLDER,
         FOLDER,
         AS_FOLDER,
         False,
-        eligible.IN_PLACE,
+        IN_PLACE,
     ),
     "rule 3: a View has no data: the ordinary rules redefine it": (
         VIEW,
         VIEW,
         AS_VIEW,
         False,
-        eligible.ORDINARY,
+        REBUILT,
     ),
     "rule 3: a mirrored Lakehouse Table is materialised": (
         TABLE,
         TABLE,
         AS_SHORTCUT,
         True,
-        eligible.MATERIALISE,
+        MATERIALISED,
     ),
     "rule 3: a mirrored Folder is materialised": (
         FOLDER,
         FOLDER,
         AS_FOLDER_SHORTCUT,
         True,
-        eligible.MATERIALISE,
+        MATERIALISED,
     ),
     "rule 3: a mirrored Warehouse table, a wrapper View, is materialised": (
         TABLE,
         TABLE,
         AS_VIEW,
         True,
-        eligible.MATERIALISE,
+        MATERIALISED,
     ),
     "rule 3: a mirrored View is redefined": (
         VIEW,
         VIEW,
         AS_VIEW,
         True,
-        eligible.ORDINARY,
+        REBUILT,
     ),
     "rule 3: a mirrored object is never refused for being mirrored, whatever stands": (
         TABLE,
         TABLE,
         None,
         True,
-        eligible.MATERIALISE,
+        MATERIALISED,
     ),
     # Rule 4: Registry mismatch.
     "rule 4: installed with no Registry row": (
@@ -333,7 +351,7 @@ RULES_3_AND_4 = {
         POINTER,
         AS_SHORTCUT,
         False,
-        eligible.ORDINARY,
+        REBUILT,
     ),
 }
 
@@ -345,6 +363,13 @@ def test_no_impact_alone_on_a_changed_object(row):
     assert (
         eligible.eligibility(declared, registered, installed, borrowed=mirrored)
         == decision
+    )
+    # The outcome reads it: a refusal refuses the Build.
+    decided = outcome(
+        changed=True, rebuild=False, no_impact=True, kinds=lambda: decision
+    )
+    assert decided == Outcome(
+        REFUSED if decision in eligible.REFUSED else decision, readers=False
     )
 
 
@@ -366,7 +391,7 @@ def test_rule_4_mirrored_objects_compare_the_declared_type_with_the_registry_onl
             )
         }
         assert len(decisions) == 1, (declared, registered, decisions)
-        assert decisions <= {eligible.MATERIALISE, eligible.KIND_CHANGE}
+        assert decisions <= {MATERIALISED, eligible.KIND_CHANGE}
 
 
 @weaver_test()

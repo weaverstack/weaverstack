@@ -111,23 +111,20 @@ def read_build_policy(value) -> BuildPolicy:
             raise BuildError(f"{where} {kind} must be a list of regular expressions")
         seen = set()
         for pattern in patterns:
-            entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
             if pattern in seen:
                 raise BuildError(f"{where} lists {kind} {pattern!r} twice")
             seen.add(pattern)
+            entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
     if not entries:
         raise BuildError(f"{where} names nothing to rebuild and no impact to stop")
     return BuildPolicy(tuple(entries), source)
 
 
 def _pattern(value, *, kind: str, where: str) -> str:
-    from ..selection import name_patterns
-
     if not isinstance(value, str):
         raise BuildError(f"{where} {kind} entries must be text, not {value!r}")
     if value != value.strip():
         raise BuildError(f"{where} {kind} {value!r} has surrounding spaces")
-    name_patterns((value,), error=BuildError)
     return value
 
 
@@ -140,10 +137,15 @@ class BuildRequest:
     policy: BuildPolicy | None = None
 
     def __post_init__(self) -> None:
+        """Every pattern, from the flags or the policy, is validated once, here."""
+
         from ..selection import name_patterns
 
-        for kind in KINDS:
-            name_patterns(getattr(self, kind), error=BuildError)
+        policy = () if self.policy is None else self.policy.entries
+        name_patterns(
+            (*self.rebuild, *self.no_impact, *(entry.pattern for entry in policy)),
+            error=BuildError,
+        )
 
     @classmethod
     def of(cls, *, rebuild=None, no_impact=None, build_policy=None) -> "BuildRequest":

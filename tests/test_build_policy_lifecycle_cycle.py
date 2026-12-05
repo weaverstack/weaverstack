@@ -161,13 +161,6 @@ def test_a_name_outside_the_selected_items_is_refused(life, option):
     refused_before_work(step, "no object in the selected items", "Sales.WSum")
 
 
-@weaver_test()
-def test_an_area_qualified_name_selects_the_folder(life):
-    before = snapshot(life)
-    step = life.build(rebuild=["Files/Raw.Drops"])
-    assert_outcome(life, before, step, rebuilt=("Drops",))
-
-
 # --- Prohibit rebuild ---------------------------------------------------------------
 
 
@@ -322,22 +315,6 @@ def borrow(life, short: str) -> None:
     held = life.physical.setdefault(node.target, {})
     held.setdefault("shortcut_tables", set()).add(node.name)
     life.contents.pop((node.target, node.area, node.name.casefold()), None)
-
-
-@weaver_test()
-def test_a_borrowed_protected_object_is_materialised_without_asking(life):
-    borrow(life, "Kept")
-    change(life, "Kept")
-    step = life.build(answer=False)
-    assert not step.asked
-    assert step.error is None, step.error
-    assert step.result.succeeded, step.statuses
-    assert f"materialise-{identity('Kept').replace('/', '--')}" in step.calls
-    assert life.content(NODES["Kept"].target, "tables", name("Kept")) == "copied"
-    assert life.content(NODES["KeptChild"].target, "tables", name("KeptChild")) == (
-        "empty"
-    )
-    assert not life.table_rows("Mirror")
 
 
 @weaver_test()

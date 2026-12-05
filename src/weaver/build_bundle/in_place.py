@@ -59,6 +59,7 @@ from ..declaration.metadata import FOLDER, TABLE, VIEW
 from ..errors import BuildError
 from .dependencies import PREPARED
 from .documents import _slug
+from .incremental import IN_PLACE, MATERIALISED, REBUILT
 from .models import BuildBatch, InstallAction
 from .payloads import sha256_hex
 from .stages import BUILD, PlannedStage
@@ -86,14 +87,7 @@ _DICTIONARY_SHAPE = (
 
 # --- eligibility: one decision from (declared, Registry, installed) --------------
 
-#: What :func:`eligibility` decides for an object ``no_impact`` alone names.
-#: A Table or Folder whose kind matches: its data is kept.
-IN_PLACE = "in place"
-#: A borrowed Table or Folder whose kind matches: materialised from its source.
-MATERIALISE = "materialise"
-#: A View or pointer whose kind matches: it holds no data, so the ordinary
-#: rules apply.
-ORDINARY = "ordinary"
+#: Why :func:`eligibility` refuses an object ``no_impact`` alone names.
 #: Installed, but the Registry has no row for it.
 MISSING_ROW = "no Registry row"
 #: The Registry records another kind than the document declares.
@@ -143,13 +137,14 @@ class Kind:
 
 
 def eligibility(
-    declared: Kind | None,
+    declared: Kind,
     registered: Kind | None,
     installed: Kind | None,
     *,
     borrowed: bool = False,
 ) -> str:
-    """Whether ``no_impact`` alone can update one changed object, and how.
+    """What ``no_impact`` alone does to one changed object: an
+    :func:`~weaver.build_bundle.incremental.outcome`, or why it refuses.
 
     ``no_impact`` says a change touches metadata and procedures only, and a
     change of kind never does, whatever the kinds. So the Registry decides:
@@ -159,19 +154,61 @@ def eligibility(
     ``borrowed`` says ``_.Mirror`` records the object as mirrored. A mirror
     is physically a shortcut or wrapper View over its source, so what is
     installed is not considered: the document and the Registry decide alone.
-    A borrowed Table or Folder whose kinds agree keeps its data by being
-    materialised.
+
+    A Table or Folder whose kinds agree is kept in place or, borrowed,
+    materialised. A View or pointer holds no data, so it is rebuilt as the
+    ordinary rules rebuild it.
     """
 
     if registered is None:
         return MISSING_ROW
-    if declared is None or declared != registered:
+    if declared != registered:
         return KIND_CHANGE
     if not borrowed and not registered.matches(installed):
         return DRIFT
     if registered.role == ROLE_SHORTCUT or registered.type == "view":
-        return ORDINARY
-    return MATERIALISE if borrowed else IN_PLACE
+        return REBUILT
+    return MATERIALISED if borrowed else IN_PLACE
+
+
+@dataclass(frozen=True)
+class Kinds:
+    """The three readings of each object's kind, and :func:`eligibility`.
+
+    Called with an identity, it gives the verdict
+    :func:`~weaver.build_bundle.incremental.outcome` asks for. A ``lib/``
+    helper or validation declares no kind: it is a runtime artefact,
+    deployed again as ever.
+    """
+
+    repository: object
+    registered: object
+    inventories: object
+    mirrored: object
+    pointers: object
+
+    def __call__(self, identity) -> str:
+        declared, registered, installed = self.readings(identity)
+        if declared is None:
+            return REBUILT
+        return eligibility(
+            declared, registered, installed, borrowed=identity in self.mirrored
+        )
+
+    def readings(self, identity) -> tuple:
+        """What the document declares, the Registry records and is installed."""
+
+        inventory = self.inventories.get(identity.item)
+        return (
+            declared_kind(
+                self.repository,
+                identity,
+                pointers=self.pointers,
+                warehouse=getattr(inventory, "kind", None) == "warehouse",
+            ),
+            registered_kind(self.registered, identity),
+            installed_kind(inventory, identity),
+        )
 
 
 def declared_kind(repository, identity, *, pointers, warehouse: bool) -> Kind | None:
@@ -226,6 +263,7 @@ def refuse_ineligible(refused) -> None:
     ``refused`` holds ``(identity, label, declared, registered, installed)``.
     """
 
+    refused = list(refused)
     if not refused:
         return
 
@@ -241,6 +279,95 @@ def refuse_ineligible(refused) -> None:
         )
     )
     raise BuildError(f"{MISMATCH}:\n{lines}\n{MISMATCH_REMEDY}.")
+
+
+DOWNSTREAM_OUTSIDE = "no-impact but there is downstream outside this Build"
+
+
+def refuse_downstream_outside(catalogue, selection, *, items) -> None:
+    """Refuse, before any work, a cut whose readers this Build leaves stale.
+
+    An object ``no_impact`` names that is rebuilt or materialised all the
+    same (named in both, a View, a mirror) gets a new build datetime, and so
+    does each pointer refreshed with it; their readers are not impacted.
+    Freshness (:func:`~weaver.build_bundle.incremental.stale_through_shortcuts`)
+    would then find, in the next Build:
+
+    - a pointer on it, through pointers, in an item outside ``items``, older
+      than its source;
+    - a reader of a refreshed pointer in another item than the pointer's,
+      older than the pointer, unless this Build re-dates that reader too.
+
+    Either refuses the Build, naming them, from the readers the Registry
+    records. A Build over every item meets only the second, and only where a
+    pointer chain crosses items.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+    from ..catalogue.tables import ROLE_SHORTCUT
+    from ..installed import installed_dag
+
+    outcomes = selection.impact.outcomes
+    named = selection.directives.no_impact
+    redated = {identity for identity, decided in outcomes.items() if decided.redated}
+    cuts = sorted(redated & named, key=str)
+    if not cuts:
+        return
+    dag = installed_dag(catalogue)
+
+    def through_pointers(node: str) -> bool:
+        return dag.by_id[node].role != ROLE_SHORTCUT
+
+    outside, unhandled = {}, {}
+    for identity in cuts:
+        if identity not in dag:
+            continue
+        for node in dag.graph.descendants(str(identity), stop=through_pointers):
+            reader = dag.by_id[node]
+            if reader.item not in items and reader.item != BUILTIN_ITEM:
+                outside.setdefault(identity, set()).add(reader.identity)
+    for pointer in sorted(redated, key=str):
+        if outcomes[pointer].readers or pointer not in dag:
+            continue
+        if dag.node(pointer).role != ROLE_SHORTCUT:
+            continue
+
+        def own_item(node, item=pointer.item) -> bool:
+            return dag.by_id[node].item == item
+
+        for node in dag.graph.descendants(str(pointer), stop=own_item):
+            reader = dag.by_id[node]
+            if (
+                reader.item in items
+                and reader.item != pointer.item
+                and reader.identity not in redated
+            ):
+                unhandled.setdefault(pointer, set()).add(reader.identity)
+    if not outside and not unhandled:
+        return
+
+    def listed(found) -> str:
+        return "".join(
+            f"\n  {identity}: read by " + ", ".join(sorted(map(str, readers)))
+            for identity, readers in sorted(
+                found.items(), key=lambda pair: str(pair[0])
+            )
+        )
+
+    remedies = []
+    if unhandled:
+        readers = sorted({str(r) for found in unhandled.values() for r in found})
+        remedies.append(
+            "These readers would be older than the pointer they read: name them "
+            f"in rebuild too: {', '.join(readers)}."
+        )
+    if outside:
+        found = sorted({str(r.item) for found in outside.values() for r in found})
+        remedies.append(f"Include those items in the Build: {', '.join(found)}.")
+    raise BuildError(
+        f"{DOWNSTREAM_OUTSIDE}:{listed(outside)}{listed(unhandled)}\n"
+        + "\n".join(remedies)
+    )
 
 
 def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:

@@ -267,7 +267,7 @@ def build(
                 return result
 
 
-def _confirm_overrides(selection, confirm) -> None:
+def _refuse_unconfirmed_overrides(selection, confirm) -> None:
     """Ask before a Build drops the data of Prohibit rebuild objects."""
 
     if confirm is None or not selection.overridden:
@@ -462,11 +462,9 @@ def _run_build(
                 warn=session.warn,
                 request=request,
             )
+        selection = BuildSelection.from_mapping(bundle.plan.build_envelope["selection"])
         try:
-            _confirm_overrides(
-                BuildSelection.from_mapping(bundle.plan.build_envelope["selection"]),
-                confirm,
-            )
+            _refuse_unconfirmed_overrides(selection, confirm)
         except CommandError:
             # A declined bundle is not left behind to be installed later.
             import shutil
@@ -478,11 +476,7 @@ def _run_build(
         if present_selection:
             session.report(
                 _selection_lines(
-                    BuildSelection.from_mapping(
-                        bundle.plan.build_envelope["selection"]
-                    ),
-                    requested_bindings,
-                    pruned=_pruned_by_item(bundle),
+                    selection, requested_bindings, pruned=_pruned_by_item(bundle)
                 )
             )
         return BuildResult(
@@ -492,9 +486,7 @@ def _run_build(
             installation=False,
             bundle_path=bundle.location.value,
             status="succeeded",
-            selection=BuildSelection.from_mapping(
-                bundle.plan.build_envelope["selection"]
-            ),
+            selection=selection,
         )
 
     with tempfile.TemporaryDirectory(prefix="weaver-build-") as temporary:
@@ -510,6 +502,7 @@ def _run_build(
                 warn=session.warn,
                 request=request,
             )
+        selection = BuildSelection.from_mapping(bundle.plan.build_envelope["selection"])
         if dry_run:
             from ..build_bundle.preview import preview_build
 
@@ -520,26 +513,17 @@ def _run_build(
                 installation=False,
                 bundle_path=None,
                 status="succeeded",
-                selection=BuildSelection.from_mapping(
-                    bundle.plan.build_envelope["selection"]
-                ),
+                selection=selection,
                 dry_run=True,
                 preview=preview_build(
                     bundle, repository=repository, bindings=bindings, state=state
                 ),
             )
-        _confirm_overrides(
-            BuildSelection.from_mapping(bundle.plan.build_envelope["selection"]),
-            confirm,
-        )
+        _refuse_unconfirmed_overrides(selection, confirm)
         if present_selection:
             session.report(
                 _selection_lines(
-                    BuildSelection.from_mapping(
-                        bundle.plan.build_envelope["selection"]
-                    ),
-                    requested_bindings,
-                    pruned=_pruned_by_item(bundle),
+                    selection, requested_bindings, pruned=_pruned_by_item(bundle)
                 )
             )
         with session.step("Install"):
@@ -564,9 +548,7 @@ def _run_build(
                 for action in report.action_results()
                 if action.status == "failed"
             ),
-            selection=BuildSelection.from_mapping(
-                bundle.plan.build_envelope["selection"]
-            ),
+            selection=selection,
             installation_report=report,
             report_path=_keep_report(report),
         )

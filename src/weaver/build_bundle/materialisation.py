@@ -16,25 +16,22 @@ from .stages import BUILD, PlannedStage
 MATERIALISE_MIRROR = "materialise_mirror"
 
 
-def protected_mirrors(repository, selected, mirrored, kept=()):
-    """The selected borrowed Tables and Folders Build materialises.
+def protected_mirrors(repository, selected, mirrored) -> set:
+    """The selected borrowed Prohibit rebuild Tables and Folders.
 
-    Each is marked Prohibit rebuild, or is in ``kept``: a changed object that
-    ``no_impact`` alone names, which keeps its data the same way.
+    A mirror holds none of its own data, so Prohibit rebuild has nothing to
+    keep: a Build that touches one materialises it
+    (:func:`~weaver.build_bundle.incremental.outcome`).
     """
 
-    kept = set(kept)
     return {
-        identity: mirrored[identity]
+        identity
         for identity in selected
         if identity in mirrored
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)
         and identity in repository.source_documents
         and repository.source_documents[identity].kind in (FOLDER, TABLE)
-        and (
-            repository.source_documents[identity].document.prohibit_rebuild
-            or identity in kept
-        )
+        and repository.source_documents[identity].document.prohibit_rebuild
     }
 
 

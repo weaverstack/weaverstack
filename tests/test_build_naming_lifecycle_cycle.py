@@ -660,15 +660,3 @@ def test_only_the_named_protected_objects_are_asked_for(
     )
     assert step.error is None, step.error
     assert [set(one) for one in asked] == ([set(case.asks)] if case.asks else [])
-
-
-@weaver_test()
-def test_a_declined_override_by_full_name_changes_nothing(
-    settled, tmp_path, monkeypatch
-):
-    life = fresh(settled, tmp_path, monkeypatch)
-    before = snapshot(life)
-    step = life.build(
-        rebuild=[r"Lakehouse/\w+/Tables/Sales\.Order"], confirm=lambda objects: False
-    )
-    assert_untouched(life, before, step)

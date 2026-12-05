@@ -1184,32 +1184,32 @@ AS_FOLDER_SHORTCUT = eligible.Kind("folder", "shortcut")
 #: (Registry state, what it is): (declared, Registry, installed, decision).
 DECISIONS = {
     # The row matches the document and what is installed.
-    ("matches", "Table"): (TABLE, TABLE, AS_TABLE, eligible.IN_PLACE),
-    ("matches", "Folder"): (FOLDER, FOLDER, AS_FOLDER, eligible.IN_PLACE),
-    ("matches", "View"): (VIEW, VIEW, AS_VIEW, eligible.ORDINARY),
+    ("matches", "Table"): (TABLE, TABLE, AS_TABLE, incremental.IN_PLACE),
+    ("matches", "Folder"): (FOLDER, FOLDER, AS_FOLDER, incremental.IN_PLACE),
+    ("matches", "View"): (VIEW, VIEW, AS_VIEW, incremental.REBUILT),
     ("matches", "Lakehouse pointer"): (
         LAKE_POINTER,
         LAKE_POINTER,
         AS_LAKE_SHORTCUT,
-        eligible.ORDINARY,
+        incremental.REBUILT,
     ),
     ("matches", "Lakehouse pointer the inventory does not list"): (
         LAKE_POINTER,
         LAKE_POINTER,
         AS_TABLE,
-        eligible.ORDINARY,
+        incremental.REBUILT,
     ),
     ("matches", "Warehouse pointer"): (
         HOUSE_POINTER,
         HOUSE_POINTER,
         AS_VIEW,
-        eligible.ORDINARY,
+        incremental.REBUILT,
     ),
     ("matches", "Folder pointer"): (
         FOLDER_POINTER,
         FOLDER_POINTER,
         AS_FOLDER_SHORTCUT,
-        eligible.ORDINARY,
+        incremental.REBUILT,
     ),
     # Installed, but no Registry row.
     ("row missing", "Table"): (TABLE, None, AS_TABLE, eligible.MISSING_ROW),
@@ -1395,9 +1395,9 @@ def test_no_impact_keeps_data_only_where_all_three_agree():
         if not agree:
             assert decision in eligible.REFUSED, case
         elif registered.role == "shortcut" or registered.type == "view":
-            assert decision == eligible.ORDINARY, case
+            assert decision == incremental.REBUILT, case
         else:
-            assert decision == eligible.IN_PLACE, case
+            assert decision == incremental.IN_PLACE, case
 
 
 def _registry_row(life, short) -> dict:
@@ -1654,8 +1654,16 @@ def test_a_plan_that_would_drop_no_impact_data_fails_before_any_work(life, monke
 
     import weaver.build_bundle.incremental as incremental
 
+    decided = incremental.outcome
+
+    def dropped(**given):
+        found = decided(**given)
+        if found.itself == incremental.IN_PLACE:
+            return incremental.Outcome(incremental.REBUILT, readers=False)
+        return found
+
     life.edit(*next(iter(EDITS[("lakehouse_table", "metadata")].items())))
-    monkeypatch.setattr(incremental, "updated_in_place", lambda *a, **k: (set(), set()))
+    monkeypatch.setattr(incremental, "outcome", dropped)
     before = snapshot(life)
     step = life.build(no_impact=[NODES["T"].name])
     assert step.error is not None
@@ -1902,34 +1910,46 @@ MIRRORED_PROHIBIT_REBUILD = {
     for directive, alias in zip(DIRECTIVES, spec.DIRECTIVES)
     if alias == named
 }
+#: Every route acts alike (the matrix proves it cell by cell), so each cell
+#: takes one. The command line, given no --yes, proves rebuild never asks.
+_MIRROR_ROUTE = {"neither": "bundle", "no_impact": "policy"}
 
 
 @weaver_test()
-@pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize(
     "cell", list(MIRRORED_PROHIBIT_REBUILD), ids=lambda cell: "-".join(cell)
 )
-def test_rule_2_a_mirrored_prohibit_rebuild_object(life, cell, route, tmp_path):
-    """A mirror holds none of its own data. Only reached, it is materialised
-    and its readers are impacted; named in rebuild, it is materialised
-    without asking. The command line is given no ``--yes``."""
+def test_rule_2_a_touched_mirrored_prohibit_rebuild_object_is_materialised(
+    life, cell, tmp_path
+):
+    """A mirror holds none of its own data. Touched in any way, it is
+    materialised without asking, and its readers follow the ordinary rules:
+    impacted unless no_impact names it. The next Build plans nothing."""
 
     state, directive = cell
     decided = MIRRORED_PROHIBIT_REBUILD[cell]
-    assert decided.itself == incremental.REBUILT
+    assert decided.itself == incremental.MATERIALISED
     borrow(life, "G")
-    for path, text in REACHED.items():
+    edit = (
+        REACHED
+        if state == "is only reached"
+        else EDITS[("prohibit_rebuild", "comparison")]
+    )
+    for path, text in edit.items():
         life.edit(path, text)
-    given = Cell("prohibit_rebuild", state, directive, route)
+    given = Cell(
+        "prohibit_rebuild", state, directive, _MIRROR_ROUTE.get(directive, "flags")
+    )
     node = NODES["G"]
     preview = life.build(dry_run=True, **options(given, tmp_path))
     assert preview.error is None, preview.error
+    assert node.identity in map(str, preview.selection.materialised)
     own = [e for e in effects(preview) if e["name"] == node.name]
     assert [e["consequence"] for e in own] == ["materialised"], own
     assert not preview.selection.overridden
 
     before = snapshot(life)
-    if route == "flags":
+    if given.route == "flags":
         step = life.build(cli=[*flags(given), "--non-interactive"])
     else:
         step = run(life, given, tmp_path)
@@ -2038,6 +2058,9 @@ def test_a_pointer_on_a_view_no_impact_alone_names_is_refreshed(
 
     step = life.build(no_impact=[node.name])
     assert step.error is None and step.result.succeeded, step.statuses
+    impact = step.selection.impact
+    assert pointer_identity in {str(i) for i in impact.impacted_descendants}
+    assert pointer_identity not in {str(i) for i in impact.held}
     assert (
         life.registered(pointer_identity)["build_datetime"]
         != pointer_row["build_datetime"]
@@ -2053,3 +2076,103 @@ def test_a_pointer_on_a_view_no_impact_alone_names_is_refreshed(
     after = life.build()
     assert after.error is None and after.result.succeeded, after.statuses
     assert life.content(reader_target, "tables", reader) == "loaded"
+
+
+# --- Rule 4: downstream outside the Build ------------------------------------------
+
+#: A cut whose object gets a new build datetime all the same, with a pointer on
+#: it in Reporting: (edits, instruction, the pointer and reader outside Sales).
+DOWNSTREAM = {
+    "both": (
+        {},
+        dict(rebuild=["Sales.Up"], no_impact=["Sales.Up"]),
+        (f"{REPORTING}/Sales.P", "Sales.W"),
+    ),
+    "view": (
+        EDITS[("view", "metadata")],
+        dict(no_impact=[NODES["V"].name]),
+        (f"{REPORTING}/Sales.PV", "Sales.PVR"),
+    ),
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("case", list(DOWNSTREAM))
+def test_rule_4_no_impact_with_downstream_outside_the_build_is_refused(
+    pointed, case, tmp_path, monkeypatch
+):
+    """A Build narrowed to Sales would re-date the object and leave the pointer
+    on it in Reporting older than its source, so the next ordinary Build would
+    empty its reader. It is refused before any work, naming them; the same
+    Build over every item succeeds, and the next ordinary Build plans
+    nothing."""
+
+    life = Lifecycle(
+        tmp_path / "repo", _pointed_project(), monkeypatch, targets=POINTED_TARGETS
+    )
+    life.rows, life.physical, life.contents = copy.deepcopy(pointed)
+    edits, given, (pointer_identity, reader) = DOWNSTREAM[case]
+    for path, text in edits.items():
+        life.edit(path, text)
+    before = (copy.deepcopy(life.rows), copy.deepcopy(life.contents))
+
+    narrowed = life.build(items=[SALES], **given)
+    assert narrowed.error is not None
+    message = str(narrowed.error)
+    assert message.startswith("no-impact but there is downstream outside this Build"), (
+        message
+    )
+    assert pointer_identity in message and f"{REPORTING}/{reader}" in message
+    assert message.endswith(f"Include those items in the Build: {REPORTING}."), message
+    assert not narrowed.calls, narrowed.calls
+    assert (life.rows, life.contents) == before
+
+    whole = life.build(**given)
+    assert whole.error is None and whole.result.succeeded, whole.statuses
+    assert_settled(life)
+    assert life.content(TARGETS[REPORTING], "tables", reader) == "loaded"
+
+
+def _chained_project():
+    """Mart also points at Reporting's pointer Sales.PV, and Sales.MQ reads it."""
+
+    files = _pointed_project()
+    files[f"{MART}/shortcuts.yml"] += f"  {MART}/Sales.PQ: {REPORTING}/Sales.PV\n"
+    files[f"{MART}/Sales.MQ.sql"] = _reads("Sales.MQ", "Sales.PQ").replace(
+        "Lineage: $Sales.PQ", "Lineage: A pointer."
+    )
+    return files
+
+
+@weaver_test()
+def test_rule_4_a_reader_in_another_item_than_a_refreshed_pointer_is_downstream(
+    tmp_path, monkeypatch
+):
+    """Freshness compares a reader in another item than a pointer with that
+    pointer. A View no_impact names refreshes Reporting's Sales.PV, and Mart's
+    Sales.PQ on it, so Mart's Sales.MQ would be older than Sales.PV and the
+    next ordinary Build would empty it. Even over every item, that Build is
+    refused before any work, unless it rebuilds Sales.MQ too."""
+
+    life = Lifecycle(
+        tmp_path / "repo", _chained_project(), monkeypatch, targets=POINTED_TARGETS
+    )
+    first = life.build()
+    assert first.error is None and first.result.succeeded, first.statuses
+    life.load()
+    for path, text in EDITS[("view", "metadata")].items():
+        life.edit(path, text)
+    before = (copy.deepcopy(life.rows), copy.deepcopy(life.contents))
+
+    refused = life.build(no_impact=[NODES["V"].name])
+    assert refused.error is not None
+    message = str(refused.error)
+    assert message.startswith("no-impact but there is downstream outside this Build")
+    assert f"{REPORTING}/Sales.PV: read by {MART}/Sales.MQ" in message, message
+    assert f"name them in rebuild too: {MART}/Sales.MQ." in message, message
+    assert not refused.calls, refused.calls
+    assert (life.rows, life.contents) == before
+
+    handled = life.build(no_impact=[NODES["V"].name], rebuild=["Sales.MQ"])
+    assert handled.error is None and handled.result.succeeded, handled.statuses
+    assert_settled(life)

@@ -31,7 +31,7 @@ AREA_WITH_FOLDERS = "with every folder in it, data lost"
 LAST_REJECTS = "the last load's rejects"
 LAST_STAGING = "the last load's staging"
 #: A ``no_impact`` instruction kept the object as installed.
-HELD = "kept as installed; impact stops here"
+IMPACT_HELD = "kept as installed; impact stops here"
 
 #: What a load leaves beside its object, by suffix: Build reconciles it away.
 LOAD_LEFTOVERS = {"_reject": LAST_REJECTS, "_staging": LAST_STAGING}

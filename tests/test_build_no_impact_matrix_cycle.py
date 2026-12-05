@@ -186,7 +186,7 @@ def sales_pointer(object_id, kind="table"):
     )
 
 
-def folder(object_id="Raw.F", *, described="A folder."):
+def folder(object_id="Raw.F", *, described="A folder.", imports=""):
     name = object_id.replace(".", "__")
     return f'''"""
 Folder ID: {object_id}
@@ -194,7 +194,7 @@ Description: {described}
 Lineage: A source system.
 File key: "*.csv"
 """
-from weaver import Folder
+{imports}from weaver import Folder
 
 class {name}(Folder):
     def read(self):
@@ -301,6 +301,14 @@ NODES = {
         f"{STOCK}/Files/Raw__Other.py",
     ),
     "FR": _sales("FR"),
+    "FI": Node(
+        f"{SALES}/Files/Raw.FI",
+        TARGETS[SALES],
+        "folders",
+        "Raw.FI",
+        f"{SALES}/Files/Raw__FI.py",
+    ),
+    "FIR": _sales("FIR"),
     "Q": _sales("Q", path="Tables/Sales.Q.sql"),
     "QR": _sales("QR"),
     "WV": _reporting("WV", "views", "Sales.WV.sql", data=False),
@@ -340,6 +348,10 @@ def project(**edits) -> dict[str, str]:
         NODES["FR"].path: python_table(
             "Sales.FR", None, imports="from Files.Raw__F import Raw__F\n"
         ),
+        NODES["FI"].path: folder("Raw.FI", imports="from lib.h import tidy\n"),
+        NODES["FIR"].path: python_table(
+            "Sales.FIR", None, imports="from Files.Raw__FI import Raw__FI\n"
+        ),
         NODES["Q"].path: inferred_table(),
         NODES["QR"].path: python_table("Sales.QR", ["Sales.Q"]),
         NODES["WV"].path: reporting_view("Sales.WV", "Sales.P"),
@@ -372,6 +384,7 @@ KINDS = (
     "pointer",
     "helper",
     "importer",
+    "folder_importer",
     "semantic_model",
 )
 ROUTES = ("flags", "policy", "bundle")
@@ -386,9 +399,12 @@ SUBJECT = {
     "warehouse_view": ("WV", ("WVR",)),
     "prohibit_rebuild": ("G", ("GR",)),
     "pointer": ("P", ("W", "WR")),
-    "helper": (None, ("I", "IR")),
+    "helper": (None, ("I", "IR", "FI", "FIR")),
     "importer": ("I", ("IR",)),
+    "folder_importer": ("FI", ("FIR",)),
 }
+#: Kinds whose cells change the lib/ helper the subject imports, not the subject.
+IMPORTERS = ("importer", "folder_importer")
 
 
 def _becomes_view(short, *, dep="Sales.Up"):
@@ -477,8 +493,15 @@ EDITS = {
     ("prohibit_rebuild", "to_view"): _becomes_view("G"),
     ("prohibit_rebuild", "to_pointer"): _becomes_pointer("G"),
     ("pointer", "metadata"): {NODES["P"].path: pointer("Sales.Alt")},
+    ("pointer", "to_view"): {
+        NODES[
+            "P"
+        ].path: f"logical:\n  {REPORTING}/Sales.PA: {SALES}/Tables/Sales.Alt\n",
+        f"{REPORTING}/Sales.P.sql": reporting_view("Sales.P", "Sales.PA"),
+    },
     ("helper", "metadata"): {HELPER_PATH: HELPER + "# revised\n"},
     ("importer", "metadata"): {HELPER_PATH: HELPER + "# revised\n"},
+    ("folder_importer", "metadata"): {HELPER_PATH: HELPER + "# revised\n"},
 }
 REACHED = {NODES["Up"].path: python_table("Sales.Up", described="Revised.")}
 
@@ -573,6 +596,9 @@ EXPECTED = {
     ("pointer", "metadata"): row(
         (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
     ),
+    ("pointer", "to_view"): row(
+        (REPLACED, R), (REPLACED, R), (REPLACED, N), (REPLACED, N)
+    ),
     ("pointer", "reached"): row(
         (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
     ),
@@ -588,6 +614,8 @@ EXPECTED = {
     ("importer", "metadata"): KEEPS_DATA,
     ("importer", "reached"): REACHED_ROW,
     ("importer", "untouched"): UNTOUCHED_ROW,
+    ("folder_importer", "metadata"): KEEPS_DATA,
+    ("folder_importer", "untouched"): UNTOUCHED_ROW,
 }
 
 #: Cells that cannot occur, and why.
@@ -612,10 +640,6 @@ NOT_APPLICABLE = {
         "a pointer has no shape of its own: it presents its source's, so its "
         "only change is where it points (the metadata row)"
     ),
-    ("pointer", "to_view"): (
-        "a pointer holds no data of its own, so its kind is not what no_impact "
-        "keeps; replacing it follows the ordinary rules"
-    ),
     ("pointer", "to_pointer"): "it is already a pointer",
     ("helper", "comparison"): "a lib/ helper is Python code with no rows",
     ("helper", "shape"): "a lib/ helper is Python code with no physical shape",
@@ -632,6 +656,16 @@ NOT_APPLICABLE = {
         )
         for state in ("comparison", "shape", "to_view", "to_pointer")
     },
+    **{
+        ("folder_importer", state): (
+            "a Folder's own document change is the folder row; here the change "
+            "is the lib/ helper it imports"
+        )
+        for state in ("comparison", "shape", "to_view", "to_pointer")
+    },
+    ("folder_importer", "reached"): (
+        "a Folder reads no managed object, so no impact can reach it"
+    ),
     **{
         ("semantic_model", state): (
             "rebuild and no_impact cannot name a semantic model: every Build "
@@ -809,7 +843,7 @@ def expected_reason(cell: Cell, outcome: str) -> str | None:
             reason = rebuild
         elif cell.state == "reached":
             return "impact from"
-        elif cell.kind == "importer":
+        elif cell.kind in IMPORTERS:
             reason = "imports lib/h.py, which changed"
         else:
             reason = "changed"
@@ -865,8 +899,9 @@ def assert_dry_run(life, cell, tmp_path, outcome, readers_impacted):
         if outcome == UNTOUCHED:
             assert not own, own
     if cell.kind == "helper" and outcome == DEPLOYED and not readers_impacted:
-        importer = [e for e in mapped if e["name"] == NODES["I"].name]
-        assert importer and all(e["consequence"] == "kept" for e in importer)
+        for short in ("I", "FI"):
+            importer = [e for e in mapped if e["name"] == NODES[short].name]
+            assert importer and all(e["consequence"] == "kept" for e in importer)
     for reader in readers if not readers_impacted else ():
         node = NODES[reader]
         assert not any(
@@ -1004,7 +1039,7 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
         node = NODES[subject]
         row = life.registered(node.identity)
         assert row is not None
-        if cell.kind == "importer":
+        if cell.kind in IMPORTERS:
             assert row == before[subject][0], "its own document did not change"
         else:
             assert row["signature"] != before[subject][0]["signature"], (
@@ -1015,7 +1050,7 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
         assert f"{node.target}:{node.name}" not in step.dropped
         slug = node.identity.replace("/", "--")
         assert not any(c == f"object-{slug}" for c in step.calls), step.calls
-        if node.area == "tables" and cell.kind != "importer":
+        if node.area == "tables" and cell.kind not in IMPORTERS:
             assert f"verify-{slug}" in step.calls, step.calls
         if cell.state == "comparison":
             # The production change: the procedure or module that compares.

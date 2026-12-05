@@ -173,7 +173,8 @@ def test_an_area_qualified_name_selects_the_folder(life):
 
 @weaver_test()
 def test_a_changed_prohibit_rebuild_object_keeps_its_data(life):
-    """Its new definition is certified over the data it holds, as before."""
+    """Its new definition is certified over the data it holds, as before, and
+    its own change impacts its reader: what reads it reads a new definition."""
 
     change(life, "Guard")
     preview = life.build(dry_run=True)
@@ -185,10 +186,10 @@ def test_a_changed_prohibit_rebuild_object_keeps_its_data(life):
     assert life.content(guard.target, guard.area, guard.name) == "loaded"
     assert life.status(guard.identity) == before.status["Guard"]
     assert not object_actions(step, "Guard")
-    assert not step.dropped
     p3 = NODES["P3"]
-    assert life.registered(p3.identity) == before.registry["P3"]
-    assert life.content(p3.target, p3.area, p3.name) == "loaded"
+    assert life.registered(p3.identity) != before.registry["P3"], "P3 was not rebuilt"
+    assert life.content(p3.target, p3.area, p3.name) == "empty"
+    assert {f"{p3.target}:{p3.name}"} == set(step.dropped), step.dropped
 
 
 @weaver_test()

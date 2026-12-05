@@ -17,6 +17,9 @@ loaded. Then, in sequence:
     refused     both change a column's type under no_impact: Fabric's in-place
                 check refuses before any work, naming the column, and nothing
                 changes
+    kind        the Warehouse table is declared a View under no_impact: its
+                Registry row records a Table, so the Build is refused before
+                any work, and nothing changes
     both        both are named in rebuild and no_impact: each is rebuilt and
                 emptied, and its reader is not
 
@@ -118,6 +121,25 @@ select cast(Id as varchar(16)) as Id
 """
 
 
+def _house_as_view():
+    """The same query, declared now as a View of the same name."""
+
+    return f"""/*
+View ID: {SCHEMA}.House
+
+Description: Declared now as a view.
+
+Lineage: The source in dbo.
+
+Dependencies: []
+*/
+select cast(Id as varchar(16)) as Id
+     , cast(Amount as bigint) as Amount
+     , cast(Note as varchar(64)) as Note
+  from [dbo].[{SOURCE}]
+"""
+
+
 def _house_reader():
     return f"""/*
 View ID: {SCHEMA}.HouseReader
@@ -133,8 +155,11 @@ select Id from {SCHEMA}.House
 """
 
 
-def write_repository(root: Path, *, house_only=None, **options) -> Path:
-    """Write both items; ``house_only`` overrides ``options`` for the Warehouse table."""
+def write_repository(
+    root: Path, *, house_only=None, house_view=False, **options
+) -> Path:
+    """Write both items; ``house_only`` overrides ``options`` for the Warehouse
+    table, and ``house_view`` declares it a View instead."""
 
     lake_options = dict(options)
     for kind, item in (("Lakehouse", LAKE), ("Warehouse", HOUSE)):
@@ -152,7 +177,8 @@ def write_repository(root: Path, *, house_only=None, **options) -> Path:
     house_options = {**options, **(house_only or {})}
     if house_options.get("amount") == "string":
         house_options["amount"] = "varchar(32)"
-    (house / f"{SCHEMA}.House.sql").write_text(_house(**house_options), "utf-8")
+    house_text = _house_as_view() if house_view else _house(**house_options)
+    (house / f"{SCHEMA}.House.sql").write_text(house_text, "utf-8")
     (house / f"{SCHEMA}.HouseReader.sql").write_text(_house_reader(), "utf-8")
     return root
 
@@ -337,6 +363,17 @@ def journey(
         found["refused_error"] = error
     found["refused"] = estate.observe()
 
+    # Kind: the Warehouse table is declared a View; its Registry row records a
+    # Table, so no_impact alone is refused before any work.
+    write_repository(root, exclusions=True, house_view=True)
+    try:
+        found["kind_build"] = estate.build(root, no_impact=[CUT])
+        found["kind_error"] = None
+    except Exception as error:  # noqa: BLE001 - the test reads it
+        found["kind_build"] = None
+        found["kind_error"] = error
+    found["kind"] = estate.observe()
+
     # Both: rebuilt alone, readers untouched.
     write_repository(root, exclusions=True, described="Rebuilt alone.")
     found["both_build"] = estate.build(root, rebuild=[CUT], no_impact=[CUT])
@@ -461,10 +498,28 @@ def test_a_shape_change_is_refused_and_changes_nothing(journey):
 
 
 @weaver_test(integration=True)
+def test_a_registry_row_that_disagrees_with_the_declared_kind_is_refused(journey):
+    """The Warehouse table's Registry row records a Table and its document now
+    declares a View: no_impact alone is refused before any work, and nothing
+    changes, the table's rows and object included."""
+
+    build, error = journey["kind_build"], journey["kind_error"]
+    message = str(error) if error is not None else repr(build)
+    assert error is not None or not build.succeeded
+    assert "registry type and declared type mismatch, cannot use no-impact" in message
+    assert f"{SCHEMA}.House" in message, message
+    assert "the Registry records a Table (Data)" in message, message
+    assert "the document declares a View (Data)" in message, message
+    assert "name it in both rebuild and no_impact" in message, message
+    before, after = journey["refused"], journey["kind"]
+    assert after == before
+
+
+@weaver_test(integration=True)
 def test_both_rebuilds_alone_and_leaves_the_readers(journey):
     build = journey["both_build"]
     assert build.succeeded, build
-    before, after = journey["refused"], journey["both"]
+    before, after = journey["kind"], journey["both"]
     assert after["lake_rows"] == [] and after["house_rows"] == []
     assert after["house_object"] != before["house_object"]
     for item, name in ((LAKE, "LakeReader"), (HOUSE, "HouseReader")):

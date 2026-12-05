@@ -412,7 +412,9 @@ def determine_impact(
 
     Impact passes through no object in ``no_impact`` or ``kept``. One impact
     reaches is held where it is: a ``no_impact`` object stays as installed, and
-    a kept one is reported as impacted, for the caller to keep. A ``no_impact``
+    a kept one is reported as impacted, for the caller to keep. A kept object
+    that changed itself, or runs a ``lib/`` helper that did, still impacts its
+    readers, unless ``no_impact`` names it. A ``no_impact``
     object that changed or was named in ``rebuild`` impacts none of its
     readers; :func:`select_build` rebuilds it when ``rebuild`` names it and
     otherwise updates it in place.
@@ -522,7 +524,11 @@ def determine_impact(
             # Some selected identities are not graph nodes: runtime
             # artefacts, schema shortcuts and physical shortcut destinations end
             # propagation because nothing declares a dependency on them here.
-            if root in stops or str(root) not in graph:
+            if str(root) not in graph or root in no_impact:
+                continue
+            # A kept Prohibit rebuild object passes on no impact that reaches
+            # it, but its own change, or its helper's, reaches its readers.
+            if root in stops and root not in changed | set(imported):
                 continue
             for node in graph.descendants(str(root), stop=stop):
                 descendant = by_text.get(node)
@@ -755,7 +761,9 @@ def select_build(
 
     A Prohibit rebuild object impact reaches is kept, and impact goes no
     further through it: it was not rebuilt, so what reads it reads what it read
-    before. Naming it in ``rebuild`` is the one override.
+    before. One that changed itself, or runs a ``lib/`` helper that did, is
+    kept too, but impacts its readers like any changed object, unless
+    ``no_impact`` names it. Naming it in ``rebuild`` is the one override.
     """
 
     selected = set(selected)
@@ -788,7 +796,7 @@ def select_build(
         directives,
         registered=registered,
         mirrored=mirrored,
-        physical_types=physical_types,
+        inventories=inventories,
     )
     prohibited = (set(impact.impacted) & guarded) - requested - in_place
     relinked = relinked_pointers(
@@ -845,44 +853,62 @@ def updated_in_place(
     *,
     registered,
     mirrored,
-    physical_types,
+    inventories,
 ) -> tuple[set[WeaverDocumentId], set[WeaverDocumentId]]:
     """The changed objects a ``no_impact`` instruction alone updates in place.
 
-    ``no_impact`` says a change touches metadata and procedures, not data, so
-    what is installed decides, not what the new document asks for. An
-    installed Table or Folder that changed, or runs a ``lib/`` helper that
-    did, and that ``no_impact`` names and ``rebuild`` does not, keeps its
-    data: the first set. So does any installed object the new document turns
-    into another kind, a View or a pointer included, which
-    :func:`~weaver.build_bundle.in_place.refuse_shape_changes` then refuses
-    before any work: it is never redefined or replaced. An installed View
-    that stays a View has no data to keep, so its definition is replaced: the
-    second set. An installed pointer, or a borrowed mirror, holds no data of
-    its own and is left to the ordinary rules, as is an object not installed
-    and a ``lib/`` helper, which is deployed.
+    Each changed object, or importer of a changed ``lib/`` helper, that
+    ``no_impact`` names and ``rebuild`` does not is decided once, by
+    :func:`~weaver.build_bundle.in_place.eligibility`, from the kind its
+    document declares, the kind its Registry row records and the kind that is
+    installed. A Table or Folder keeping its kind keeps its data: the first
+    set. A View keeping its kind is redefined: the second. A pointer keeping
+    its kind, and a new object with no Registry row and nothing installed,
+    follow the ordinary rules. Any disagreement refuses the Build here,
+    before any work: a change of kind is never metadata and procedures only.
     """
 
-    from ..declaration.metadata import VIEW
+    from .in_place import (
+        IN_PLACE,
+        REDEFINE,
+        REFUSED,
+        declared_kind,
+        eligibility,
+        installed_kind,
+        refuse_ineligible,
+        registered_kind,
+    )
+    from .policy import NO_IMPACT
 
     named = set(directives.no_impact) - set(directives.rebuild)
     candidates = (set(impact.changed) | set(impact.imported)) & named
     mirrored = set(mirrored)
-    data, views = set(), set()
-    for identity in candidates:
-        source = repository.source_documents.get(identity)
-        if source is not None and source.is_validation:
+    pointers = shortcut_destinations(repository)
+    data, views, refused = set(), set(), []
+    for identity in sorted(candidates, key=str):
+        inventory = inventories.get(identity.item)
+        declared = declared_kind(
+            repository,
+            identity,
+            pointers=pointers,
+            warehouse=getattr(inventory, "kind", None) == "warehouse",
+        )
+        recorded = registered_kind(registered, mirrored, identity)
+        if declared is None and (
+            recorded is None or recorded.type not in ("table", "view", "folder")
+        ):
+            # A lib/ helper or a validation: a runtime artefact, deployed as ever.
             continue
-        installed = physical_types.get(identity)
-        # A lib/ helper is a runtime file, deployed as ever.
-        if installed not in ("table", "folder", "view"):
-            continue
-        if installed_as_pointer(registered, mirrored, identity):
-            continue
-        if installed == "view" and source is not None and source.kind == VIEW:
-            views.add(identity)
-        else:
+        installed = installed_kind(inventory, identity)
+        decided = eligibility(declared, recorded, installed)
+        if decided == IN_PLACE:
             data.add(identity)
+        elif decided == REDEFINE:
+            views.add(identity)
+        elif decided in REFUSED:
+            label = directives.label(identity, NO_IMPACT)
+            refused.append((identity, label, declared, recorded, installed))
+    refuse_ineligible(refused)
     return data, views
 
 

@@ -223,8 +223,18 @@ NODES = {
 
 #: What a ``lib/dates.py`` change reaches, by hand: Orders, Both and Vault
 #: import it; Ledger imports fiscal, which imports it. Daily and Close read
-#: Orders and Ledger; Reporting reads Orders through Portable. Vault is kept.
-DATES_REACH = ("Orders", "Daily", "Ledger", "Close", "Both", "WSum", "WMix")
+#: Orders and Ledger; Reporting reads Orders through Portable. Vault is kept,
+#: but runs a changed helper, so Audit, which reads it, is rebuilt.
+DATES_REACH = (
+    "Orders",
+    "Daily",
+    "Ledger",
+    "Close",
+    "Both",
+    "Audit",
+    "WSum",
+    "WMix",
+)
 
 
 def project() -> dict[str, str]:
@@ -552,7 +562,7 @@ def test_a_cut_on_a_helper_between_stops_only_the_paths_through_it(life):
         life,
         before,
         step,
-        rebuilt=("Orders", "Daily", "Both", "WSum", "WMix"),
+        rebuilt=("Orders", "Daily", "Both", "Audit", "WSum", "WMix"),
         refreshed=("Portable",),
     )
     assert check_status(life) == "succeeded"
@@ -586,7 +596,7 @@ def test_a_cut_on_an_importer_keeps_its_data_and_its_readers(life):
         life,
         before,
         step,
-        rebuilt=("Ledger", "Close", "Both"),
+        rebuilt=("Ledger", "Close", "Both", "Audit"),
     )
     assert check_status(life) == "pending"
     assert_settled(life)
@@ -652,7 +662,7 @@ def test_a_helper_edit_with_rebuild_and_cut_on_one_importer(life):
         life,
         before,
         step,
-        rebuilt=("Orders", "Ledger", "Close", "Both"),
+        rebuilt=("Orders", "Ledger", "Close", "Both", "Audit"),
         refreshed=("Portable",),
     )
     assert_settled(life)
@@ -684,7 +694,11 @@ def test_a_build_policy_combining_rebuild_and_cuts_on_helpers_and_tables(
     before = snapshot(life)
     step = life.build(build_policy=str(path))
     assert_outcome(
-        life, before, step, rebuilt=("Orders", "Both"), refreshed=("Portable",)
+        life,
+        before,
+        step,
+        rebuilt=("Orders", "Both", "Audit"),
+        refreshed=("Portable",),
     )
     assert check_status(life) == "succeeded"
     assert_settled(life)
@@ -703,7 +717,7 @@ def test_a_prohibit_rebuild_importer_is_kept_until_rebuild_names_it(life):
         life,
         before,
         step,
-        rebuilt=(*DATES_REACH, "Vault", "Audit"),
+        rebuilt=(*DATES_REACH, "Vault"),
         refreshed=("Portable",),
     )
     assert_settled(life)

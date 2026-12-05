@@ -26,7 +26,8 @@ calls nothing in Weaver:
 3. A table is a root when it changed, ``rebuild`` names it, or it runs a root.
 4. Impact walks from each root to its readers, along dependencies. It enters a
    table ``no_impact`` names, or a Prohibit rebuild table ``rebuild`` does not
-   name, and goes no further; it starts from neither.
+   name, and goes no further. It starts from no table ``no_impact`` names; a
+   Prohibit rebuild root changed itself or runs a root, so it starts there.
 5. A Prohibit rebuild table impact reaches is kept unless ``rebuild`` names it.
    A ``no_impact`` table impact reaches that is not itself a root is held, and
    so is a table that would run a root only through a ``no_impact`` helper.
@@ -319,7 +320,7 @@ def oracle(estate: Estate, scenario: Scenario) -> Expected:
             readers[dep].add(table)
     impacted, held = set(roots), set()
     for root in roots:
-        if root in stops:
+        if root in cut_tables:
             continue
         pending, seen = list(readers[root]), set()
         while pending:

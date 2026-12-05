@@ -37,6 +37,16 @@ were. The hosted lifecycle tests prove the check itself.
 
 After every cell that succeeds, the next ordinary Build plans nothing at all:
 no object, procedure or module.
+
+Whether no_impact alone may touch an object at all is one decision over the
+kind its document declares, the kind its Registry row records and the kind
+that is installed (:func:`weaver.build_bundle.in_place.eligibility`). Every
+change of kind, for any kinds, is refused. :data:`DECISIONS` writes out each
+Registry state by hand (the row matches, is missing while the object is
+installed, contradicts the document, contradicts what is installed, and a
+brand-new object), and is tested as a pure function. One lifecycle cell per
+Registry state and route proves the refusal, or the new object's ordinary
+Build, end to end under a broad ``.*`` pattern.
 """
 
 from __future__ import annotations
@@ -50,6 +60,8 @@ import pytest
 from support.build_lifecycle import Lifecycle, is_sentinel
 from support.weaver_test import weaver_test
 
+from weaver.build_bundle import in_place as eligible
+
 SALES = "Lakehouse/Sales"
 REPORTING = "Warehouse/Reporting"
 #: A second Lakehouse, whose folder a Sales folder can become a pointer to.
@@ -57,6 +69,7 @@ STOCK = "Lakehouse/Stock"
 TARGETS = {SALES: "Sales_LH", REPORTING: "Reporting_WH", STOCK: "Stock_LH"}
 
 HELPER = "def tidy(value):\n    return value\n"
+IMPORT_H = "from lib.h import tidy\n"
 
 
 # --- the estate ------------------------------------------------------------------
@@ -186,14 +199,15 @@ def sales_pointer(object_id, kind="table"):
     )
 
 
-def folder(object_id="Raw.F", *, described="A folder.", imports=""):
+def folder(object_id="Raw.F", *, described="A folder.", imports="", protected=False):
     name = object_id.replace(".", "__")
+    guard = "Prohibit rebuild: true\n" if protected else ""
     return f'''"""
 Folder ID: {object_id}
 Description: {described}
 Lineage: A source system.
 File key: "*.csv"
-"""
+{guard}"""
 {imports}from weaver import Folder
 
 class {name}(Folder):
@@ -348,7 +362,7 @@ def project(**edits) -> dict[str, str]:
         NODES["FR"].path: python_table(
             "Sales.FR", None, imports="from Files.Raw__F import Raw__F\n"
         ),
-        NODES["FI"].path: folder("Raw.FI", imports="from lib.h import tidy\n"),
+        NODES["FI"].path: folder("Raw.FI", imports=IMPORT_H),
         NODES["FIR"].path: python_table(
             "Sales.FIR", None, imports="from Files.Raw__FI import Raw__FI\n"
         ),
@@ -527,7 +541,8 @@ def row(neither, rebuild, no_impact, both):
     return dict(zip(DIRECTIVES, (neither, rebuild, no_impact, both)))
 
 
-#: A data-holding object's kind change: refused under no_impact alone.
+#: A change of kind, for any kinds: refused under no_impact alone, because the
+#: Registry's row records another kind than the document declares.
 KIND_CHANGE = row((REPLACED, R), (REPLACED, R), (REFUSED, N), (REPLACED, N))
 #: A data-holding object's own change, as no_impact alone keeps its data.
 KEEPS_DATA = row((REBUILT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N))
@@ -578,14 +593,16 @@ EXPECTED = {
     ("warehouse_view", "to_pointer"): KIND_CHANGE,
     ("warehouse_view", "reached"): REACHED_ROW,
     ("warehouse_view", "untouched"): UNTOUCHED_ROW,
+    # Kept, but its own change reaches its readers: they read a new definition.
     ("prohibit_rebuild", "metadata"): row(
-        (KEPT, N), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
+        (KEPT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
     ),
+    # Kept, but its own change reaches its readers: they read a new definition.
     ("prohibit_rebuild", "comparison"): row(
-        (KEPT, N), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
+        (KEPT, R), (REBUILT, R), (IN_PLACE, N), (REBUILT, N)
     ),
     ("prohibit_rebuild", "shape"): row(
-        (KEPT, N), (REBUILT, R), (REFUSED, N), (REBUILT, N)
+        (KEPT, R), (REBUILT, R), (REFUSED, N), (REBUILT, N)
     ),
     ("prohibit_rebuild", "to_view"): KIND_CHANGE,
     ("prohibit_rebuild", "to_pointer"): KIND_CHANGE,
@@ -596,9 +613,8 @@ EXPECTED = {
     ("pointer", "metadata"): row(
         (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
     ),
-    ("pointer", "to_view"): row(
-        (REPLACED, R), (REPLACED, R), (REPLACED, N), (REPLACED, N)
-    ),
+    # A pointer holds no data, but a change of kind is never metadata only.
+    ("pointer", "to_view"): KIND_CHANGE,
     ("pointer", "reached"): row(
         (REPOINTED, R), (REPOINTED, R), (REPOINTED, N), (REPOINTED, N)
     ),
@@ -863,11 +879,19 @@ def said(effect: dict) -> str:
     return " ".join(filter(None, (effect.get("reason"), effect.get("detail"))))
 
 
+MISMATCH = "registry type and declared type mismatch, cannot use no-impact"
+
+
 def assert_refusal(message: str | None, cell: Cell) -> None:
-    assert message is not None and "cannot be updated in place" in message
-    assert "rebuild" in message and named(cell) in message
+    assert message is not None, message
+    assert "rebuild" in message and named(cell) in message, message
     if cell.state in ("to_view", "to_pointer"):
-        assert "would become a" in message, message
+        # Every change of kind, whatever the kinds, is the Registry's refusal.
+        assert MISMATCH in message, message
+        assert "the Registry records a" in message, message
+        assert "name it in both rebuild and no_impact" in message, message
+    else:
+        assert "cannot be updated in place" in message, message
 
 
 def assert_dry_run(life, cell, tmp_path, outcome, readers_impacted):
@@ -1080,6 +1104,451 @@ def test_a_directive_on_an_object_in_one_state_by_one_route(life, cell, tmp_path
     assert_settled(life)
 
 
+# --- the Registry decides: eligibility as a pure decision --------------------------
+#
+# Whether no_impact alone may touch an object is one decision over three
+# readings of its kind: what the document declares, what its Registry row
+# records and what is installed. The table below writes each Registry state
+# out by hand; the lifecycle cells after it prove one representative of each
+# refusal and of a new object end to end, per route.
+#
+# Before selection, a Build withdraws every Registry row the inventory
+# disproves (``reconcile_catalogue_state``): a row recording a Table where a
+# View stands, or where nothing does, is gone by the time eligibility reads
+# it. So a drift of type reaches the decision as a missing row (refused) or,
+# with nothing installed, as a new object (built). The drift that reaches it
+# is of role: a row saying Weaver owns what the inventory lists as a shortcut.
+
+TABLE = eligible.Kind("table", "data")
+VIEW = eligible.Kind("view", "data")
+FOLDER = eligible.Kind("folder", "data")
+LAKE_POINTER = eligible.Kind("table", "shortcut")
+HOUSE_POINTER = eligible.Kind("view", "shortcut")
+FOLDER_POINTER = eligible.Kind("folder", "shortcut")
+MIRROR = eligible.Kind("table", "mirror")
+#: What an inventory can see: a kind, and a role only for a listed shortcut.
+AS_TABLE = eligible.Kind("table")
+AS_VIEW = eligible.Kind("view")
+AS_FOLDER = eligible.Kind("folder")
+AS_LAKE_SHORTCUT = eligible.Kind("table", "shortcut")
+AS_FOLDER_SHORTCUT = eligible.Kind("folder", "shortcut")
+
+#: (Registry state, what it is): (declared, Registry, installed, decision).
+DECISIONS = {
+    # The row matches the document and what is installed.
+    ("matches", "Table"): (TABLE, TABLE, AS_TABLE, eligible.IN_PLACE),
+    ("matches", "Folder"): (FOLDER, FOLDER, AS_FOLDER, eligible.IN_PLACE),
+    ("matches", "View"): (VIEW, VIEW, AS_VIEW, eligible.REDEFINE),
+    ("matches", "Lakehouse pointer"): (
+        LAKE_POINTER,
+        LAKE_POINTER,
+        AS_LAKE_SHORTCUT,
+        eligible.POINTER,
+    ),
+    ("matches", "Lakehouse pointer the inventory does not list"): (
+        LAKE_POINTER,
+        LAKE_POINTER,
+        AS_TABLE,
+        eligible.POINTER,
+    ),
+    ("matches", "Warehouse pointer"): (
+        HOUSE_POINTER,
+        HOUSE_POINTER,
+        AS_VIEW,
+        eligible.POINTER,
+    ),
+    ("matches", "Folder pointer"): (
+        FOLDER_POINTER,
+        FOLDER_POINTER,
+        AS_FOLDER_SHORTCUT,
+        eligible.POINTER,
+    ),
+    # Installed, but no Registry row.
+    ("row missing", "Table"): (TABLE, None, AS_TABLE, eligible.MISSING_ROW),
+    ("row missing", "Folder"): (FOLDER, None, AS_FOLDER, eligible.MISSING_ROW),
+    ("row missing", "View"): (VIEW, None, AS_VIEW, eligible.MISSING_ROW),
+    ("row missing", "pointer"): (
+        LAKE_POINTER,
+        None,
+        AS_LAKE_SHORTCUT,
+        eligible.MISSING_ROW,
+    ),
+    ("row missing", "Table installed as a View"): (
+        TABLE,
+        None,
+        AS_VIEW,
+        eligible.MISSING_ROW,
+    ),
+    # The row contradicts the document: every change of kind.
+    ("contradicts declared", "Table to View"): (
+        VIEW,
+        TABLE,
+        AS_TABLE,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "View to Table"): (
+        TABLE,
+        VIEW,
+        AS_VIEW,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Table to Lakehouse pointer"): (
+        LAKE_POINTER,
+        TABLE,
+        AS_TABLE,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Table to Warehouse pointer"): (
+        HOUSE_POINTER,
+        TABLE,
+        AS_TABLE,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Lakehouse pointer to Table"): (
+        TABLE,
+        LAKE_POINTER,
+        AS_LAKE_SHORTCUT,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Warehouse pointer to View"): (
+        VIEW,
+        HOUSE_POINTER,
+        AS_VIEW,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "View to Warehouse pointer"): (
+        HOUSE_POINTER,
+        VIEW,
+        AS_VIEW,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Folder to Folder pointer"): (
+        FOLDER_POINTER,
+        FOLDER,
+        AS_FOLDER,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Folder pointer to Folder"): (
+        FOLDER,
+        FOLDER_POINTER,
+        AS_FOLDER_SHORTCUT,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "Folder to Table"): (
+        TABLE,
+        FOLDER,
+        AS_FOLDER,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "borrowed mirror"): (
+        TABLE,
+        MIRROR,
+        AS_LAKE_SHORTCUT,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "document removed"): (
+        None,
+        TABLE,
+        AS_TABLE,
+        eligible.KIND_CHANGE,
+    ),
+    ("contradicts declared", "a row tampered to View"): (
+        TABLE,
+        VIEW,
+        AS_TABLE,
+        eligible.KIND_CHANGE,
+    ),
+    # The row matches the document but not what is installed: drift.
+    ("contradicts installed", "Table installed as a View"): (
+        TABLE,
+        TABLE,
+        AS_VIEW,
+        eligible.DRIFT,
+    ),
+    ("contradicts installed", "View installed as a Table"): (
+        VIEW,
+        VIEW,
+        AS_TABLE,
+        eligible.DRIFT,
+    ),
+    ("contradicts installed", "Table installed as a shortcut"): (
+        TABLE,
+        TABLE,
+        AS_LAKE_SHORTCUT,
+        eligible.DRIFT,
+    ),
+    ("contradicts installed", "Folder installed as a shortcut"): (
+        FOLDER,
+        FOLDER,
+        AS_FOLDER_SHORTCUT,
+        eligible.DRIFT,
+    ),
+    ("contradicts installed", "Table not installed"): (
+        TABLE,
+        TABLE,
+        None,
+        eligible.DRIFT,
+    ),
+    ("contradicts installed", "Warehouse pointer installed as a Table"): (
+        HOUSE_POINTER,
+        HOUSE_POINTER,
+        AS_TABLE,
+        eligible.DRIFT,
+    ),
+    # No row and nothing installed: nothing to keep, built as ever.
+    ("brand new", "Table"): (TABLE, None, None, eligible.NEW),
+    ("brand new", "View"): (VIEW, None, None, eligible.NEW),
+    ("brand new", "Folder"): (FOLDER, None, None, eligible.NEW),
+    ("brand new", "pointer"): (LAKE_POINTER, None, None, eligible.NEW),
+}
+REGISTRY_STATES = (
+    "matches",
+    "row missing",
+    "contradicts declared",
+    "contradicts installed",
+    "brand new",
+)
+
+
+@weaver_test()
+@pytest.mark.parametrize("case", list(DECISIONS), ids=" / ".join)
+def test_the_registry_decides_whether_no_impact_applies(case):
+    declared, registered, installed, decision = DECISIONS[case]
+    assert eligible.eligibility(declared, registered, installed) == decision
+
+
+@weaver_test()
+def test_every_registry_state_is_in_the_decision_table():
+    assert {state for state, _ in DECISIONS} == set(REGISTRY_STATES)
+    refused = {d for (*_kinds, d) in DECISIONS.values()} & set(eligible.REFUSED)
+    assert refused == set(eligible.REFUSED)
+
+
+@weaver_test()
+def test_no_impact_keeps_data_only_where_all_three_agree():
+    """Over every combination: in place or redefined only when the Registry
+    records exactly the declared kind and nothing installed contradicts it; a
+    new object only with no row and nothing installed; else refused, unless
+    it is an agreeing pointer."""
+
+    declared_kinds = (TABLE, VIEW, FOLDER, LAKE_POINTER, HOUSE_POINTER, None)
+    registered_kinds = (*declared_kinds[:-1], MIRROR, None)
+    installed_kinds = (
+        AS_TABLE,
+        AS_VIEW,
+        AS_FOLDER,
+        AS_LAKE_SHORTCUT,
+        AS_FOLDER_SHORTCUT,
+        None,
+    )
+    for declared, registered, installed in itertools.product(
+        declared_kinds, registered_kinds, installed_kinds
+    ):
+        decision = eligible.eligibility(declared, registered, installed)
+        agree = (
+            registered is not None
+            and declared == registered
+            and installed is not None
+            and installed.type == registered.type
+            and installed.role in (None, registered.role)
+        )
+        case = (declared, registered, installed, decision)
+        if registered is None and installed is None:
+            assert decision == eligible.NEW, case
+        elif not agree:
+            assert decision in eligible.REFUSED, case
+        elif registered.role == "shortcut":
+            assert decision == eligible.POINTER, case
+        else:
+            assert decision in (eligible.IN_PLACE, eligible.REDEFINE), case
+
+
+def _registry_row(life, short) -> dict:
+    return life.registered(NODES[short].identity)
+
+
+def _forget_row(life, short) -> None:
+    from weaver.catalogue.tables import REGISTRY
+
+    identity = NODES[short].identity
+    for tables in life.rows.values():
+        rows = tables.get(REGISTRY.name, [])
+        rows[:] = [r for r in rows if life_identity(r) != identity]
+
+
+def life_identity(row) -> str:
+    from support.build_lifecycle import _identity_text
+
+    return _identity_text(row)
+
+
+def _install_as_shortcut(life, short) -> None:
+    """The inventory lists the object as a OneLake shortcut, while its Registry
+    row says Weaver owns it."""
+
+    node = NODES[short]
+    life.physical[node.target].setdefault("shortcut_tables", set()).add(node.name)
+
+
+#: Registry state -> (subject, how the estate is put in that state, outcome).
+#: Each changes the subject's description, so it is a changed object.
+REGISTRY_CELLS = {
+    "matches": None,
+    "row missing": ("T", lambda life: _forget_row(life, "T"), REFUSED),
+    "contradicts declared": (
+        "T",
+        lambda life: _registry_row(life, "T").update(object_role="shortcut"),
+        REFUSED,
+    ),
+    "contradicts installed": (
+        "T",
+        lambda life: _install_as_shortcut(life, "T"),
+        REFUSED,
+    ),
+    "brand new": ("N", None, "built normally"),
+}
+#: Why a Registry state needs no cell of its own here.
+REGISTRY_COVERED = {
+    "matches": (
+        "every metadata and comparison cell of the matrix above is a matching "
+        "row, by every route"
+    ),
+}
+NEW_TABLE = f"{SALES}/Tables/Sales__N.py"
+
+
+@weaver_test()
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("state", REGISTRY_STATES)
+def test_a_registry_state_under_a_broad_no_impact(life, state, route, tmp_path):
+    """``no_impact: .*`` with one object in each Registry state.
+
+    A refusal names the object, what the Registry records, what is declared
+    and what is installed, and gives both remedies; nothing runs and nothing
+    changes. A brand-new object is built as ever: a broad pattern never
+    blocks it.
+    """
+
+    covered = REGISTRY_COVERED.get(state)
+    if covered is not None:
+        pytest.skip(f"covered: {covered}")
+    subject, prepare, outcome = REGISTRY_CELLS[state]
+    if subject == "N":
+        life.edit(NEW_TABLE, python_table("Sales.N", ["Sales.Up"]))
+    else:
+        for path, text in EDITS[("lakehouse_table", "metadata")].items():
+            life.edit(path, text)
+        prepare(life)
+    pattern = {"no_impact": [".*"]}
+    if route == "flags":
+        step = life.build(cli=["--no-impact", ".*", "--non-interactive"])
+    elif route == "policy":
+        path = tmp_path / "policy.yml"
+        path.write_text("no_impact:\n  - '.*'\n", encoding="utf-8")
+        step = life.build(answer=True, build_policy=str(path))
+    else:
+        bundle = tmp_path / "bundle"
+        step = life.build(bundle_only=True, bundle_path=str(bundle), **pattern)
+        if step.error is None:
+            step = life.install(bundle)
+    if outcome == REFUSED:
+        before = snapshot(life)
+        message = failed(step)
+        identity = NODES[subject].identity
+        assert message is not None and MISMATCH in message, message
+        line = next(x for x in message.splitlines() if identity in x)
+        registered, declared, installed = {
+            "row missing": ("no row", "a Table (Data)", "a Table is installed"),
+            "contradicts declared": (
+                "a Table (Shortcut)",
+                "a Table (Data)",
+                "a Table is installed",
+            ),
+            "contradicts installed": (
+                "a Table (Data)",
+                "a Table (Data)",
+                "a Table (Shortcut) is installed",
+            ),
+        }[state]
+        assert f"the Registry records {registered}" in line, line
+        assert f"the document declares {declared}" in line, line
+        assert installed in line, line
+        assert "name it in both rebuild and no_impact" in message, message
+        assert "mark it Prohibit rebuild and run an ordinary Build" in message
+        assert not step.calls, step.calls
+        assert snapshot(life) == before
+        return
+    message = failed(step)
+    assert message is None, message
+    assert step.result.succeeded, step.statuses
+    row = life.registered(f"{SALES}/Tables/Sales.N")
+    assert row is not None and row["object_type"] == "table", row
+    assert life.content(TARGETS[SALES], "tables", "Sales.N") == "empty"
+    assert_settled(life)
+
+
+@weaver_test()
+def test_an_unregistered_table_recovers_through_prohibit_rebuild(life):
+    """The remedy the refusal gives: mark it Prohibit rebuild and run an
+    ordinary Build, which keeps and registers it; then no_impact applies.
+
+    That Build sees it as changed, since it has no row, so like any changed
+    Prohibit rebuild object it is kept and its readers are rebuilt."""
+
+    before = snapshot(life)
+    _forget_row(life, "T")
+    life.edit(NODES["T"].path, python_table("Sales.T", ["Sales.Up"], protected=True))
+    kept = life.build(answer=True)
+    assert kept.error is None and kept.result.succeeded, kept.statuses
+    assert _registry_row(life, "T") is not None
+    assert_data_kept(life, before, "T")
+    assert_rebuilt(life, before, "TR", kept)
+    life.load()
+    before = snapshot(life)
+
+    life.edit(
+        NODES["T"].path,
+        python_table("Sales.T", ["Sales.Up"], protected=True, comparison=True),
+    )
+    step = life.build(no_impact=[NODES["T"].name])
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert NODES["T"].identity in map(str, step.result.selection.in_place)
+    assert_data_kept(life, before, "T")
+    assert_untouched(life, before, "TR")
+    assert_settled(life)
+
+
+# --- a changed Prohibit rebuild object impacts its readers ------------------------
+
+
+@weaver_test()
+def test_a_prohibit_rebuild_folder_running_a_changed_helper_impacts_its_readers(
+    life,
+):
+    """The production pattern: a T1 Folder whose imported lib/ helper changes
+    counts as changed. Prohibit rebuild keeps its files, and the Tables
+    reading it are rebuilt, because they read what its new code writes."""
+
+    life.edit(NODES["FI"].path, folder("Raw.FI", imports=IMPORT_H, protected=True))
+    marked = life.build()
+    assert marked.error is None and marked.result.succeeded, marked.statuses
+    life.load()
+    before = snapshot(life)
+
+    life.edit(HELPER_PATH, HELPER + "# revised\n")
+    preview = life.build(dry_run=True)
+    assert preview.error is None, preview.error
+    said_of = {e["name"]: said(e) for e in effects(preview)}
+    assert "Prohibit rebuild" in said_of[NODES["FI"].name], said_of
+    assert "impact from Raw.FI" in said_of[NODES["FIR"].name], said_of
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert not step.asked
+    assert_data_kept(life, before, "FI")
+    assert_rebuilt(life, before, "FIR", step)
+    assert_settled(life)
+
+
 # --- what waits on the in-place checks -------------------------------------------
 
 
@@ -1265,11 +1734,14 @@ def test_the_command_line_help_states_the_four_rows():
         "Both: dropped and rebuilt, no impact.",
         "A change to its physical shape or its kind is refused before any work",
         "A View is redefined in place.",
+        "Its _.Registry row decides",
+        "one with no row and nothing installed is new and built as ever",
     ):
         assert said_ in no_impact, (said_, no_impact)
     policy = helps["--build-policy"]
     assert "no_impact alone updates a changed object in place" in policy, policy
     assert "rebuild drops and rebuilds" in policy, policy
+    assert "_.Registry row disagrees" in policy, policy
     for text in (no_impact, policy):
         assert "until a Build with it has succeeded" in text, text
         assert "rerunning with it is safe" in text, text

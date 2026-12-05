@@ -5,12 +5,20 @@ its rows, Delta history, Bookmark and LoadStatus. Build republishes its
 Registry row and catalogue entries, and redeploys its load procedure or module,
 as it does for any changed runtime artefact. Nothing drops or creates it.
 
+Whether ``no_impact`` alone may touch an object at all is decided in one place,
+:func:`eligibility`, from three readings of its kind: what the document
+declares, what its ``_.Registry`` row records (``object_type`` and
+``object_role``) and what is installed. A change of kind is never metadata
+and procedures only, so the Registry must agree with both, or the Build is
+refused before any work. An object with no Registry row and nothing installed
+is new, and is built as ever.
+
 That is only sound while the installed object still matches the new document.
 A shape change needs a recreate, so it is refused in two places:
 
-- before any work, where the plan can prove it from the catalogue and the
-  target inventory: another kind of object, or a changed primary key, Not null
-  list or identity column, all of which decide nullability or identity;
+- before any work, where the plan can prove it from the catalogue: a changed
+  primary key, Not null list or identity column, all of which decide
+  nullability or identity;
 - where the shape is known, in Fabric, by a check that runs before
   everything else in the plan, decertification included. It derives the shape
   the document would create, by the same code a create runs, compares it with
@@ -37,8 +45,10 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 
-from ..declaration.metadata import FOLDER, TABLE
+from ..catalogue.tables import ROLE_DATA, ROLE_SHORTCUT
+from ..declaration.metadata import FOLDER, TABLE, VIEW
 from ..errors import BuildError
 from .dependencies import PREPARED
 from .documents import _slug
@@ -67,19 +77,179 @@ _DICTIONARY_SHAPE = (
 )
 
 
+# --- eligibility: one decision from (declared, Registry, installed) --------------
+
+#: The role a Registry row is read as while ``_.Mirror`` records the object as
+#: borrowed from another catalogue: its row still says what it is logically.
+ROLE_MIRROR = "mirror"
+
+#: What :func:`eligibility` decides for an object ``no_impact`` alone names.
+#: Nothing to keep: no Registry row and nothing installed. Built as ever.
+NEW = "new"
+#: A pointer whose kind matches: it holds no data, so the ordinary rules apply.
+POINTER = "pointer"
+#: A Table or Folder whose kind matches: its data is kept.
+IN_PLACE = "in place"
+#: A View whose kind matches: its definition is replaced.
+REDEFINE = "redefine"
+#: Installed, but the Registry has no row for it.
+MISSING_ROW = "no Registry row"
+#: The Registry records another kind than the document declares.
+KIND_CHANGE = "kind change"
+#: The Registry records another kind than is installed.
+DRIFT = "drift"
+
+#: The decisions that refuse the Build before any work.
+REFUSED = (MISSING_ROW, KIND_CHANGE, DRIFT)
+
+MISMATCH = "registry type and declared type mismatch, cannot use no-impact"
+
+MISMATCH_REMEDY = (
+    "For a real change of kind, name it in both rebuild and no_impact, to "
+    "rebuild it without impacting its readers. To recover an object missing "
+    "from or inconsistent with the Registry, mark it Prohibit rebuild and run "
+    "an ordinary Build, so Weaver keeps and registers it, then use no_impact"
+)
+
+
+@dataclass(frozen=True)
+class Kind:
+    """What an object is, in the Registry's words: ``object_type`` and
+    ``object_role``.
+
+    ``role`` is ``None`` where what is installed cannot say: a Warehouse
+    view is a view whether Weaver defined it or it is a pointer, and a
+    Lakehouse inventory that lists no shortcuts proves none is owned.
+    """
+
+    type: str
+    role: str | None = None
+
+    def matches(self, other: "Kind | None") -> bool:
+        if other is None or self.type != other.type:
+            return False
+        if self.role is None or other.role is None:
+            return True
+        pointers = {ROLE_SHORTCUT, ROLE_MIRROR}
+        return self.role == other.role or {self.role, other.role} <= pointers
+
+    def __str__(self) -> str:
+        from ..catalogue.tables import OBJECT_ROLE_VOCABULARY, OBJECT_TYPE_VOCABULARY
+
+        spelled = OBJECT_TYPE_VOCABULARY.get(self.type, self.type)
+        if self.role is None:
+            return spelled
+        role = OBJECT_ROLE_VOCABULARY.get(self.role, self.role.capitalize())
+        return f"{spelled} ({role})"
+
+
+def eligibility(
+    declared: Kind | None, registered: Kind | None, installed: Kind | None
+) -> str:
+    """Whether ``no_impact`` alone can update one changed object, and how.
+
+    ``no_impact`` says a change touches metadata and procedures only, and a
+    change of kind never does, whatever the kinds. So the Registry decides:
+    its row must record the kind the document declares and the kind that is
+    installed. An object with neither a row nor anything installed has
+    nothing to keep and is built as ever.
+    """
+
+    if registered is None:
+        return NEW if installed is None else MISSING_ROW
+    if declared is None or declared != registered:
+        return KIND_CHANGE
+    if not registered.matches(installed):
+        return DRIFT
+    if registered.role == ROLE_SHORTCUT:
+        return POINTER
+    return REDEFINE if registered.type == "view" else IN_PLACE
+
+
+def declared_kind(repository, identity, *, pointers, warehouse: bool) -> Kind | None:
+    """The kind the document declares, as its Registry row would record it.
+
+    A pointer is recorded as its destination's physical type: a Folder in
+    Files, a View in a Warehouse and a Table in a Lakehouse.
+    """
+
+    if identity in pointers:
+        if identity.is_files:
+            return Kind("folder", ROLE_SHORTCUT)
+        return Kind("view" if warehouse else "table", ROLE_SHORTCUT)
+    source = repository.source_documents.get(identity)
+    if source is None or source.is_validation:
+        return None
+    kind = {FOLDER: "folder", TABLE: "table", VIEW: "view"}.get(source.kind)
+    return None if kind is None else Kind(kind, ROLE_DATA)
+
+
+def registered_kind(registered, mirrored, identity) -> Kind | None:
+    """The kind its ``_.Registry`` row records; a borrowed mirror's role is
+    :data:`ROLE_MIRROR`."""
+
+    row = registered.get(identity)
+    if row is None:
+        return None
+    return Kind(
+        row.object_type, ROLE_MIRROR if identity in mirrored else row.object_role
+    )
+
+
+def installed_kind(inventory, identity) -> Kind | None:
+    """What stands at its address. A Lakehouse shortcut the inventory lists is
+    a pointer; nothing else installed can say what role it plays."""
+
+    if inventory is None:
+        return None
+    physical = inventory.physical_type(identity)
+    if physical not in ("table", "view", "folder"):
+        return None
+    listed = {
+        "table": inventory.shortcut_tables,
+        "folder": inventory.shortcut_folders,
+    }.get(physical, ())
+    name = identity.object_id.qualified.casefold()
+    pointer = name in {value.casefold() for value in listed}
+    return Kind(physical, ROLE_SHORTCUT if pointer else None)
+
+
+def refuse_ineligible(refused) -> None:
+    """Refuse the Build before any work, naming each object and its kinds.
+
+    ``refused`` holds ``(identity, label, declared, registered, installed)``.
+    """
+
+    if not refused:
+        return
+
+    def said(kind):
+        return "nothing" if kind is None else f"a {kind}"
+
+    lines = "\n".join(
+        f"  {identity}, named in {label}: the Registry records "
+        f"{'no row' if registered is None else f'a {registered}'}, the document "
+        f"declares {said(declared)}, and {said(installed)} is installed"
+        for identity, label, declared, registered, installed in sorted(
+            refused, key=lambda found: str(found[0])
+        )
+    )
+    raise BuildError(f"{MISMATCH}:\n{lines}\n{MISMATCH_REMEDY}.")
+
+
 def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
     """Refuse, before any work, an in-place update the plan can see is a recreate.
 
-    A Folder has no shape. A Table must still be a Table, and its primary key,
-    Not null list and identity column, recorded in ``_.TableDictionary``, must
-    be unchanged; anything else about its shape is checked where it is known.
-    A shape a query infers must not read anything this Build rebuilds.
+    :func:`eligibility` has already proved each object keeps its kind. A
+    Folder has no shape. A Table's primary key, Not null list and identity
+    column, recorded in ``_.TableDictionary``, must be unchanged; anything
+    else about its shape is checked where it is known. A shape a query infers
+    must not read anything this Build rebuilds.
     """
 
     from ..catalogue.claims import catalogue_columns
     from ..catalogue.projection import project_item_catalogue
     from ..catalogue.tables import TABLE_DICTIONARY
-    from .incremental import shortcut_destinations
     from .policy import NO_IMPACT
 
     refused = []
@@ -88,21 +258,9 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
         str(identity)
         for identity in (*selection.selected_for_drop, *selection.impact.new)
     }
-    pointers = shortcut_destinations(repository)
     for identity in selection.in_place:
-        source = repository.source_documents.get(identity)
-        installed = inventories[identity.item].physical_type(identity)
-        wanted = new_kind(source, pointer=identity in pointers)
+        source = repository.source_documents[identity]
         label = selection.directives.label(identity, NO_IMPACT)
-        if installed != wanted:
-            refused.append(
-                (
-                    identity,
-                    label,
-                    f"it is installed as a {installed} and would become a {wanted}",
-                )
-            )
-            continue
         if source.kind != TABLE:
             continue
         if not source.document.has_declared_schema and graph is not None:
@@ -166,18 +324,6 @@ def refuse_shape_changes(repository, catalogue, selection, inventories) -> None:
             "changes their physical shape and their data would be kept under a "
             f"definition it does not match:\n{lines}\n{REMEDY}."
         )
-
-
-def new_kind(source, *, pointer: bool) -> str:
-    """What the new document makes of an object: a pointer, folder, view or table."""
-
-    from ..declaration.metadata import VIEW
-
-    if pointer or source is None:
-        return "shortcut"
-    if source.kind == FOLDER:
-        return "folder"
-    return "view" if source.kind == VIEW else "table"
 
 
 def verify_stage(repository, identities, *, item, target) -> PlannedStage | None:

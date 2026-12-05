@@ -617,35 +617,71 @@ changed or been requested:
 
 Impact passes through no `no_impact` object and no kept Prohibit rebuild
 object. A `no_impact` object impact reaches is held: its Registry row,
-certification, Bookmark and LoadStatus stay as they are. A changed Table or
-Folder `no_impact` alone names, Prohibit rebuild or not, is updated in place
-(`BuildSelection.in_place`, `build_bundle.in_place`): nothing drops or creates
-it, so its rows, Delta history, Bookmark and LoadStatus stay, while
-publication brings its Registry row and catalogue entries up to the new
-document and its load procedure or module redeploys as a changed runtime
-artefact. Its certification follows the new document once the Build
-succeeds; LoadStatus is not reset, because the data did not change. A change
-to its physical shape is refused before any work: the plan refuses another
-kind of object, a changed primary key, Not null list or identity column (from
-`_.TableDictionary`), and a query-inferred shape over an object the same Build
-rebuilds; a shape check (`verify_table`) that every other action waits for,
-decertification included, compares what the document would create with the
-installed object in Fabric: a Delta Table's column names, order and types,
-partitioning and declared protocol minima, and a Warehouse table's every
-`sys.columns` attribute, through a table created beside it and dropped. A
-changed View named the same way is redefined (`redefined`). Stored row
-signatures were taken over the old comparison columns, so after an in-place
-change to them the first load finds every signature different and rewrites
-each row once from staging; later loads compare by the new columns. `rebuild` takes
-precedence. A changed object in both is rebuilt and impacts nothing. A cut stops the path
-through it only; another path still reaches what lies beyond. A Prohibit
-rebuild object impact reaches is kept and passes nothing on, since what reads
-it still reads what it read. `rebuild` is the one override, and the CLI and
-`weaver.build(confirm=...)` ask before it drops one; a dry run never asks. A
-borrowed mirror is materialised, not overridden, so it asks nothing. A pointer
-impact reaches is refreshed in place; one that a cut holds, or that stands
-directly on a cut object that is rebuilt, is refreshed too, so it reads the
-rebuilt object while impact stops.
+certification, Bookmark and LoadStatus stay as they are.
+
+What is installed decides how `no_impact` alone treats an object that changed
+(`incremental.updated_in_place`). An installed Table or Folder holding its own
+data, Prohibit rebuild or not, is updated in place (`BuildSelection.in_place`,
+`build_bundle.in_place`): nothing drops or creates it, so its rows, Delta
+history, Bookmark and LoadStatus stay, while publication brings its Registry
+row and catalogue entries up to the new document and its load procedure or
+module redeploys as a changed runtime artefact. Its Registry row is never
+withdrawn, so it keeps its build datetime, and a pointer standing on it is
+not stale and is left alone. Its certification follows the new document once
+the Build succeeds; LoadStatus is not reset, because the data did not change.
+An installed View that stays a View is redefined (`redefined`). An installed
+pointer or borrowed mirror holds no data of its own and keeps the ordinary
+rules.
+
+Anything else `no_impact` alone cannot apply in place, and the Build refuses
+it before any work, naming the object and the difference and saying to add
+it to `rebuild` or remove it from `no_impact`:
+- a change of kind: a Table or Folder that would become a View or a pointer,
+  or a View that would become a Table or a pointer. It is never redefined or
+  replaced;
+- a changed primary key, Not null list or identity column, compared from
+  `_.TableDictionary`;
+- a shape a query infers over an object the same Build rebuilds;
+- a shape Fabric reports differently. A shape check (`verify_table`) runs
+  first, and every other action, decertification, procedures and modules
+  included, waits for every check: one refused check leaves every procedure,
+  module, the catalogue and the Registry as they were. A Delta Table's check
+  compares, from `DESCRIBE TABLE` and `DESCRIBE DETAIL`, column names, order
+  and types, partitioning and declared protocol minima; it does not compare
+  a column's nullability, which `DESCRIBE TABLE` does not report, and which
+  the primary key and Not null list compared at plan time decide. A
+  Warehouse table's check creates the table the document would create in the
+  target's `_` schema under a hashed name, compares each column's name,
+  order, type, maximum length, precision, scale, nullability, identity and
+  collation in `sys.columns`, and drops it.
+
+The planner then asserts that no `dropped_data` effect, data-losing prune or
+table or folder removal names an object `no_impact` alone keeps
+(`in_place.refuse_data_loss`); a plan that would is a defect and fails before
+any work.
+
+Stored row signatures were taken over the old comparison columns, so after an
+in-place change to `Comparison columns` or `Comparison exclusions` the first
+load finds every row's signature different and updates every row once from
+staging; later loads compare by the new columns. On a table large enough
+for its stability gate to apply, that first load updates more rows than the
+update threshold allows, so the gate holds the table and its load fails, on
+every daily run, until someone acts. That is the gate doing its job: Weaver cannot tell a comparison
+change from a real mass update. The remedy is to run that one load with
+`weaver load ... --name Schema.Object --ignore-stability-threshold`, which
+waives the delete and update limits for that load only. Weaver neither
+re-signs rows during the Build nor exempts the load itself.
+
+`rebuild` takes precedence. A changed object in both is rebuilt and impacts
+nothing. A cut stops the path through it only; another path still reaches what
+lies beyond. A Prohibit rebuild object impact reaches is kept and passes
+nothing on, since what reads it still reads what it read. `rebuild` is the one
+override, and the CLI and `weaver.build(confirm=...)` ask before it drops one;
+updating one in place drops nothing and asks nothing, and a dry run never
+asks. A borrowed mirror is materialised, not overridden, so it asks nothing. A
+pointer impact reaches is refreshed in place; one that a cut holds, or that
+stands directly on a cut object that is rebuilt, is refreshed too, so it reads
+the rebuilt object while impact stops.
 
 A Python document signs its own file only; a `lib/` helper is a runtime
 artefact signed by its own bytes, and no graph node. What a helper changes is

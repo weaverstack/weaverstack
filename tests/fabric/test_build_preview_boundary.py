@@ -54,9 +54,13 @@ def warehouse_snapshot(session, workspace, target):
 def test_live_warehouse_preview_and_bundle_share_plan_without_writes(
     fabric_workspace_item,
     fabric_credential,
+    fabric_initialise_catalogue,
     tmp_path,
     monkeypatch,
 ):
+    # The preview reads the catalogue's tables, which an earlier test's
+    # teardown may have cleared.
+    fabric_initialise_catalogue()
     workspace = Workspace(
         workspace=fabric_workspace_item.name, catalogue="Warehouse/PYTEST_WEAVER"
     )

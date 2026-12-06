@@ -30,8 +30,13 @@ PAGES = {
 
 
 @pytest.fixture(scope="module")
-def dashboard(fabric_workspace, fabric_catalogue, weaver_session):
+def dashboard(
+    fabric_workspace, fabric_catalogue, fabric_initialise_catalogue, weaver_session
+):
     register_session(weaver_session)
+    # The Dashboard reads the catalogue's tables, which an earlier test's
+    # teardown may have cleared.
+    fabric_initialise_catalogue()
     deployed = weaver.deploy_catalogue_dashboard(
         catalogue=f"{fabric_workspace.workspace}/Warehouse/{fabric_catalogue.name}",
         name=DASHBOARD,

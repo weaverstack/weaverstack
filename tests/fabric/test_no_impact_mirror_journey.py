@@ -12,19 +12,23 @@ in sequence:
 .. code-block:: text
 
     kept        DWG.Customer changes only how it compares, under no_rebuild and
-                no_impact: it is SHALLOW CLONEd in holding the source's rows,
-                set to load, keeps its build date, and its readers stay
-                borrowed
+                no_impact: it is copied in holding the source's rows, set to
+                load, keeps its build date, and its readers stay borrowed
     impacted    Raw.CustomerCsv's description changes: the Folder is copied
-                in, Pending, its date moved; impact reaches DWG.Order, cloned
+                in, Pending, its date moved; impact reaches DWG.Order, copied
                 in Pending with its date moved, and DWG.NamedCustomer, which
                 is not Prohibit rebuild, so it is built fresh and empty
 
-The source is never written, and the next Build does nothing. The Warehouse
-path, CTAS, is ``test_warehouse_mirror_journey``.
+Each Table copied in is read as T2 reads T1, through the Lakehouse's SQL
+analytics endpoint, and holds every source row; its Delta log names only its
+own files. The source is never written, and the next Build does nothing. The
+Warehouse path, CTAS, is ``test_warehouse_mirror_journey``.
 """
 
 from __future__ import annotations
+
+import json
+import time
 
 from support.build_envs import LAKEHOUSE_JOURNEY_FIXTURE
 from support.weaver_test import weaver_test
@@ -78,6 +82,50 @@ def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
 
     def shortcuts():
         return {s.qualified for s in resolver.onelake_shortcuts(ItemRef(target_name))}
+
+    def read_as_t2(table, expected):
+        """Read a copied-in Table as T2 does, and its log for the source's files.
+
+        T2 reads T1 through the Lakehouse's SQL analytics endpoint, which
+        refuses a Delta log naming another table's files by absolute path.
+        """
+
+        refresh = resolver.start_sql_endpoint_refresh(
+            ItemRef(target_name), tables=[("DWG", table)]
+        )
+        while not refresh["done"]:
+            time.sleep(refresh["retry_after"] or 1)
+            refresh = resolver.observe_sql_endpoint_refresh(refresh)
+        assert not refresh.get("failed_tables"), refresh["failed_tables"]
+        (counted,) = session.query_tsql(
+            f"select count(*) as n from [{target_name}].[DWG].[{table}]",
+            target=WarehouseTarget(ItemRef(fabric_fork_catalogue.name)),
+        )
+        assert counted["n"] == len(expected) > 0, (table, counted, len(expected))
+        store = session.store(fabric_workspace)
+        log = resolver.tables_root(ItemRef(target_name)).join(
+            "DWG", table, "_delta_log"
+        )
+        commits = [
+            store.read(entry.location).decode("utf-8")
+            for entry in store.list(log)
+            if entry.location.value.endswith(".json")
+        ]
+        assert commits, table
+        files = []
+        for commit in commits:
+            assert fabric_target_lakehouse.id not in commit, table
+            for line in commit.splitlines():
+                action = json.loads(line)
+                for kind in ("add", "remove"):
+                    if kind in action:
+                        files.append(action[kind]["path"])
+                        vector = action[kind].get("deletionVector") or {}
+                        assert vector.get("storageType") != "p", (table, vector)
+        assert files and not [f for f in files if "://" in f or f.startswith("/")], (
+            table,
+            files,
+        )
 
     def dates():
         found = session.query_tsql(
@@ -142,7 +190,7 @@ def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
         assert {CUSTOMER, ORDER, READER, FOLDER} <= shortcuts()
         forked, forked_status = dates(), statuses()
 
-        # Kept and going no further: cloned in, set to load, its date kept,
+        # Kept and going no further: copied in, set to load, its date kept,
         # its readers still borrowed.
         edit(
             "Tables/DWG__Customer.py",
@@ -166,12 +214,13 @@ def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
         held = shortcuts()
         assert CUSTOMER not in held and {READER, ORDER, FOLDER} <= held
         assert rows(target_name) == source_rows
+        read_as_t2("Customer", source_rows)
         assert dates()["Tables/DWG.Customer"] == forked["Tables/DWG.Customer"]
         assert forked_status["Tables/DWG.Customer"] != "Pending"
         assert statuses()["Tables/DWG.Customer"] == "Pending"
 
-        # Impacted: the Folder is copied in and Order cloned, both re-dated
-        # and Pending; NamedCustomer is built fresh.
+        # Impacted: the Folder and Order are copied in, both re-dated and
+        # Pending; NamedCustomer is built fresh.
         edit(
             "Files/Raw__CustomerCsv.py",
             "Description: Customer records as delivered, a single CSV.",
@@ -186,6 +235,7 @@ def test_a_touched_mirror_is_copied_in_or_built_fresh_as_production_would(
         held = shortcuts()
         assert not {FOLDER, ORDER, READER} & held
         assert rows(target_name, "Order") == source_orders
+        read_as_t2("Order", source_orders)
         assert rows(target_name, "NamedCustomer") == []
         after, status = dates(), statuses()
         for key in (

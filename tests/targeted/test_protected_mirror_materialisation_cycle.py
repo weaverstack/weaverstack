@@ -199,7 +199,7 @@ def test_materialisation_progress_names_bound_source_and_destination_without_act
 
 @weaver_test()
 @pytest.mark.parametrize("kind", ["table", "warehouse"])
-def test_native_table_dry_run_names_mechanism_and_clone_retention(tmp_path, kind):
+def test_native_table_dry_run_names_the_copy_mechanism(tmp_path, kind):
     from weaver.build_bundle.preview import BuildPreview
 
     bundle, _ = (
@@ -216,4 +216,6 @@ def test_native_table_dry_run_names_mechanism_and_clone_retention(tmp_path, kind
     if kind == "warehouse":
         assert "CTAS" in text and "wrapper View" in text
     else:
-        assert "SHALLOW CLONE" in text and "VACUUM" in text and "retention" in text
+        assert "Copy the source Delta Table's rows" in text
+        assert "reads only its own files" in text
+        assert "CLONE" not in text and "VACUUM" not in text

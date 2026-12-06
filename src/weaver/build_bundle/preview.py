@@ -339,8 +339,8 @@ def _describe_action(
             consequences.extend(
                 (
                     "Remove the destination shortcut, retaining its source content",
-                    "SHALLOW CLONE the physical source Delta Table; development writes are local",
-                    "Source VACUUM and retention can invalidate data files referenced by the shallow clone",
+                    "Copy the source Delta Table's rows into a new local Table created as the source was",
+                    "The copy reads only its own files; development writes are local",
                 )
             )
     if "refresh" in operations and action.kind in {

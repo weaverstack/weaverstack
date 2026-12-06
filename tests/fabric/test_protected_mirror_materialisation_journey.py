@@ -92,7 +92,7 @@ with NotebookSession(spark=spark, store=FailingCopyStore(), workspace=Workspace(
 
 
 @weaver_test(remote=True, resources={"rest", "tds", "livy", "onelake"})
-def test_protected_mirrors_native_copy_and_shallow_clone_converge(
+def test_protected_mirrors_folder_and_delta_copies_converge(
     fabric_workspace,
     fabric_catalogue,
     fabric_fork_catalogue,
@@ -266,11 +266,12 @@ def test_protected_mirrors_native_copy_and_shallow_clone_converge(
             )
             == []
         )
-        # A shallow clone records column mapping as legacy reader 2 rather than
-        # table-features reader 3, and Fabric adds its own stats properties.
-        # Readers depend on the features, so those must match.
-        assert set(owned_detail["tableFeatures"]) == set(source_detail["tableFeatures"])
-        assert owned_detail["minWriterVersion"] == source_detail["minWriterVersion"]
+        # The copy is created as the source was, so it has every table feature
+        # and property the source has, and at least its protocol. Fabric may
+        # add a feature or a stats property of its own.
+        assert set(owned_detail["tableFeatures"]) >= set(source_detail["tableFeatures"])
+        for key in ("minReaderVersion", "minWriterVersion"):
+            assert owned_detail[key] >= source_detail[key], key
         assert source_detail["properties"].items() <= owned_detail["properties"].items()
         records["protocol"] = {
             label: {

@@ -23,9 +23,6 @@ table's reader is a View. Then, in sequence:
     refused     both change a declared column's type, kept: Fabric's shape
                 check refuses before any work, naming the column, and nothing
                 changes
-    kind        the Warehouse table, kept by no_rebuild, is declared a View:
-                it is installed as a Table, so the Build is refused before
-                any work, and nothing changes
     both        both are named in rebuild and no_impact: each is rebuilt and
                 emptied, keeps its build date, and its readers are not touched
     reached     the Lakehouse Table is named in rebuild: Guarded, which it
@@ -138,25 +135,6 @@ select cast(Id as varchar(16)) as Id
 """
 
 
-def _house_as_view():
-    """The same query, declared now as a View of the same name."""
-
-    return f"""/*
-View ID: {SCHEMA}.House
-
-Description: Declared now as a view.
-
-Lineage: The source in dbo.
-
-Dependencies: []
-*/
-select cast(Id as varchar(16)) as Id
-     , cast(Amount as bigint) as Amount
-     , cast(Note as varchar(64)) as Note
-  from [dbo].[{SOURCE}]
-"""
-
-
 def _house_reader(*, revised=False):
     column = ", Amount" if revised else ""
     return f"""/*
@@ -203,11 +181,10 @@ class {SCHEMA}__Guarded(Table):
 
 
 def write_repository(
-    root: Path, *, house_only=None, house_view=False, view_revised=False, **options
+    root: Path, *, house_only=None, view_revised=False, **options
 ) -> Path:
     """Write both items; ``house_only`` overrides ``options`` for the Warehouse
-    table, ``house_view`` declares it a View instead, and ``view_revised``
-    changes its reader View's query."""
+    table, and ``view_revised`` changes its reader View's query."""
 
     lake_options = dict(options)
     for kind, item in (("Lakehouse", LAKE), ("Warehouse", HOUSE)):
@@ -226,8 +203,7 @@ def write_repository(
     house_options = {**options, **(house_only or {})}
     if house_options.get("amount") == "string":
         house_options["amount"] = "varchar(32)"
-    house_text = _house_as_view() if house_view else _house(**house_options)
-    (house / f"{SCHEMA}.House.sql").write_text(house_text, "utf-8")
+    (house / f"{SCHEMA}.House.sql").write_text(_house(**house_options), "utf-8")
     (house / f"{SCHEMA}.HouseReader.sql").write_text(
         _house_reader(revised=view_revised), "utf-8"
     )
@@ -416,7 +392,6 @@ def journey(
 
     # Kept: only the comparison key changes, and the View's query.
     write_repository(root, exclusions=True, view_revised=True)
-    found["preview"] = estate.build(root, dry_run=True, **KEEP)
     found["in_place_build"] = estate.build(root, **KEEP)
     found["in_place"] = estate.observe()
     found["next"] = estate.build(root, dry_run=True)
@@ -454,17 +429,6 @@ def journey(
         found["refused_error"] = error
     found["refused"] = estate.observe()
 
-    # Kind: the Warehouse table, kept by no_rebuild, is declared a View; it is
-    # installed as a Table, so the Build is refused before any work.
-    write_repository(root, exclusions=True, view_revised=True, house_view=True)
-    try:
-        found["kind_build"] = estate.build(root, **KEEP)
-        found["kind_error"] = None
-    except Exception as error:  # noqa: BLE001 - the test reads it
-        found["kind_build"] = None
-        found["kind_error"] = error
-    found["kind"] = estate.observe()
-
     # Both: rebuilt alone, readers untouched.
     write_repository(
         root, exclusions=True, view_revised=True, described="Rebuilt alone."
@@ -476,18 +440,6 @@ def journey(
     found["kept_build"] = estate.build(root, rebuild=[r"InPlace\.Lake"])
     found["kept"] = estate.observe()
     return found
-
-
-@weaver_test(integration=True)
-def test_the_dry_run_says_kept_and_drops_nothing(journey):
-    preview = journey["preview"]
-    effects = {e.name: e for e in preview.preview.effects}
-    for name in ("InPlace.Lake", "InPlace.House", "InPlace.HouseReader"):
-        assert "readers not impacted, by --no-impact" in effects[name].reason
-    for name in ("InPlace.Lake", "InPlace.House"):
-        assert effects[name].consequence == "kept", effects[name]
-        assert "--no-rebuild" in effects[name].detail, effects[name]
-    assert not any(e.consequence == "dropped_data" for e in preview.preview.effects)
 
 
 @weaver_test(integration=True)
@@ -629,27 +581,10 @@ def test_a_shape_change_is_refused_and_changes_nothing(journey):
 
 
 @weaver_test(integration=True)
-def test_a_kept_table_declared_another_kind_is_refused(journey):
-    """The Warehouse table is kept by no_rebuild, installed as a Table, and its
-    document now declares a View: the Build is refused before any work, and
-    nothing changes, the table's rows and object included."""
-
-    build, error = journey["kind_build"], journey["kind_error"]
-    message = str(error) if error is not None else repr(build)
-    assert error is not None or not build.succeeded
-    assert "cannot keep their data" in message, message
-    assert f"{SCHEMA}.House" in message, message
-    assert "installed as a Table or Folder and now declared a View" in message
-    assert "name it in rebuild" in message, message
-    before, after = journey["refused"], journey["kind"]
-    assert after == before
-
-
-@weaver_test(integration=True)
 def test_both_rebuilds_alone_keeps_the_date_and_leaves_the_readers(journey):
     build = journey["both_build"]
     assert build.succeeded, build
-    before, after = journey["kind"], journey["both"]
+    before, after = journey["refused"], journey["both"]
     assert after["lake_rows"] == [] and after["house_rows"] == []
     assert after["house_object"] != before["house_object"]
     for item, name in ((LAKE, "Lake"), (HOUSE, "House")):

@@ -102,13 +102,13 @@ def generate_item_build_bundle(
     execution: ExecutionIdentity | None = None,
     shortcut_sources: Mapping[str, object] | None = None,
     warn=None,
-    request=None,
+    directives=None,
 ) -> BuildBundle:
     """Plan a Build of ``bindings`` as a sealed bundle.
 
-    ``request`` holds the Build's ``rebuild``, ``no_rebuild`` and
-    ``no_impact`` instructions, from flags and a build policy. They resolve
-    against the selected items here, and the plan freezes the result.
+    ``directives`` are the Build's ``rebuild``, ``no_rebuild`` and
+    ``no_impact`` instructions, from flags and a build policy, resolved
+    against the selected items before any work. The plan freezes them.
     """
 
     if catalogue_binding is None:
@@ -180,14 +180,6 @@ def generate_item_build_bundle(
     )
     repository = bind_reports(repository, target_by_item, catalogue)
     registered = _registered_in(catalogue, by_item)
-    from .policy import resolve
-
-    directives = resolve(request, repository=repository, by_item=by_item)
-    if catalogue_binding is None and directives.directives:
-        raise BuildError(
-            "--rebuild, --no-rebuild, --no-impact and a build policy need a Weaver "
-            "catalogue. A Build without one deploys every selected semantic model"
-        )
     selection = select_items(
         repository,
         catalogue,

@@ -230,6 +230,9 @@ def build(
                 },
             )
         validate_build_request(repository, bindings, catalogue_binding=control)
+        directives = _resolve(
+            request, repository, bindings, catalogued=control is not None
+        )
         preflight = _preflight(resolved_workspace, bindings, session=session)
         with use_or_create_session(session, workspace=resolved_workspace) as opened:
             # Fabric requires a Lakehouse attachment before Spark starts, and
@@ -247,7 +250,7 @@ def build(
                 bundle_path=bundle_path,
                 source=source_location.value,
                 concurrency=concurrency,
-                request=request,
+                directives=directives,
                 confirm=confirm,
             )
             opened.report(_build_context_lines(resolved_workspace, selected))
@@ -267,6 +270,23 @@ def build(
                 result = _run_build(resolved_workspace, session=opened, **arguments)
                 frame.failed = not result.succeeded
                 return result
+
+
+def _resolve(request, repository, bindings, *, catalogued):
+    """The Build's directives, resolved before anything is read or started.
+
+    A name that matches nothing, and ``rebuild`` and ``no_rebuild`` on one
+    object, are refused here.
+    """
+
+    from ..build_bundle.policy import resolve
+
+    if not request.empty and not catalogued:
+        raise CommandError(
+            "--rebuild, --no-rebuild, --no-impact and a build policy need a Weaver "
+            "catalogue. A Build without one deploys every selected semantic model"
+        )
+    return resolve(request, repository=repository, by_item=bindings.by_item)
 
 
 def _confirm_overrides(selection, confirm) -> None:
@@ -424,7 +444,7 @@ def _run_build(
     present_selection=True,
     concurrency: int | None = None,
     dry_run: bool = False,
-    request=None,
+    directives=None,
     confirm=None,
 ) -> BuildResult:
     from ..build_bundle import (
@@ -462,7 +482,7 @@ def _run_build(
                 execution=execution,
                 output=output,
                 warn=session.warn,
-                request=request,
+                directives=directives,
             )
         try:
             _confirm_overrides(
@@ -510,7 +530,7 @@ def _run_build(
                 execution=execution,
                 output=Location((Path(temporary) / "bundle").as_posix()),
                 warn=session.warn,
-                request=request,
+                directives=directives,
             )
         if dry_run:
             from ..build_bundle.preview import preview_build

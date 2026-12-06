@@ -224,6 +224,54 @@ def test_rebuild_and_no_rebuild_on_one_object_are_refused(life, tmp_path, route)
 
 
 @weaver_test()
+@pytest.mark.parametrize(
+    "directives",
+    [
+        {"rebuild": [r"Sales\.Nothing"]},
+        {"rebuild": [r"Sales\.B"], "no_rebuild": [r"Sales\.B"]},
+    ],
+    ids=["names nothing", "rebuild and no_rebuild"],
+)
+def test_a_refused_directive_starts_nothing(life, monkeypatch, directives):
+    """Refused before preflight, before Spark starts and before any Power BI
+    item is created."""
+
+    from support.build_lifecycle import CATALOGUE, WORKSPACE, Step
+
+    import weaver
+    import weaver.fabric.powerbi_items as powerbi
+    import weaver.operations.build as operation
+    from weaver.errors import BuildError
+
+    session, _ = life._session(Step(result=None), None)
+    started = []
+    for owner, attribute in (
+        (operation, "_preflight"),
+        (session, "require_spark_home"),
+        (powerbi, "create_powerbi_items"),
+    ):
+        monkeypatch.setattr(
+            owner, attribute, lambda *_, _named=attribute, **__: started.append(_named)
+        )
+
+    def build(**options):
+        return weaver.build(
+            str(life.root),
+            items=life.items,
+            workspace=WORKSPACE,
+            catalogue=CATALOGUE,
+            session=session,
+            **options,
+        )
+
+    with pytest.raises(BuildError):
+        build(**directives)
+    assert not started
+    build(no_impact=[r"Sales\.B"])
+    assert started[:3] == ["_preflight", "require_spark_home", "create_powerbi_items"]
+
+
+@weaver_test()
 @pytest.mark.parametrize("option", ["rebuild", "no_rebuild", "no_impact"])
 def test_a_name_outside_the_selected_items_is_refused(life, option):
     step = life.build(items=[SALES], **{option: [name("WSum")]})

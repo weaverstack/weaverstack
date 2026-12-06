@@ -6,8 +6,8 @@ source's name, as a development workspace's is. Build and load the source,
 mirror the item across, report health, run its validations, then change one
 declaration and build it into the mirror.
 
-A tenant answers what only Fabric can: whether a shortcut, a persistent Spark
-view and a shallow clone reach another workspace, and whether the catalogue's
+A tenant answers what only Fabric can: whether a shortcut and a persistent
+Spark view reach another workspace, and whether the catalogue's
 rows arrive when no Warehouse can name the source. What the mirror decides is
 settled in ``tests/test_mirror_plan_boundary.py`` and
 ``tests/test_mirror_boundary.py``.

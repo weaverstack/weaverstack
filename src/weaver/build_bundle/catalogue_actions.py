@@ -7,7 +7,11 @@ from collections import defaultdict
 from typing import Iterable, Mapping
 
 from ..catalogue.borrow import retire_statement
-from ..catalogue.claims import CatalogueClaim, claim_rules_for_object_type
+from ..catalogue.claims import (
+    CatalogueClaim,
+    CatalogueClaimRule,
+    claim_rules_for_object_type,
+)
 from ..catalogue.reconcile import publish
 from ..catalogue.render import InstallationScope
 from ..catalogue.state import Catalogue, for_targets, retaining
@@ -19,7 +23,7 @@ from ..catalogue.tables import (
     SCOPE_ITEM_TYPE,
     CatalogueTable,
 )
-from ..catalogue.tsql import identifier, literal, qualified_name
+from ..catalogue.tsql import TIMESTAMP_TYPE, identifier, literal, qualified_name
 from ..declaration.model import WeaverDocumentId
 from .models import (
     DELETE_CATALOGUE_CLAIMS,
@@ -52,7 +56,11 @@ def collect_claims(
     return tuple(dict.fromkeys(claims))
 
 
-def _claim_statements(claims: Iterable[CatalogueClaim]) -> tuple[str, ...]:
+def _claim_statements(
+    claims: Iterable[CatalogueClaim], *, assign: str | None = None
+) -> tuple[str, ...]:
+    """Delete the rows ``claims`` own, or, given ``assign``, update them."""
+
     grouped: dict[tuple[CatalogueTable, object], set[WeaverDocumentId]] = defaultdict(
         set
     )
@@ -94,8 +102,14 @@ def _claim_statements(claims: Iterable[CatalogueClaim]) -> tuple[str, ...]:
                     + ")"
                 )
             statements.append(
-                f"DELETE FROM {qualified_name(table)}\n"
-                f"WHERE {scope.predicate}\n  AND (" + "\n    OR ".join(predicates) + ")"
+                (
+                    f"DELETE FROM {qualified_name(table)}\n"
+                    if assign is None
+                    else f"UPDATE {qualified_name(table)}\nSET {assign}\n"
+                )
+                + f"WHERE {scope.predicate}\n  AND ("
+                + "\n    OR ".join(predicates)
+                + ")"
             )
     return tuple(statements)
 
@@ -230,7 +244,17 @@ def render_catalogue_before_build(
     catalogue_target,
     stale_claims: Iterable[CatalogueClaim] = (),
     claims: tuple[CatalogueClaim, ...] | None = None,
+    dated: Iterable[WeaverDocumentId] = (),
 ) -> PlannedStage | None:
+    """Record before physical work what the Build decided.
+
+    What it drops loses its claims. ``dated`` are kept objects whose change
+    goes further: their Registry rows take this Build's date, which tells
+    their readers in other items, so a failed Build cannot lose it.
+    """
+    from ..catalogue.tables import AUDIT_UPDATE_COLUMN, BUILD_DATETIME
+    from ..tokens import BUILD_DATETIME_TOKEN
+
     if claims is None:
         claims = collect_claims(catalogue, identities, stale_claims=stale_claims)
     return _stage(
@@ -238,7 +262,16 @@ def render_catalogue_before_build(
         slug="catalogue-before-build",
         description="reconcile and remove catalogue claims before physical work",
         kind=DELETE_CATALOGUE_CLAIMS,
-        statements=_claim_statements(claims),
+        statements=_claim_statements(claims)
+        + _claim_statements(
+            [
+                CatalogueClaim(identity, CatalogueClaimRule(REGISTRY))
+                for identity in dated
+            ],
+            assign=f"{identifier(REGISTRY.public_name_of(BUILD_DATETIME))} = "
+            f"CAST('{BUILD_DATETIME_TOKEN}' AS {TIMESTAMP_TYPE}), "
+            f"{identifier(REGISTRY.public_name_of(AUDIT_UPDATE_COLUMN))} = SYSDATETIME()",
+        ),
         catalogue_target=catalogue_target,
     )
 
@@ -321,15 +354,13 @@ DEREGISTER_MIRROR_SLUG = "deregister-mirrors"
 
 
 def render_mirror_deregistration(
-    catalogue: Catalogue,
-    built_ids: Iterable[WeaverDocumentId],
+    deregistered: Iterable[WeaverDocumentId],
     *,
     catalogue_target,
 ) -> PlannedStage | None:
-    materialised = sorted(
-        (identity for identity in built_ids if identity in catalogue.mirrors),
-        key=str,
-    )
+    """Stop recording as borrowed the mirrors a Build copied in or built fresh."""
+
+    materialised = sorted(deregistered, key=str)
     if not materialised:
         return None
     return _stage(
@@ -417,9 +448,15 @@ def planned_publication(
     current,
     selected_models=(),
     materialised=(),
+    kept_dates=None,
     warn=None,
 ):
-    """Share the catalogue row decisions between rendering and presentation."""
+    """Share the catalogue row decisions between rendering and presentation.
+
+    ``kept_dates`` maps each dropped object whose change goes no further to
+    the build datetime its Registry row is inserted with again.
+    """
+    from ..catalogue.claims import catalogue_columns
     from .semantic import publication_catalogues
 
     desired = desired_catalogue(
@@ -433,10 +470,18 @@ def planned_publication(
     current, desired = publication_catalogues(
         current or Catalogue(rows={}), desired, selected_models
     )
-    return publish(current, desired)
+    return publish(
+        current,
+        desired,
+        kept_dates={
+            (identity.item.item_type, identity.item.item_name)
+            + catalogue_columns(identity): value
+            for identity, value in (kept_dates or {}).items()
+        },
+    )
 
 
-def publication_facts(publication, claims):
+def publication_facts(publication, claims, *, kept_dates=None, dated=()):
     """Describe the exact Registry and logical-validation row decisions."""
     from ..catalogue.tables import TEST_DICTIONARY
     from ..declaration.model import ObjectId, WeaverItemId
@@ -473,8 +518,21 @@ def publication_facts(publication, claims):
             "withdraw_before_work": sorted(
                 {str(c.identity) for c in claims if c.rule.table == REGISTRY}
             ),
+            **({"date_before_work": sorted(map(str, dated))} if dated else {}),
             "publish_after_success": registry_ids(publication.registry.changed_rows),
             "remove_on_publication": registry_ids(publication.registry.removed_rows),
+            **(
+                {
+                    "keep_build_datetime": {
+                        str(identity): None if value is None else str(value)
+                        for identity, value in sorted(
+                            kept_dates.items(), key=lambda pair: str(pair[0])
+                        )
+                    }
+                }
+                if kept_dates
+                else {}
+            ),
         },
         "validation_definitions": {
             "publish": validations(definitions.changed_rows),

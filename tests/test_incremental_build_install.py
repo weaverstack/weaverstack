@@ -198,7 +198,7 @@ def test_impact_classifies_new_changed_and_unchanged_documents(tmp_path):
         "changed",
         "impacted_descendants",
         "requested",
-        "held",
+        "set_aside",
         "imported",
         "origins",
         "through",
@@ -355,7 +355,8 @@ def test_prohibit_rebuild_retains_physical_object_but_builds_new_object(tmp_path
     new = WeaverDocumentId.parse("Lakehouse/Raw/Files/Sales.Protected")
     assert selection.prohibited == (existing,)
     assert existing not in selection.selected_for_drop
-    assert existing not in selection.selected_for_build
+    # Kept (R5): selected for build so it is re-registered and left Pending.
+    assert existing in selection.selected_for_build
     assert new in selection.selected_for_build
 
     store = FilesystemStore()
@@ -454,7 +455,7 @@ def test_uncertified_physical_protected_object_is_changed_retained_and_recertifi
     assert wanted not in selection.impact.new
     assert wanted in selection.prohibited
     assert wanted not in selection.selected_for_drop
-    assert wanted not in selection.selected_for_build
+    assert wanted in selection.selected_for_build
     assert not [
         action
         for _sequence, _batch, action in bundle.plan.actions()

@@ -71,8 +71,11 @@ def protected_case(tmp_path, kind="folder"):
 def test_edited_protected_mirror_is_materialised_instead_of_reset(tmp_path, kind):
     bundle, identity = protected_case(tmp_path, kind)
     physical = [a for a in plan_actions(bundle) if a.resource_node_id == str(identity)]
-    assert [a.kind for a in physical] == ["materialise_mirror"]
-    assert physical[0].executor == "materialise_mirror"
+    # A kept Table whose document changed has its declared shape read first.
+    checked = ["verify_table"] if kind == "table" else []
+    assert sorted(a.kind for a in physical) == ["materialise_mirror", *checked]
+    (copy,) = [a for a in physical if a.kind == "materialise_mirror"]
+    assert copy.executor == "materialise_mirror"
 
 
 @weaver_test()

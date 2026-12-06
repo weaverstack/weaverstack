@@ -1,10 +1,9 @@
-"""Plan preservation of protected contents borrowed through a mirror."""
+"""Plan the copy that brings a borrowed object's contents into its own item."""
 
 from __future__ import annotations
 
 import json
 
-from ..declaration.metadata import FOLDER, TABLE
 from ..declaration.model import LAKEHOUSE, WAREHOUSE
 from .changes import added
 from .dependencies import dropped_key, object_key
@@ -16,15 +15,27 @@ from .stages import BUILD, PlannedStage
 MATERIALISE_MIRROR = "materialise_mirror"
 
 
-def protected_mirrors(repository, selected, mirrored):
+def materialisable(repository, registered, selected, mirrored) -> set:
+    """The selected borrowed Tables and Folders a copy can bring in.
+
+    A mirror is what its Registry row, copied from the source workspace, says
+    it is, as production's would; with no row, what its document declares.
+    :func:`~weaver.build_bundle.incremental.outcome` decides which are copied
+    in: what production would keep (R4).
+    """
+
+    def kind(identity):
+        if identity in registered:
+            return registered[identity].object_type
+        source = repository.source_documents.get(identity)
+        return source and source.kind.lower()
+
     return {
-        identity: mirrored[identity]
+        identity
         for identity in selected
         if identity in mirrored
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)
-        and identity in repository.source_documents
-        and repository.source_documents[identity].kind in (FOLDER, TABLE)
-        and repository.source_documents[identity].document.prohibit_rebuild
+        and kind(identity) in ("table", "folder")
     }
 
 

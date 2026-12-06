@@ -25,7 +25,7 @@ class BuildPreview(ReportAlias):
 
     @property
     def directives(self):
-        """What the Build was asked to rebuild and where impact stops, resolved."""
+        """The Build's directives, resolved."""
 
         from .policy import BuildDirectives
 
@@ -416,12 +416,7 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
         (
             "prohibited",
             set(selection["prohibited"]),
-            "Prohibit Rebuild retains the existing object",
-        ),
-        (
-            "held",
-            set(selection["impact"].get("held", ())),
-            "A no-impact instruction keeps it; impact stops here",
+            "Prohibit Rebuild or no_rebuild keeps its data",
         ),
         (
             "requested",

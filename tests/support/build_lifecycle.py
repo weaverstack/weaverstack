@@ -449,31 +449,42 @@ class Lifecycle:
                     if kind in _HOLDS_DATA and self.contents.pop(key, None):
                         step.dropped.add(f"{name}:{change['name']}")
                 else:
+                    copied = change["action_id"].startswith("materialise-")
+                    if copied:
+                        # Materialising replaces the mirror's shortcut or
+                        # wrapper View with the object itself.
+                        for borrowed in (*_SHORTCUTS, "views"):
+                            held.get(borrowed, set()).discard(
+                                folded.get(change["name"].casefold(), change["name"])
+                            )
                     held.setdefault(kind, set()).add(change["name"])
                     if kind in _HOLDS_DATA:
-                        copied = change["action_id"].startswith("materialise-")
                         self.contents[key] = "copied" if copied else "empty"
                         step.created.add(f"{name}:{change['name']}")
         certification = envelope.get("certification", {})
         withdrawn = set(certification.get("withdraw_before_work", ()))
         if "catalogue-before-build" in succeeded:
             self._registry(lambda identity: identity not in withdrawn)
+            # An UPDATE: a kept object with no row gets its date on publication.
+            for identity in certification.get("date_before_work", ()):
+                if (row := self.registered(identity)) is not None:
+                    row["build_datetime"] = step.instant
         if "publish-registry" in succeeded:
             self._publish(step, certification)
         if any(a.startswith("deregister-mirrors") for a in succeeded):
-            materialised = {
-                change["action_id"].removeprefix("materialise-").replace("--", "/")
-                for changes in envelope.get("target_changes", {}).values()
-                for change in changes
-                if change["action_id"].startswith("materialise-")
-                and change["action_id"] in succeeded
+            from .bundles import build_metadata
+
+            # Every mirror the Build copied in or built fresh stops being borrowed.
+            built = {
+                str(identity)
+                for identity in build_metadata(step.plan).selection.deregistered
             }
             for tables in self.rows.values():
                 if MIRROR.name in tables:
                     tables[MIRROR.name] = [
                         row
                         for row in tables[MIRROR.name]
-                        if _identity_text(row) not in materialised
+                        if _identity_text(row) not in built
                     ]
 
     def _registry(self, keep) -> None:
@@ -503,6 +514,7 @@ class Lifecycle:
         )
         published = set(certification.get("publish_after_success", ()))
         removed = set(certification.get("remove_on_publication", ()))
+        kept = certification.get("keep_build_datetime", {})
         instant = step.instant or _now()
         self._registry(lambda identity: identity not in removed)
         for item, tables in desired.rows.items():
@@ -514,8 +526,18 @@ class Lifecycle:
                     continue
                 current[table.name] = [dict(row) for row in tables.get(table.name, ())]
             for row in tables.get(REGISTRY.name, ()):
-                if _identity_text(row) in published:
-                    self._merge(REGISTRY, {**row, "build_datetime": instant})
+                identity = _identity_text(row)
+                if identity in published:
+                    # Publication columns are insert-only (catalogue.render):
+                    # a row never withdrawn keeps its build datetime, and a
+                    # dropped one whose change goes no further is inserted
+                    # with its own.
+                    present = self.registered(identity)
+                    if present is not None:
+                        stamp = present.get("build_datetime")
+                    else:
+                        stamp = kept.get(identity) or instant
+                    self._merge(REGISTRY, {**row, "build_datetime": stamp})
 
     # --- between Builds -------------------------------------------------------------
 

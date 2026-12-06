@@ -203,7 +203,7 @@ def publish(current, desired, *, kept_dates=None) -> CataloguePublication:
     """Move named installation scopes from persisted to certified state.
 
     ``kept_dates`` maps a Registry key to the build datetime its inserted row
-    keeps, for an object whose impact this Build does not record.
+    keeps: a dropped object whose change goes no further.
     """
 
     return CataloguePublication(

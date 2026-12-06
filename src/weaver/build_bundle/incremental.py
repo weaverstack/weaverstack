@@ -132,12 +132,11 @@ class BuildSelection:
 
     Each set groups one :func:`outcome`; nothing downstream decides again.
     ``prohibited`` are altered with their data kept, by Prohibit rebuild or
-    ``no_rebuild``: in ``selected_for_build``, so decertified and set Pending,
-    but never dropped or created. ``materialised`` are mirrors copied in: in
-    ``selected_for_build``, never dropped or created, their Bookmark kept.
-    ``kept_date`` are decertified objects whose Registry row is published again
-    with its previous build datetime, because their change goes no further.
-    ``overridden`` are the Prohibit rebuild objects a ``rebuild`` instruction
+    ``no_rebuild``: in ``selected_for_build``, so set Pending, but never
+    dropped or created, so never decertified. ``materialised`` are mirrors
+    copied in: in ``selected_for_build``, never dropped or created, their
+    Bookmark kept. ``kept_date`` are the objects whose change goes no further
+    (``impact.set_aside``): their build date is kept. ``overridden`` are the Prohibit rebuild objects a ``rebuild`` instruction
     resets. ``deregistered`` are the mirrors that stop being borrowed.
     ``directives`` is what the Build was asked, resolved.
     """
@@ -618,7 +617,7 @@ def prohibits_rebuild(repository, identity) -> bool:
 #: What a Build does to one touched object; :func:`outcome` decides it.
 #: Reset: dropped and built again (a pointer reached is refreshed in place).
 REBUILT = "rebuilt"
-#: Altered with its data kept: data and Bookmark kept, Pending, decertified.
+#: Altered with its data kept: data and Bookmark kept, Pending, still certified.
 KEPT = "kept"
 #: A mirror whose data is kept: copied in from its source, then as :data:`KEPT`.
 MATERIALISED = "materialised"
@@ -629,55 +628,41 @@ class Outcome:
     """What a Build does to one touched object, as :func:`outcome` decides it.
 
     ``action`` is :data:`REBUILT`, :data:`KEPT` or :data:`MATERIALISED`.
-    ``recorded``: its change goes further, so its readers are impacted and its
-    build date moves; otherwise a rebuilt or kept object keeps its date.
     ``asks_first``: ``rebuild`` resets data its Prohibit rebuild protects.
     """
 
     action: str
-    recorded: bool
     asks_first: bool = False
 
 
 def outcome(
     *,
-    changed: bool,
-    reached: bool,
     rebuild: bool,
     no_rebuild: bool,
-    no_impact: bool,
     prohibit_rebuild: bool,
     mirror: bool,
     stores_data: bool = True,
-) -> Outcome | None:
-    """What a Build does to one installed object: the truth table in AGENTS.md.
+) -> Outcome:
+    """What happens to one touched object itself: the truth table's first
+    question in AGENTS.md. :func:`determine_impact` answers the second, whether
+    its change goes further.
 
-    ``changed``: its document, or a ``lib/`` helper it runs, changed.
-    ``reached``: impact arrives at it from a changed ancestor; passing true for
-    an object whose own change goes further gives the same result.
-    ``prohibit_rebuild``: its document says Prohibit rebuild. ``mirror``:
-    ``_.Mirror`` records it as a borrowed Table or Folder a copy can bring in.
-    ``stores_data``: keeping it keeps data. False for a View, a shortcut, a
-    ``lib/`` helper and anything installed as a pointer to another's data,
-    whose definition is all they are, so keeping one is rebuilding it.
+    ``prohibit_rebuild``: its document says Prohibit rebuild. ``mirror``: ``_.Mirror`` records it as a borrowed Table
+    or Folder a copy can bring in. ``stores_data``: keeping it keeps data:
+    installed as a Table or Folder holding its own rows, or a mirror. A View,
+    a shortcut and a ``lib/`` helper are their definition, so keeping one is
+    rebuilding it.
     ``rebuild`` and ``no_rebuild`` together are refused before this, by
     :class:`~weaver.build_bundle.policy.BuildDirectives`.
-
-    ``None`` for an object nothing touches.
     """
 
-    if not (changed or rebuild or reached):
-        return None
-    # Does its change go further? The build date follows this question only.
-    recorded = reached or not no_impact
-    # What happens to it: reset, or altered with its data kept?
     if rebuild:
-        return Outcome(REBUILT, recorded, asks_first=prohibit_rebuild and stores_data)
+        return Outcome(REBUILT, asks_first=prohibit_rebuild and stores_data)
     keep = (no_rebuild or prohibit_rebuild) and stores_data
     if mirror:
         # R4: what production keeps is copied in; what it resets is built fresh.
-        return Outcome(MATERIALISED if keep else REBUILT, recorded)
-    return Outcome(KEPT if keep else REBUILT, recorded)
+        return Outcome(MATERIALISED if keep else REBUILT)
+    return Outcome(KEPT if keep else REBUILT)
 
 
 def select_build(
@@ -716,16 +701,12 @@ def select_build(
     )
     requested = set(impact.requested)
     impacted = set(impact.impacted)
-    changed = set(impact.changed) | set(impact.imported)
     mirrors = materialisable(registered, selected, mirrored)
     pointers = shortcut_destinations(repository)
     decided = {
         identity: outcome(
-            changed=identity in changed,
-            reached=identity in impacted,
             rebuild=identity in requested,
             no_rebuild=identity in directives.no_rebuild,
-            no_impact=identity in directives.no_impact,
             prohibit_rebuild=prohibits_rebuild(repository, identity),
             mirror=identity in mirrors,
             # Judged by what is installed: a Table or Folder holding its own
@@ -764,11 +745,8 @@ def select_build(
             identity for identity, found in decided.items() if found.asks_first
         ),
         directives=directives,
-        kept_date=_ordered(
-            identity
-            for identity, found in decided.items()
-            if not found.recorded and identity in selected_for_build
-        ),
+        # Its change goes no further: its date is kept.
+        kept_date=impact.set_aside,
         materialised=_ordered(materialised),
         # Copied in or built fresh, a mirror stops being borrowed.
         deregistered=_ordered(selected_for_build & mirrored),

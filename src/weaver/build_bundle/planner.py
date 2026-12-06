@@ -318,7 +318,7 @@ def generate_item_build_bundle(
     view_state = view_state_establishment(
         repository,
         items=tuple(target_by_item),
-        selected_for_build=selected_for_build - preserved,
+        selected_for_build=selected_for_build,
     )
 
     for layer in _item_layers(repository, target_by_item):
@@ -830,7 +830,6 @@ def _plan_item(
 ) -> PlannedItem:
     from .materialisation import materialisation_stages
 
-    selected_for_drop = selected_for_drop - preserved
     selected_for_build = selected_for_build - preserved
     shortcuts = shortcut_planner(
         repository,
@@ -1146,8 +1145,8 @@ def kept_effects(
     """
 
     from ..dry_run import KEPT, PROHIBIT_REBUILD
+    from .in_place import kept_by
     from .incremental import prohibits_rebuild
-    from .policy import NO_REBUILD
 
     effects = []
     for identity in selection.prohibited:
@@ -1166,8 +1165,7 @@ def kept_effects(
                 identity.object_id.qualified,
                 PROHIBIT_REBUILD
                 if protected
-                else f"{CONTENT_KEPT} by "
-                f"{selection.directives.label(identity, NO_REBUILD)}",
+                else f"{CONTENT_KEPT}, {kept_by(repository, identity, selection.directives)}",
                 protected=protected,
                 reason=selection.cause(identity),
             )

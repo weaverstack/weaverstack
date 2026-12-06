@@ -465,8 +465,10 @@ class Lifecycle:
         withdrawn = set(certification.get("withdraw_before_work", ()))
         if "catalogue-before-build" in succeeded:
             self._registry(lambda identity: identity not in withdrawn)
+            # An UPDATE: a kept object with no row gets its date on publication.
             for identity in certification.get("date_before_work", ()):
-                self.registered(identity)["build_datetime"] = step.instant
+                if (row := self.registered(identity)) is not None:
+                    row["build_datetime"] = step.instant
         if "publish-registry" in succeeded:
             self._publish(step, certification)
         if any(a.startswith("deregister-mirrors") for a in succeeded):

@@ -381,7 +381,7 @@ def run(estate: Estate, case: Case):
         estate.repository, items=items, selected_for_build=built, preserved_data=kept
     )
     views = view_state_establishment(
-        estate.repository, items=items, selected_for_build=built - kept
+        estate.repository, items=items, selected_for_build=built
     )
     return selection, state, views
 

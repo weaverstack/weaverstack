@@ -453,8 +453,8 @@ def planned_publication(
 ):
     """Share the catalogue row decisions between rendering and presentation.
 
-    ``kept_dates`` maps each object whose Registry row keeps its build
-    datetime to that datetime.
+    ``kept_dates`` maps each dropped object whose change goes no further to
+    the build datetime its Registry row is inserted with again.
     """
     from ..catalogue.claims import catalogue_columns
     from .semantic import publication_catalogues

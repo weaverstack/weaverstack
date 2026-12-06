@@ -769,7 +769,9 @@ catalogue step, before any physical work, so a failed Build cannot lose them.
   check production would; with no row, it is what its document declares
   (`materialisable`). So a Prohibit rebuild mirror with no row is
   copied in, never built fresh without asking. A missing Registry row is not
-  refused.
+  refused. A mirror whose shortcut is gone, as a failed Build can leave it, is
+  still a mirror, not new: its row went with the shortcut, so it is one of
+  these.
 
 A plan that drops the data of an object it keeps fails before any work
 (`refuse_data_loss`): a defect in Weaver, never a plan to carry out.

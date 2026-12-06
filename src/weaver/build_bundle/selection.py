@@ -387,10 +387,13 @@ def determine_impact(
     stale_consumers: Iterable[WeaverDocumentId] = (),
     rebuild: Iterable[WeaverDocumentId] = (),
     no_impact: Iterable[WeaverDocumentId] = (),
+    mirrored: Iterable[WeaverDocumentId] = (),
 ) -> Impact:
     """Classify selected nodes and propagate impact from each root (R3).
 
-    An installed object is changed when its Registry signature differs from
+    An object is installed when the target holds it or ``_.Mirror`` records
+    it as ``mirrored``: a mirror whose shortcut is gone is still a mirror, not
+    new. An installed object is changed when its Registry signature differs from
     its document, or when it runs a ``lib/`` helper that changed, through its
     own imports or a helper's (:func:`helper_reach`). A helper whose Registry
     row differs from its bytes, that has none, that ``rebuild`` names or that
@@ -416,16 +419,16 @@ def determine_impact(
         if identity in selected_set
     }
     declared = declared_signatures(repository, selected_set)
+    existing = set(physical_types) | (set(mirrored) & selected_set)
     new: set[WeaverDocumentId] = set()
     changed: set[WeaverDocumentId] = set()
     for identity in selected_set:
         signature = installed.get(identity)
         wanted = declared[identity]
-        if identity not in physical_types:
+        if identity not in existing:
             new.add(identity)
         elif signature != wanted:
             changed.add(identity)
-    existing = set(physical_types)
     requested = set(rebuild) & selected_set & existing
     no_impact = set(no_impact) & selected_set
     items = {identity.item for identity in selected_set}
@@ -707,6 +710,7 @@ def select_build(
         physical_types=physical_types,
         rebuild=directives.rebuild,
         no_impact=directives.no_impact,
+        mirrored=mirrored,
     )
     requested = set(impact.requested)
     impacted = set(impact.impacted)
@@ -743,7 +747,8 @@ def select_build(
         if (isinstance(identity, WeaverDocumentId) and identity.shape == MODEL_SHAPE)
         or identity.item in repository.reports
     }
-    selected_for_drop = rebuilt - refreshed - models
+    # A mirror whose shortcut is gone has nothing to drop.
+    selected_for_drop = (rebuilt - refreshed - models) & set(physical_types)
     selected_for_build = set(impact.new) | rebuilt | kept | materialised
     return BuildSelection(
         impact=impact,

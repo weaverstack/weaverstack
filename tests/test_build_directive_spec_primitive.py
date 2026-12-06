@@ -77,6 +77,9 @@ TABLE, FOLDER, VIEW, SHORTCUT, MIRROR, NEW = (
     "mirror",
     "new",
 )
+# A mirrored Table or Folder whose shortcut is gone, as a failed Build leaves it.
+GONE, FOLDER_GONE = "mirror with no shortcut", "mirrored Folder with no shortcut"
+MIRRORS = (MIRROR, GONE, FOLDER_GONE)
 
 # What happens to X.
 REBUILT = "rebuilt"
@@ -174,6 +177,15 @@ ROWS = [
     Row("4", MIRROR, REACHED, N,    PROPERTY,    EITHER,    COPIED,  IMPACTED,     MOVES,     PENDING,   DATA_KEPT),
     Row("4", MIRROR, CHANGED, Y,    PROPERTY,    N,         FRESH,   IMPACTED,     MOVES,     PENDING,   RESET,     Y),
     Row("4", MIRROR, CHANGED, Y,    NO_REBUILD_, N,         REFUSED),
+    # A mirror whose shortcut is gone is still a mirror, not new. Its Registry
+    # row went with the shortcut (catalogue reconciliation), so it is changed.
+    Row("4", GONE, CHANGED, N,      PROPERTY,    N,         COPIED,  IMPACTED,     MOVES,     PENDING,   DATA_KEPT),
+    Row("4", GONE, CHANGED, N,      N,           N,         FRESH,   IMPACTED,     MOVES,     PENDING,   RESET),
+    Row("4", GONE, CHANGED, N,      NO_REBUILD_, N,         COPIED,  IMPACTED,     MOVES,     PENDING,   DATA_KEPT),
+    Row("4", GONE, REACHED, N,      PROPERTY,    EITHER,    COPIED,  IMPACTED,     MOVES,     PENDING,   DATA_KEPT),
+    Row("4", GONE, CHANGED, Y,      PROPERTY,    N,         FRESH,   IMPACTED,     MOVES,     PENDING,   RESET,     Y),
+    Row("4", FOLDER_GONE, CHANGED, N, PROPERTY,  N,         COPIED,  IMPACTED,     MOVES,     PENDING,   DATA_KEPT),
+    Row("4", FOLDER_GONE, CHANGED, N, N,         N,         FRESH,   IMPACTED,     MOVES,     PENDING,   RESET),
     # A new object: built normally; the directives have nothing to act on.
     Row("4", NEW, CHANGED, N,       N,           N,         BUILT,   NOT_IMPACTED, MOVES,     PENDING,   NONE),
     Row("4", NEW, CHANGED, Y,       N,           N,         BUILT,   NOT_IMPACTED, MOVES,     PENDING,   NONE),
@@ -257,16 +269,16 @@ def build_estate(root, kind: str, protect: bool) -> Estate:
     documents = {"Tables/DWG__A.py": table(A), "Tables/DWG__R.py": table(R, reads=X)}
     schemas, tables, views, folders = ("DWG",), [A, R], [], []
     x_kind = ("table", "data")
-    if kind in (TABLE, MIRROR, NEW):
+    if kind in (TABLE, MIRROR, GONE, NEW):
         documents["Tables/DWG__X.py"] = table(X, reads=A, protect=protect)
-        tables += [] if kind == NEW else [X]
+        tables += [] if kind in (NEW, GONE) else [X]
     elif kind == VIEW:
         documents["Tables/DWG.X.sql"] = spark_view(X, depends_on=A).replace(
             "\n*/", f"{guard}\n*/", 1
         )
         views.append(X)
         x_kind = ("view", "data")
-    elif kind == FOLDER:
+    elif kind in (FOLDER, FOLDER_GONE):
         a, x = None, document_id(FOLDER_X)
         del documents["Tables/DWG__A.py"]
         documents["Files/Raw__X.py"] = folder_document("Raw.X").replace(
@@ -277,7 +289,8 @@ def build_estate(root, kind: str, protect: bool) -> Estate:
             "from weaver import Table",
             "from Files.Raw__X import Raw__X\nfrom weaver import Table",
         )
-        schemas, tables, folders = ("DWG", "Raw"), [R], ["Raw.X"]
+        schemas, tables = ("DWG", "Raw"), [R]
+        folders = [] if kind == FOLDER_GONE else ["Raw.X"]
         x_kind = ("folder", "data")
     elif kind == SHORTCUT:
         a = document_id(f"{RAW}/Tables/{A}")
@@ -296,7 +309,7 @@ def build_estate(root, kind: str, protect: bool) -> Estate:
             tables=tuple(tables),
             views=tuple(views),
             folders=tuple(folders),
-            folder_schemas=("Raw",) if folders else (),
+            folder_schemas=("Raw",) if kind in (FOLDER, FOLDER_GONE) else (),
         )
     }
     if kind == SHORTCUT:
@@ -313,7 +326,7 @@ def estates(tmp_path_factory):
     root = tmp_path_factory.mktemp("estates")
     return {
         (kind, protect): build_estate(root, kind, protect)
-        for kind in (TABLE, FOLDER, VIEW, SHORTCUT, MIRROR, NEW)
+        for kind in (TABLE, FOLDER, VIEW, SHORTCUT, *MIRRORS, NEW)
         for protect in (False, True)
         if not (kind == SHORTCUT and protect)  # a shortcut has no document to say so
     }
@@ -376,7 +389,7 @@ def run(estate: Estate, case: Case, *, x_row=True):
         registered,
         selected=estate.selected,
         inventories=estate.inventories,
-        mirrored={estate.x} if r.kind == MIRROR else set(),
+        mirrored={estate.x} if r.kind in MIRRORS else set(),
         directives=directives,
     )
     built, kept = set(selection.selected_for_build), set(selection.kept_data)
@@ -413,7 +426,7 @@ def observed(estate: Estate, case: Case, *, x_row=True) -> Effects:
     elif x in selection.kept:
         outcome = KEPT
     elif x in built:
-        outcome = FRESH if kind == MIRROR else REBUILT
+        outcome = FRESH if kind in MIRRORS else REBUILT
     else:
         outcome = UNTOUCHED
     if established(views, LOAD_STATUS):
@@ -442,8 +455,10 @@ def observed(estate: Estate, case: Case, *, x_row=True) -> Effects:
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
 def test_the_truth_table(estates, case):
     estate = estates[(case.row.kind, case.row.keep == PROPERTY)]
+    # Reconciliation removes the Registry row of what the target no longer holds.
+    x_row = case.row.kind not in (GONE, FOLDER_GONE)
 
-    assert observed(estate, case) == declared(case)
+    assert observed(estate, case, x_row=x_row) == declared(case)
 
 
 @weaver_test()
@@ -481,6 +496,8 @@ def test_tables_1_to_3_are_complete_for_a_table():
         VIEW,
         SHORTCUT,
         MIRROR,
+        GONE,
+        FOLDER_GONE,
         NEW,
     }
     assert len({case.id for case in CASES}) == len(CASES)

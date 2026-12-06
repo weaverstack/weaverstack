@@ -693,13 +693,9 @@ def select_build(
     """Decide what a Build creates, drops, keeps, copies in and rebuilds.
 
     :func:`determine_impact` walks impact once, :func:`outcome` decides each
-    touched object once, and this only groups the outcomes. An object whose
-    own change ``no_impact`` sets aside is refused before any work when its
-    Registry row disagrees with its kind
-    (:func:`~weaver.build_bundle.in_place.refuse_ineligible`).
+    touched object once, and this only groups the outcomes.
     """
 
-    from ..declaration.metadata import VIEW
     from .materialisation import materialisable
 
     selected = set(selected)
@@ -721,15 +717,8 @@ def select_build(
     requested = set(impact.requested)
     impacted = set(impact.impacted)
     changed = set(impact.changed) | set(impact.imported)
-    mirrors = materialisable(repository, selected, mirrored)
+    mirrors = materialisable(registered, selected, mirrored)
     pointers = shortcut_destinations(repository)
-    # A View, a shortcut and a ``lib/`` helper: the definition is all they are.
-    definitions = pointers | {
-        identity
-        for identity in selected
-        if helper_path(identity)
-        or getattr(repository.source_documents.get(identity), "kind", None) == VIEW
-    }
     decided = {
         identity: outcome(
             changed=identity in changed,
@@ -739,27 +728,16 @@ def select_build(
             no_impact=identity in directives.no_impact,
             prohibit_rebuild=prohibits_rebuild(repository, identity),
             mirror=identity in mirrors,
-            stores_data=identity not in definitions
-            and (
-                identity in mirrors
-                or not installed_as_pointer(registered, mirrored, identity)
+            # Judged by what is installed: a Table or Folder holding its own
+            # rows, or a mirror, whose Registry row says what it is.
+            stores_data=identity in mirrors
+            or (
+                physical_types.get(identity) in ("table", "folder")
+                and not installed_as_pointer(registered, mirrored, identity)
             ),
         )
         for identity in impacted | set(impact.set_aside)
     }
-    set_aside = set(impact.set_aside) - requested
-    if set_aside:
-        from .in_place import refuse_ineligible
-
-        refuse_ineligible(
-            set_aside,
-            repository=repository,
-            registered=registered,
-            inventories=inventories,
-            mirrored=mirrored,
-            pointers=pointers,
-            directives=directives,
-        )
 
     def having(action) -> set[WeaverDocumentId]:
         return {

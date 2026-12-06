@@ -10,12 +10,9 @@ load. Nothing drops or creates it.
 Weaver never infers what kind of edit was made (R6), so the only refusals
 compare something declared, before any work:
 
-- :func:`refuse_ineligible`: an object whose own change ``no_impact`` sets
-  aside is installed but its ``_.Registry`` row is missing, or the row's kind
-  (``object_type`` and ``object_role``) differs from what the document
-  declares or from what is installed. A mirror is physically a shortcut or
-  wrapper View over its source, so for it only the document and the Registry
-  are compared.
+- The declared kind of an object altered with its data kept: it is installed
+  as a Table or Folder, or for a mirror recorded as one, so its document must
+  still declare one (:func:`refuse_shape_changes`).
 - The declared shape of a Table altered with its data kept, whose document
   changed. Its primary key, Not null list and identity column, recorded in
   ``_.TableDictionary``, are compared while planning
@@ -44,10 +41,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
 
-from ..catalogue.tables import ROLE_DATA, ROLE_SHORTCUT
-from ..declaration.metadata import FOLDER, TABLE, VIEW
+from ..declaration.metadata import FOLDER, TABLE
 from ..errors import BuildError
 from .dependencies import PREPARED
 from .documents import _slug
@@ -63,10 +58,10 @@ VERIFIED = "in-place:verified"
 #: Weaver's own error number for a Warehouse table whose shape differs.
 SHAPE_ERROR = 51007
 
-#: What a person adds or removes when a shape change is refused.
+#: What a person adds or removes when a kind or shape change is refused.
 REMEDY = (
-    "To change its shape, name it in rebuild, and not in no_rebuild, to reset "
-    "its data; or keep its declared shape"
+    "To change its kind or shape, name it in rebuild, and not in no_rebuild, "
+    "to reset its data; or keep its declared kind and shape"
 )
 
 _DICTIONARY_SHAPE = (
@@ -74,153 +69,6 @@ _DICTIONARY_SHAPE = (
     ("not_null_columns", "Not null columns"),
     ("identity_column", "identity column"),
 )
-
-
-# --- the Registry must agree with the document and the installed object ---------
-
-MISMATCH = "registry type and declared type mismatch, cannot use no-impact"
-
-MISMATCH_REMEDY = (
-    "For a real change of kind, use rebuild. To recover a missing or "
-    "inconsistent Registry row, mark the object Prohibit rebuild and run an "
-    "ordinary Build"
-)
-
-
-@dataclass(frozen=True)
-class Kind:
-    """What an object is, in the Registry's words: ``object_type`` and
-    ``object_role``.
-
-    ``role`` is ``None`` where what is installed cannot say what role the
-    object plays: a Warehouse view is a view whether Weaver defined it or it
-    is a pointer.
-    """
-
-    type: str
-    role: str | None = None
-
-    def matches(self, other: "Kind | None") -> bool:
-        if other is None or self.type != other.type:
-            return False
-        return self.role is None or other.role is None or self.role == other.role
-
-    def __str__(self) -> str:
-        from ..catalogue.tables import OBJECT_ROLE_VOCABULARY, OBJECT_TYPE_VOCABULARY
-
-        spelled = OBJECT_TYPE_VOCABULARY.get(self.type, self.type)
-        if self.role is None:
-            return spelled
-        role = OBJECT_ROLE_VOCABULARY.get(self.role, self.role.capitalize())
-        return f"{spelled} ({role})"
-
-
-def eligible(
-    declared: Kind,
-    registered: Kind | None,
-    installed: Kind | None,
-    *,
-    borrowed: bool = False,
-) -> bool:
-    """Whether the Registry records the kind the document declares and the
-    kind that is installed.
-
-    ``borrowed`` says ``_.Mirror`` records the object as mirrored. A mirror
-    is physically a shortcut or wrapper View over its source, so what is
-    installed is not considered.
-    """
-
-    if registered is None or declared != registered:
-        return False
-    return borrowed or registered.matches(installed)
-
-
-def declared_kind(repository, identity, *, pointers, warehouse: bool) -> Kind | None:
-    """The kind the document declares, as its Registry row would record it.
-
-    A pointer is recorded as its destination's physical type: a Folder in
-    Files, a View in a Warehouse and a Table in a Lakehouse. A ``lib/`` helper
-    declares no kind: it is a runtime artefact.
-    """
-
-    if identity in pointers:
-        if identity.is_files:
-            return Kind("folder", ROLE_SHORTCUT)
-        return Kind("view" if warehouse else "table", ROLE_SHORTCUT)
-    source = repository.source_documents.get(identity)
-    if source is None or source.is_validation:
-        return None
-    kind = {FOLDER: "folder", TABLE: "table", VIEW: "view"}.get(source.kind)
-    return None if kind is None else Kind(kind, ROLE_DATA)
-
-
-def registered_kind(registered, identity) -> Kind | None:
-    """The kind its ``_.Registry`` row records. A borrowed object's row
-    records what it is, like any other."""
-
-    row = registered.get(identity)
-    if row is None:
-        return None
-    return Kind(row.object_type, row.object_role)
-
-
-def installed_kind(inventory, identity) -> Kind | None:
-    """What stands at its address. A Lakehouse shortcut the inventory lists is
-    a pointer; nothing else installed can say what role it plays."""
-
-    if inventory is None:
-        return None
-    physical = inventory.physical_type(identity)
-    if physical not in ("table", "view", "folder"):
-        return None
-    listed = {
-        "table": inventory.shortcut_tables,
-        "folder": inventory.shortcut_folders,
-    }.get(physical, ())
-    name = identity.object_id.qualified.casefold()
-    pointer = name in {value.casefold() for value in listed}
-    return Kind(physical, ROLE_SHORTCUT if pointer else None)
-
-
-def refuse_ineligible(
-    identities, *, repository, registered, inventories, mirrored, pointers, directives
-) -> None:
-    """Refuse the Build before any work when a Registry row disagrees.
-
-    ``identities`` are the objects whose own change ``no_impact`` sets aside,
-    and that ``rebuild`` does not name. Each whose
-    Registry row is missing, or records another kind than the document
-    declares or than is installed, is named with what each of the three says.
-    """
-
-    from .policy import NO_IMPACT
-
-    def said(kind):
-        return "nothing" if kind is None else f"a {kind}"
-
-    lines = []
-    for identity in sorted(set(identities), key=str):
-        inventory = inventories.get(identity.item)
-        declared = declared_kind(
-            repository,
-            identity,
-            pointers=pointers,
-            warehouse=getattr(inventory, "kind", None) == "warehouse",
-        )
-        if declared is None:
-            continue
-        recorded = registered_kind(registered, identity)
-        installed = installed_kind(inventory, identity)
-        if eligible(declared, recorded, installed, borrowed=identity in mirrored):
-            continue
-        lines.append(
-            f"  {identity}, named in {directives.label(identity, NO_IMPACT)}: the "
-            f"Registry records {'no row' if recorded is None else f'a {recorded}'}, "
-            f"the document declares {said(declared)}, and {said(installed)} is "
-            "installed"
-        )
-    if lines:
-        raise BuildError(f"{MISMATCH}:\n" + "\n".join(lines) + f"\n{MISMATCH_REMEDY}.")
 
 
 def kept_by(repository, identity, directives) -> str:
@@ -235,12 +83,14 @@ def kept_by(repository, identity, directives) -> str:
 
 
 def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
-    """Refuse, before any work, a declared Table shape its kept data cannot have.
+    """Refuse, before any work, a declared kind or Table shape its kept data
+    cannot have.
 
     ``identities`` are altered with their data kept, and their documents
-    changed. Only a Table has a shape. Its primary key, Not null list and
-    identity column, recorded in ``_.TableDictionary``, must be unchanged. A
-    Table the catalogue holds no record of is not checked here.
+    changed. Each is installed as a Table or Folder, so its document must
+    still declare one. Only a Table has a shape. Its primary key, Not null
+    list and identity column, recorded in ``_.TableDictionary``, must be
+    unchanged. A Table the catalogue holds no record of is not checked here.
     """
 
     from ..catalogue.claims import catalogue_columns
@@ -250,7 +100,14 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
     refused = []
     for identity in sorted(identities, key=str):
         source = repository.source_documents.get(identity)
-        if source is None or source.kind != TABLE:
+        if source is None or source.kind not in (TABLE, FOLDER):
+            refused.append(
+                f"  {identity}, {kept_by(repository, identity, directives)}: it is "
+                "installed as a Table or Folder and now declared "
+                + ("a pointer" if source is None else f"a {source.kind}")
+            )
+            continue
+        if source.kind != TABLE:
             continue
         schema, name = catalogue_columns(identity)
 
@@ -290,8 +147,8 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
         lines = "\n".join(refused)
         raise BuildError(
             "These objects cannot keep their data, because the new document "
-            "changes their physical shape and their data would be kept under a "
-            f"definition it does not match:\n{lines}\n{REMEDY}."
+            "changes their kind or physical shape and their data would be kept "
+            f"under a definition it does not match:\n{lines}\n{REMEDY}."
         )
 
 

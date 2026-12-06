@@ -199,7 +199,7 @@ def generate_item_build_bundle(
     selected_for_build = set(selection.selected_for_build)
     removed = set(registered) - selected_ids
     # What is altered with its data kept, and whose document changed, must
-    # keep its declared shape.
+    # keep its declared kind and shape.
     checked = set(selection.kept_data) & set(selection.impact.changed)
     if checked:
         from .in_place import refuse_shape_changes

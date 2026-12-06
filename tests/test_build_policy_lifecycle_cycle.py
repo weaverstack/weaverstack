@@ -360,6 +360,62 @@ def test_a_kept_object_stays_certified_through_a_failed_build(life, case, failin
 
 
 @weaver_test()
+@pytest.mark.parametrize(
+    "directives",
+    [{"no_impact": ["Sales.A"]}, {"rebuild": ["Sales.A"], "no_impact": ["Sales.A"]}],
+    ids=["no_impact", "rebuild and no_impact"],
+)
+def test_a_dropped_object_whose_build_fails_loses_its_kept_date(life, directives):
+    """Accepted (round 11): dropped under no_impact, its row goes before work,
+    so a Build failing after the drop loses its date. The retry is not refused
+    and gives it a new date, and the next Build reaches its readers in other
+    items. This errs towards rebuilding more."""
+
+    describe(life, "A")
+    a = NODES["A"].identity
+    before = life.registered(a)["build_datetime"]
+    first = life.build(fail=lambda called: called == module("A"), **directives)
+    assert failed(first)
+    assert life.registered(a) is None
+
+    retry = life.build(**directives)
+    assert retry.error is None and retry.result.succeeded, retry.error
+    authored = {node.identity for node in NODES.values()}
+    assert not authored & set(map(str, retry.selection.impact.impacted)) - {a}
+    assert life.registered(a)["build_datetime"] != before
+    after = life.build(dry_run=True)
+    assert {str(found) for found in after.selection.impact.impacted} == {
+        identity(short)
+        for short in ("Portable", "WSum", "WLive", "WGuard", "WTail", "Echo", "Back")
+    }
+
+
+@weaver_test()
+def test_a_kept_object_with_no_registry_row_is_kept_with_a_new_date(life):
+    """Accepted (round 11): nothing refuses it, and with no previous date it
+    gets a new one, even under no_impact."""
+
+    from weaver.catalogue.tables import REGISTRY
+
+    guard = NODES["Guard"].identity
+    for tables in life.rows.values():
+        tables[REGISTRY.name] = [
+            row
+            for row in tables.get(REGISTRY.name, ())
+            if row["object_name"] != "Guard"
+        ]
+    describe(life, "Guard")
+    before = snapshot(life)
+    step = life.build(no_impact=[name("Guard")])
+    assert step.error is None and step.result.succeeded, step.error
+    assert {str(found) for found in step.selection.prohibited} == {guard}
+    assert life.registered(guard)["build_datetime"]
+    assert life.content(NODES["Guard"].target, "tables", name("Guard")) == "loaded"
+    assert life.status(guard) == ("pending", before.status["Guard"][1])
+    assert life.content(NODES["P3"].target, "tables", name("P3")) == "loaded"
+
+
+@weaver_test()
 def test_a_reached_kept_object_dates_its_readers_in_other_items_before_work(life):
     """R3a, recorded before work. ``P1``'s change reaches ``Guard``, which is
     kept, and Reporting reads ``Guard`` through a shortcut. Narrowed to Sales,
@@ -532,6 +588,10 @@ def test_a_reached_borrowed_protected_object_is_copied_in_and_re_dated(life):
     assert f"materialise-{identity('Guard').replace('/', '--')}" in step.calls
     assert life.content(guard.target, "tables", guard.name) == "copied"
     assert life.status(guard.identity) == ("pending", before.status["Guard"][1])
+    # Kept, so never withdrawn; its date moved before any work.
+    certification = step.envelope["certification"]
+    assert guard.identity not in certification["withdraw_before_work"]
+    assert guard.identity in certification["date_before_work"]
     assert (
         life.registered(guard.identity)["build_datetime"]
         != (before.registry["Guard"]["build_datetime"])
@@ -586,6 +646,9 @@ def test_a_borrowed_object_under_no_impact_keeps_its_date(life, keep):
         assert f"materialise-{slug}" in step.calls
         assert life.content(b.target, "tables", b.name) == "copied"
         assert (result, bookmark) == ("pending", before.status["B"][1])
+        certification = step.envelope["certification"]
+        assert b.identity not in certification["withdraw_before_work"]
+        assert "date_before_work" not in certification
     else:
         assert f"materialise-{slug}" not in step.calls
         assert life.content(b.target, "tables", b.name) == "empty"

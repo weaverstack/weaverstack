@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 
-from ..declaration.metadata import FOLDER, TABLE
 from ..declaration.model import LAKEHOUSE, WAREHOUSE
 from .changes import added
 from .dependencies import dropped_key, object_key
@@ -16,11 +15,12 @@ from .stages import BUILD, PlannedStage
 MATERIALISE_MIRROR = "materialise_mirror"
 
 
-def materialisable(repository, selected, mirrored) -> set:
+def materialisable(registered, selected, mirrored) -> set:
     """The selected borrowed Tables and Folders a copy can bring in.
 
-    :func:`~weaver.build_bundle.incremental.outcome` decides which are copied
-    in: what production would keep (R4).
+    A mirror is what its Registry row, copied from the source workspace, says
+    it is, as production's would. :func:`~weaver.build_bundle.incremental.outcome`
+    decides which are copied in: what production would keep (R4).
     """
 
     return {
@@ -28,8 +28,8 @@ def materialisable(repository, selected, mirrored) -> set:
         for identity in selected
         if identity in mirrored
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)
-        and identity in repository.source_documents
-        and repository.source_documents[identity].kind in (FOLDER, TABLE)
+        and getattr(registered.get(identity), "object_type", None)
+        in ("table", "folder")
     }
 
 

@@ -329,3 +329,107 @@ def test_a_declared_shape_is_checked_before_any_work(life):
     assert [call for call in step.calls if call.startswith("verify-")] == [
         f"verify-{node.identity.replace('/', '--')}"
     ]
+
+
+# --- a kept object declared another kind ----------------------------------------------
+
+
+def redeclare(life, short: str, kind: str) -> None:
+    """Declare ``short`` a View, keeping its Prohibit rebuild, or a pointer."""
+
+    from test_build_impact_lifecycle_cycle import PROTECTED, echo, warehouse_view
+
+    node = NODES[short]
+    guard = "\nProhibit rebuild: true\n*/" if short in PROTECTED else "\n*/"
+    read = {"Guard": "Sales.P1", "WGuard": "Sales.WSum", "B": "Sales.A"}[short]
+    if kind == "pointer":
+        life.edit(node.path, None)
+        life.edit(
+            f"{SALES}/shortcuts.py",
+            echo() + f"\n{node.name.replace('.', '__')} = Shortcut(\n"
+            '    shortcut_type="table",\n'
+            '    target_type="logical",\n'
+            f'    target="{REPORTING}/Sales.WSum",\n'
+            ")\n",
+        )
+    elif node.target == "Reporting_WH":
+        life.edit(node.path, warehouse_view(node.name, read).replace("\n*/", guard, 1))
+    else:
+        life.edit(node.path, None)
+        life.edit(
+            f"{SALES}/Tables/{node.name}.sql",
+            spark_view(node.name, read).replace("\n*/", guard, 1),
+        )
+
+
+#: Kept, then declared another kind: (object, its new kind, directives, mirrored).
+REDECLARED = {
+    "Prohibit rebuild Table as a Spark View": ("Guard", "View", {}, False),
+    "the same, under no_impact": (
+        "Guard",
+        "View",
+        {"no_impact": ["Sales.Guard"]},
+        False,
+    ),
+    "Prohibit rebuild Warehouse Table as a View": ("WGuard", "View", {}, False),
+    "no_rebuild Table as a Spark View": (
+        "B",
+        "View",
+        {"no_rebuild": ["Sales.B"]},
+        False,
+    ),
+    "no_rebuild Table as a pointer": (
+        "B",
+        "pointer",
+        {"no_rebuild": ["Sales.B"], "no_impact": ["Sales.B"]},
+        False,
+    ),
+    "Prohibit rebuild mirror as a View": ("Guard", "View", {}, True),
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("case", list(REDECLARED))
+def test_a_kept_object_declared_another_kind_is_refused(life, case):
+    """Its data would be kept under a definition that cannot hold it: refused
+    before any work, nothing changed, naming rebuild. A mirror is judged by
+    its Registry row, copied from production, so it is refused as
+    production's would be (R4)."""
+
+    from test_build_policy_lifecycle_cycle import borrow
+
+    short, kind, directives, mirrored = REDECLARED[case]
+    if mirrored:
+        borrow(life, short)
+    redeclare(life, short, kind)
+    before = snapshot(life)
+    for dry_run in (True, False):
+        step = life.build(dry_run=dry_run, **directives)
+        message = str(step.error)
+        assert "cannot keep their data" in message, message
+        assert f"now declared a {kind}" in message, message
+        assert NODES[short].identity in message, message
+        assert "name it in rebuild" in message, message
+        assert not step.calls, step.calls
+    assert snapshot(life) == before
+
+
+@weaver_test()
+def test_a_protected_object_declared_another_kind_is_rebuilt_when_named(life):
+    """rebuild resets it, asking first, and its readers with it."""
+
+    redeclare(life, "Guard", "View")
+    step = life.build(rebuild=[name("Guard")], answer=True)
+    assert step.error is None and step.result.succeeded, step.error
+    assert step.asked == [(NODES["Guard"].identity,)]
+    assert shorts(step.selection.selected_for_drop) == {"Guard", "P3"}
+    assert life.content(NODES["P3"].target, "tables", name("P3")) == "empty"
+
+
+@weaver_test()
+def test_an_object_nothing_keeps_declared_another_kind_is_rebuilt(life):
+    redeclare(life, "B", "View")
+    step = life.build(answer=False)
+    assert step.error is None and step.result.succeeded, step.error
+    assert not step.asked
+    assert shorts(step.selection.selected_for_drop) == {"B", "C"}

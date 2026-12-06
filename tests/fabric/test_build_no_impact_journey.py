@@ -23,8 +23,8 @@ table's reader is a View. Then, in sequence:
     refused     both change a declared column's type, kept: Fabric's shape
                 check refuses before any work, naming the column, and nothing
                 changes
-    kind        the Warehouse table is declared a View under no_impact: its
-                Registry row records a Table, so the Build is refused before
+    kind        the Warehouse table, kept by no_rebuild, is declared a View:
+                it is installed as a Table, so the Build is refused before
                 any work, and nothing changes
     both        both are named in rebuild and no_impact: each is rebuilt and
                 emptied, keeps its build date, and its readers are not touched
@@ -454,8 +454,8 @@ def journey(
         found["refused_error"] = error
     found["refused"] = estate.observe()
 
-    # Kind: the Warehouse table is declared a View; its Registry row records a
-    # Table, so no_impact is refused before any work.
+    # Kind: the Warehouse table, kept by no_rebuild, is declared a View; it is
+    # installed as a Table, so the Build is refused before any work.
     write_repository(root, exclusions=True, view_revised=True, house_view=True)
     try:
         found["kind_build"] = estate.build(root, **KEEP)
@@ -629,19 +629,18 @@ def test_a_shape_change_is_refused_and_changes_nothing(journey):
 
 
 @weaver_test(integration=True)
-def test_a_registry_row_that_disagrees_with_the_declared_kind_is_refused(journey):
-    """The Warehouse table's Registry row records a Table and its document now
-    declares a View: no_impact is refused before any work, and nothing
-    changes, the table's rows and object included."""
+def test_a_kept_table_declared_another_kind_is_refused(journey):
+    """The Warehouse table is kept by no_rebuild, installed as a Table, and its
+    document now declares a View: the Build is refused before any work, and
+    nothing changes, the table's rows and object included."""
 
     build, error = journey["kind_build"], journey["kind_error"]
     message = str(error) if error is not None else repr(build)
     assert error is not None or not build.succeeded
-    assert "registry type and declared type mismatch, cannot use no-impact" in message
+    assert "cannot keep their data" in message, message
     assert f"{SCHEMA}.House" in message, message
-    assert "the Registry records a Table (Data)" in message, message
-    assert "the document declares a View (Data)" in message, message
-    assert "use rebuild" in message, message
+    assert "installed as a Table or Folder and now declared a View" in message
+    assert "name it in rebuild" in message, message
     before, after = journey["refused"], journey["kind"]
     assert after == before
 

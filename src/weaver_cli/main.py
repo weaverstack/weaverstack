@@ -494,7 +494,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         help="Project folder. Defaults to the current directory.",
     )
-    check.add_argument("--json", action="store_true", help="Emit the result as JSON.")
+    check.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit the result and the parsed project as JSON.",
+    )
     add_non_interactive(check)
     check.set_defaults(handler=handle_check)
 
@@ -2894,7 +2898,11 @@ def _check_once(args: argparse.Namespace) -> int:
     if args.json:
         print(
             json.dumps(
-                {"status": "succeeded", "project_folder": result.project_folder},
+                {
+                    "status": "succeeded",
+                    "project_folder": result.project_folder,
+                    "project": result.project,
+                },
                 indent=2,
             )
         )

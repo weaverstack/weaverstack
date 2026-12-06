@@ -56,15 +56,91 @@ def test_check_command_declares_no_fabric_resources_and_renders_success(
 
 
 @weaver_test()
-def test_check_json_returns_the_project_folder(tmp_path, capsys):
+def test_check_json_returns_the_project_folder_and_the_parsed_project(tmp_path, capsys):
     root = _project(tmp_path / "project")
     args = build_parser().parse_args(["check", str(root), "--json"])
 
     assert handle_check(args) == 0
-    assert json.loads(capsys.readouterr().out) == {
-        "status": "succeeded",
-        "project_folder": root.as_posix(),
-    }
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "succeeded"
+    assert payload["project_folder"] == root.as_posix()
+    assert payload["project"] == check(root).project
+
+
+# --- the parsed project -------------------------------------------------------
+
+
+def _documents(root: Path) -> dict[str, dict]:
+    return {each["id"]: each for each in check(root).project["documents"]}
+
+
+@weaver_test()
+def test_the_project_lists_each_document_with_its_declaration(tmp_path):
+    customer = _documents(_project(tmp_path / "project"))[
+        "Lakehouse/Raw/Tables/DWG.Customer"
+    ]
+
+    assert customer["path"] == TABLE
+    assert (customer["kind"], customer["language"]) == ("Table", "python")
+    assert customer["primary_key"] == ["CustomerId"]
+    assert [(c["name"], c["type"]) for c in customer["schema"]] == [
+        ("CustomerId", "integer"),
+        ("CustomerName", "string"),
+        ("IsActive", "boolean"),
+    ]
+    assert customer["sql"] is None
+
+
+@weaver_test()
+def test_a_view_is_its_one_query(tmp_path):
+    view = _documents(_project(tmp_path / "project"))[
+        "Lakehouse/Raw/Tables/DWG.ActiveCustomer"
+    ]
+
+    assert view["sql"]["setup"] == []
+    [query] = view["sql"]["queries"]
+    assert (
+        query.split()
+        == "select CustomerId, CustomerName from DWG.Customer where IsActive = true".split()
+    )
+
+
+@weaver_test()
+def test_a_test_is_its_setup_then_its_expected_and_actual_queries(tmp_path):
+    root = _project(tmp_path / "project")
+    tests = root / "Lakehouse" / "Raw" / "tests"
+    tests.mkdir()
+    (tests / "DWG.ActiveCount.sql").write_text(
+        "/*\nTest ID: DWG.ActiveCount\n\nDescription: The summary counts the active "
+        "customers.\n*/\n"
+        "create or replace temporary view active as\n"
+        "select * from DWG.Customer where IsActive = true;\n"
+        "select count(*) as CustomerCount from active;\n"
+        "select CustomerCount from DWG.ActiveCustomerSummary;\n",
+        encoding="utf-8",
+    )
+
+    sql = _documents(root)["Lakehouse/Raw/DWG.ActiveCount"]["sql"]
+
+    assert [each.split()[:4] for each in sql["setup"]] == [
+        ["create", "or", "replace", "temporary"]
+    ]
+    assert [each.split()[-1] for each in sql["queries"]] == [
+        "active",
+        "DWG.ActiveCustomerSummary",
+    ]
+
+
+@weaver_test()
+def test_the_project_lists_the_dependencies_between_documents(tmp_path):
+    edges = check(_project(tmp_path / "project")).project["dependencies"]
+
+    assert {
+        "consumer": "Lakehouse/Raw/Tables/DWG.ActiveCustomerSummary",
+        "producer": "Lakehouse/Raw/Tables/DWG.ActiveCustomer",
+        "reference": "DWG.ActiveCustomer",
+        "resolution": "native",
+    } in edges
 
 
 @weaver_test()

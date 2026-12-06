@@ -411,7 +411,7 @@ class FixtureCatalogue(Catalogue):
         on it would be reasoning about a half-built one.
         """
 
-        from weaver.build_bundle.incremental import declared_signatures
+        from weaver.build_bundle.selection import declared_signatures
 
         if isinstance(item, str):
             item = item_id(item)

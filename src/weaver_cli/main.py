@@ -599,14 +599,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     build.add_argument(
-        "--build-policy",
-        dest="build_policy",
+        "--build-selection",
+        dest="build_selection",
         metavar="FILE",
         help=(
             "YAML file with rebuild, no_rebuild and no_impact lists of names, "
             "meaning what --rebuild, --no-rebuild and --no-impact mean. They "
             "combine with the flags and apply in full each time the file is "
-            "given. Keep no_impact in the policy until a Build with it has "
+            "given. Keep no_impact in the file until a Build with it has "
             "succeeded."
         ),
     )
@@ -614,7 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes",
         action="store_true",
         help=(
-            "Rebuild the Prohibit rebuild objects --rebuild or a build policy "
+            "Rebuild the Prohibit rebuild objects --rebuild or a build selection "
             "names, without asking."
         ),
     )
@@ -2671,7 +2671,7 @@ def _build_once(args: argparse.Namespace) -> int:
                 rebuild=getattr(args, "rebuild", None),
                 no_rebuild=getattr(args, "no_rebuild", None),
                 no_impact=getattr(args, "no_impact", None),
-                build_policy=getattr(args, "build_policy", None),
+                build_selection=getattr(args, "build_selection", None),
                 confirm=lambda objects: _confirm_overrides(args, objects),
                 session=opened,
                 **_command_context(workspace),

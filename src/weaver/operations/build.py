@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..build_bundle.execution_plan import execute_bundle
-from ..build_bundle.incremental import BuildSelection
 from ..build_bundle.preview import BuildPreview, plan_frame
+from ..build_bundle.selection import BuildSelection
 from ..dry_run import DryRunText
 from ..errors import BuildError, CommandError
 from ..locations import Location
@@ -111,7 +111,7 @@ def build(
     rebuild: str | Sequence[str] | None = None,
     no_rebuild: str | Sequence[str] | None = None,
     no_impact: str | Sequence[str] | None = None,
-    build_policy=None,
+    build_selection=None,
     confirm=None,
     session=None,
 ) -> BuildResult:
@@ -140,10 +140,10 @@ def build(
     their new definitions still apply, as Prohibit rebuild does, for this
     Build; naming an object in both is refused. ``no_impact`` says their change
     goes no further: nothing below them is rebuilt, and their build dates stay.
-    AGENTS.md, Build selection, has the rules. ``build_policy`` is a YAML file,
-    or the mapping it holds, with ``rebuild``, ``no_rebuild`` and ``no_impact``
-    lists. They combine with the keywords, and apply in full every time they
-    are given.
+    AGENTS.md, Build selection, has the rules. ``build_selection`` is a YAML
+    file, or the mapping it holds, with ``rebuild``, ``no_rebuild`` and
+    ``no_impact`` lists. They combine with the keywords, and apply in full
+    every time they are given.
 
     ``confirm`` is asked, with the Prohibit rebuild objects ``rebuild``
     overrides, before anything is installed or a bundle is written; a false
@@ -161,13 +161,13 @@ def build(
         raise CommandError("dry_run and bundle_only cannot be combined")
     if bundle_path is not None and not bundle_only:
         raise CommandError("bundle_path requires bundle_only=True")
-    from ..build_bundle.policy import BuildRequest
+    from ..build_bundle.directives import BuildRequest
 
     request = BuildRequest.of(
         rebuild=rebuild,
         no_rebuild=no_rebuild,
         no_impact=no_impact,
-        build_policy=build_policy,
+        build_selection=build_selection,
     )
 
     resolved_workspace = operation_workspace(
@@ -279,11 +279,11 @@ def _resolve(request, repository, bindings, *, catalogued):
     object, are refused here.
     """
 
-    from ..build_bundle.policy import resolve
+    from ..build_bundle.directives import resolve
 
     if not request.empty and not catalogued:
         raise CommandError(
-            "--rebuild, --no-rebuild, --no-impact and a build policy need a Weaver "
+            "--rebuild, --no-rebuild, --no-impact and a build selection need a Weaver "
             "catalogue. A Build without one deploys every selected semantic model"
         )
     return resolve(request, repository=repository, by_item=bindings.by_item)
@@ -642,7 +642,7 @@ def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
             "dependency impacts",
             set(selection.impact.impacted_descendants) - set(selection.impact.imported),
         ),
-        ("prohibited", selection.prohibited),
+        ("kept", selection.kept),
         ("Prohibit rebuild overridden", selection.overridden),
         ("selected for build", selection.selected_for_build),
         ("selected for removal", selection.selected_for_drop),

@@ -161,7 +161,7 @@ def test_a_changed_prohibit_rebuild_object_is_kept_pending_and_re_registered(
     mapping = result.to_mapping()
     identity = "Lakehouse/Sales/Tables/DWG.Customer"
     obj = next(o for o in mapping["objects"] if o["identity"] == identity)
-    assert obj["classification"] == "prohibited"
+    assert obj["classification"] == "kept"
     assert obj["selected_for_build"] and not obj["selected_for_drop"]
     assert identity not in mapping["certification"]["withdraw_before_work"]
     assert identity in mapping["certification"]["date_before_work"]

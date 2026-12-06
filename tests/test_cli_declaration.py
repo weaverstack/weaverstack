@@ -335,7 +335,7 @@ def test_build_completion_distinguishes_installation_from_a_prepared_bundle(caps
     identity = parse_installed_identity("Lakehouse/Sales/Tables/Sales.Customer")
     selection = BuildSelection(
         Impact(new=(identity,), changed=(), impacted_descendants=()),
-        prohibited=(),
+        kept=(),
         selected_for_drop=(identity,),
         selected_for_build=(identity,),
     )

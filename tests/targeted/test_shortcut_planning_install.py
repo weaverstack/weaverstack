@@ -31,7 +31,7 @@ from factories import (
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle import plan_item_build
-from weaver.build_bundle.incremental import (
+from weaver.build_bundle.selection import (
     declared_signatures,
     select_build,
     stale_through_shortcuts,
@@ -828,7 +828,7 @@ def test_a_changed_schema_shortcut_does_not_walk_the_graph(tmp_path):
 
     from factories import _write, physical_schema_shortcut, schema_document
 
-    from weaver.build_bundle.incremental import determine_impact
+    from weaver.build_bundle.selection import determine_impact
     from weaver.declaration.repository import parse_item_repository
     from weaver.locations import Location
 

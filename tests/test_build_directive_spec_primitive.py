@@ -17,7 +17,7 @@ changed or an ancestor's change reaches it, and what names it. Right of the
 arrow are the effects: what happens to X, whether its reader ``R`` is
 impacted, whether X's build date moves, X's LoadStatus, whether its data is
 kept, and whether ``rebuild`` asks first. Each row runs
-:func:`weaver.build_bundle.incremental.select_build` over ``A`` → ``X`` →
+:func:`weaver.build_bundle.selection.select_build` over ``A`` → ``X`` →
 ``R`` and reads every effect off the selection and the run state the planner
 establishes from it.
 """
@@ -40,8 +40,7 @@ from targeted.factories import (
     target_inventory,
 )
 
-from weaver.build_bundle.incremental import declared_signatures, select_build
-from weaver.build_bundle.policy import (
+from weaver.build_bundle.directives import (
     NO_IMPACT,
     NO_REBUILD,
     REBUILD,
@@ -52,6 +51,7 @@ from weaver.build_bundle.runtime_tables import (
     runtime_state_establishment,
     view_state_establishment,
 )
+from weaver.build_bundle.selection import declared_signatures, select_build
 from weaver.catalogue.tables import BOOKMARK, LOAD_STATUS
 from weaver.errors import BuildError
 
@@ -423,7 +423,7 @@ def observed(estate: Estate, case: Case, *, x_row=True) -> Effects:
         outcome = BUILT
     elif x in selection.materialised:
         outcome = COPIED
-    elif x in selection.prohibited:
+    elif x in selection.kept:
         outcome = KEPT
     elif x in built:
         outcome = FRESH if kind in MIRRORS else REBUILT

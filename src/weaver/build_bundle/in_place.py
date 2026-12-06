@@ -5,7 +5,7 @@ An installed object that is altered with its data kept, by Prohibit rebuild or
 a mirror is first copied in. Its load procedure or module, owned validations,
 Registry row and catalogue entries move to its document, and it is set to
 load. Nothing drops or creates it.
-:func:`~weaver.build_bundle.incremental.outcome` decides that.
+:func:`~weaver.build_bundle.selection.outcome` decides that.
 
 Weaver never infers what kind of edit was made (R6), so the only refusals
 compare something declared, before any work:
@@ -75,8 +75,8 @@ _DICTIONARY_SHAPE = (
 def kept_by(repository, identity, directives) -> str:
     """What keeps ``identity``'s data, as a person reads it."""
 
-    from .incremental import prohibits_rebuild
-    from .policy import NO_REBUILD
+    from .directives import NO_REBUILD
+    from .selection import prohibits_rebuild
 
     if prohibits_rebuild(repository, identity):
         return "kept by Prohibit rebuild"

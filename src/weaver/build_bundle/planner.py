@@ -66,12 +66,6 @@ from .executors.sql_endpoint_refresh import (
     START_TABLES_EXECUTOR,
 )
 from .executors.sql_endpoint_refresh import CONTRACTS as ENDPOINT_REFRESH_CONTRACTS
-from .incremental import (
-    BuildSelection,
-    installed_as_pointer,
-    select_build,
-    stale_through_shortcuts,
-)
 from .models import OMIT_TARGET_UNBOUND, OmittedNode
 from .prune import TargetInventory, lakehouse_prune_stage, warehouse_prune_stage
 from .runtime import item_runtime_removals, item_runtime_stages
@@ -84,6 +78,12 @@ from .runtime_tables import (
     view_state_establishment,
 )
 from .schemas import lakehouse_schema_stage, warehouse_schema_stage
+from .selection import (
+    BuildSelection,
+    installed_as_pointer,
+    select_build,
+    stale_through_shortcuts,
+)
 from .shortcuts import plan_lakehouse_shortcuts, plan_warehouse_shortcuts
 from .stages import PlannedStage, enumerate_stages, merge_layer_stages
 from .targets import BoundTarget, ItemBindings, WarehouseBinding
@@ -107,7 +107,7 @@ def generate_item_build_bundle(
     """Plan a Build of ``bindings`` as a sealed bundle.
 
     ``directives`` are the Build's ``rebuild``, ``no_rebuild`` and
-    ``no_impact`` instructions, from flags and a build policy, resolved
+    ``no_impact`` instructions, from flags and a build selection, resolved
     against the selected items before any work. The plan freezes them.
     """
 
@@ -438,7 +438,7 @@ def generate_item_build_bundle(
         if identity not in certifiable_ids
     )
     from ..mutation.models import MutationPlan, PhysicalScope
-    from .incremental import _physical_types
+    from .selection import _physical_types
 
     table_shapes = {}
     import json
@@ -1145,11 +1145,11 @@ def kept_effects(
     """
 
     from ..dry_run import KEPT, PROHIBIT_REBUILD
-    from .incremental import prohibits_rebuild
-    from .policy import NO_REBUILD
+    from .directives import NO_REBUILD
+    from .selection import prohibits_rebuild
 
     effects = []
-    for identity in selection.prohibited:
+    for identity in selection.kept:
         target = target_by_item.get(identity.item)
         if target is None:
             continue

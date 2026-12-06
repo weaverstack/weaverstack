@@ -20,7 +20,7 @@ def materialisable(repository, registered, selected, mirrored) -> set:
 
     A mirror is what its Registry row, copied from the source workspace, says
     it is, as production's would; with no row, what its document declares.
-    :func:`~weaver.build_bundle.incremental.outcome` decides which are copied
+    :func:`~weaver.build_bundle.selection.outcome` decides which are copied
     in: what production would keep (R4).
     """
 

@@ -597,7 +597,7 @@ suite deleted files through the store directly and looked like it was testing
 
 ## Build selection
 
-`weaver.build_bundle.incremental.select_build` decides what a Build drops,
+`weaver.build_bundle.selection.select_build` decides what a Build drops,
 rebuilds, keeps and copies in. It works to the definitions and rules below,
 and everything else in this section derives from them. Where code, a test or
 a docstring disagrees, the rules win.
@@ -682,7 +682,7 @@ requested object no impact reaches and `no_impact` names is set aside
 table below. Whether keeping it keeps data is judged by what is installed: a
 Table or Folder holding its own rows, or a mirror. `select_build` only groups
 the results, which everything downstream reads (`BuildSelection`:
-`prohibited`, `materialised`, `kept_data`, `overridden`, `deregistered`, and
+`kept`, `materialised`, `kept_data`, `overridden`, `deregistered`, and
 the two date records below, `dated_before_work` and `date_kept_on_insert`). `tests/test_build_directive_spec_primitive.py` is the same
 table, row for row.
 
@@ -719,7 +719,7 @@ ignored, whether or not X's own definition also changed.
 
 | Kind | Rebuilt | Altered, data kept |
 |---|---|---|
-| Table, Folder | dropped and created empty, Pending with the Bookmark reset, filled by the next load | rows, files, Delta history and Bookmark kept; never dropped or created; procedures, modules, validations, Registry row and descriptions move; Pending (`prohibited`) |
+| Table, Folder | dropped and created empty, Pending with the Bookmark reset, filled by the next load | rows, files, Delta history and Bookmark kept; never dropped or created; procedures, modules, validations, Registry row and descriptions move; Pending (`kept`) |
 | View, shortcut, `lib/` helper | recreated or repointed with the new definition; a reached pointer is refreshed over its address | the same as rebuilt: nothing to keep |
 | Mirror (dev) | built fresh, with no copy | copied in from the source workspace (SHALLOW CLONE, Folder copy or CTAS), then as a kept Table (`materialised`) |
 | New object | built normally; the directives have nothing to act on | |
@@ -801,18 +801,18 @@ selected items as
 Load `--name` does (`weaver.selection.matching_objects`), and a helper by its
 path in its item, `lib/dates.py`, or with the item,
 `Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any
-work. `--build-policy` (`build_bundle.policy`) is the same lists written in a
-YAML file. They combine with the flags and apply in full each time they are
-given. `resolve` turns them into `BuildDirectives` before preflight, Spark or any
-Power BI item, so the directive refusals, a contradiction and a pattern naming
-nothing, come first. The kind and shape refusals need the installed state, the
-catalogue and the target inventory, so they run during planning, as shape
-checks always have: after preflight, Spark and Power BI item creation, so a
-refused Build can leave a newly created, empty Power BI item behind, but before
-any work on an existing object. The plan's Build envelope freezes the
-directives, so a bundle-only Build carries its decisions to install.
-Keep a `no_impact` instruction or policy in force until a Build with it has
-succeeded. The first load after a comparison change to a kept table
+work. `--build-selection` (`build_bundle.directives`) names a build selection,
+the same lists written in a YAML file. They combine with the flags and apply in
+full each time they are given. `resolve` turns them into `BuildDirectives`
+before preflight, Spark or any Power BI item, so the directive refusals, a
+contradiction and a pattern naming nothing, come first. The kind and shape
+refusals need the installed state, the catalogue and the target inventory, so
+they run during planning, as shape checks always have: after preflight, Spark
+and Power BI item creation, so a refused Build can leave a newly created, empty
+Power BI item behind, but before any work on an existing object. The plan's
+Build envelope freezes the directives, so a bundle-only Build carries its
+decisions to install. Keep a `no_impact` instruction or build selection in
+force until a Build with it has succeeded. The first load after a comparison change to a kept table
 re-signs every row; where that breaches the update stability gate, run that one load with
 `--ignore-stability-threshold`.
 

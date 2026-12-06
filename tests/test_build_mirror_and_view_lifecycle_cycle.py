@@ -35,7 +35,7 @@ from test_build_impact_lifecycle_cycle import (
     snapshot,
     spark_view,
 )
-from test_build_policy_lifecycle_cycle import borrow, describe, name
+from test_build_selection_lifecycle_cycle import borrow, describe, name
 
 
 @pytest.fixture(scope="module")
@@ -300,7 +300,7 @@ def test_a_reached_prohibit_rebuild_table_in_a_narrowed_build_settles(life):
     change(life, "P1")
     step = life.build(items=[SALES])
     assert step.error is None and step.result.succeeded, step.error
-    assert shorts(step.selection.prohibited) == {"Guard"}
+    assert shorts(step.selection.kept) == {"Guard"}
     assert shorts(step.selection.selected_for_drop) == {"P1", "P3"}
     life.load()
     assert_settled(life)
@@ -317,7 +317,7 @@ def test_a_narrowed_rebuild_reaches_the_other_item_in_the_next_build(life):
     after = life.build()
     assert after.error is None and after.result.succeeded, after.error
     assert {"WSum", "WLive", "WTail"} <= shorts(after.selection.selected_for_drop)
-    assert shorts(after.selection.prohibited) == {"WGuard"}
+    assert shorts(after.selection.kept) == {"WGuard"}
     assert "Portable" in shorts(after.selection.selected_for_build)
     life.load()
     assert_settled(life)

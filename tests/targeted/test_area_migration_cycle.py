@@ -167,7 +167,7 @@ def test_the_moved_source_keeps_its_structural_signature(estate, tmp_path):
     and the authored path is in neither. That is what the claim above rests on.
     """
 
-    from weaver.build_bundle.incremental import declared_signatures
+    from weaver.build_bundle.selection import declared_signatures
 
     table = WeaverDocumentId.parse(TABLE)
     settled = installed_catalogue(estate)

@@ -439,13 +439,13 @@ CASES = [
 ]
 
 
-def build_policy(tmp_path, case: Case) -> str:
+def selection_file(tmp_path, case: Case) -> str:
     lines = []
     for kind, names in (("rebuild", case.rebuild), ("no_impact", case.no_impact)):
         if names:
             lines.append(f"{kind}:")
             lines.extend(f"  - '{name}'" for name in names)
-    path = tmp_path / "policy.yml"
+    path = tmp_path / "selection.yml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(path)
 
@@ -571,7 +571,7 @@ def arguments(case: Case) -> list[str]:
 
 @weaver_test()
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
-@pytest.mark.parametrize("route", ["api", "cli", "policy"])
+@pytest.mark.parametrize("route", ["api", "cli", "selection"])
 def test_a_name_reaches_exactly_the_objects_it_names(
     settled, tmp_path, monkeypatch, case, route
 ):
@@ -588,7 +588,7 @@ def test_a_name_reaches_exactly_the_objects_it_names(
     else:
         step = life.build(
             items=case.items,
-            cli=["--build-policy", build_policy(tmp_path, case), "--yes"],
+            cli=["--build-selection", selection_file(tmp_path, case), "--yes"],
         )
 
     if case.refused:
@@ -598,9 +598,9 @@ def test_a_name_reaches_exactly_the_objects_it_names(
         else:
             assert step.cli["code"] != 0, step.cli
             said = step.cli["stderr"] + step.cli["stdout"]
-        # A build policy's entry is named for the file, not the flag.
-        said = said.replace("rebuild in build policy", "--rebuild")
-        said = said.replace("no_impact in build policy", "--no-impact")
+        # A build selection's entry is named for the file, not the flag.
+        said = said.replace("rebuild in build selection", "--rebuild")
+        said = said.replace("no_impact in build selection", "--no-impact")
         for fragment in case.refused:
             assert fragment in said, (fragment, said)
         assert_untouched(life, before, step)

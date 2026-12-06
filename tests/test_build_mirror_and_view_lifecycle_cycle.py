@@ -210,6 +210,22 @@ def test_a_rewired_view_or_pointer_follows_its_new_source(life, subject):
 
 
 @weaver_test()
+def test_a_pointer_repointed_at_a_newer_source_impacts_its_readers(life):
+    """``Solo`` was rebuilt after ``Portable`` was built. Repointed at it under
+    no_impact, ``Portable`` is older than its new source, so freshness makes it
+    a root: its readers are impacted and its date moves."""
+
+    first = life.build(rebuild=[name("Solo")])
+    assert first.error is None and first.result.succeeded, first.error
+    rewire(life, "Portable")
+    step = life.build(no_impact=[name("Portable")])
+    assert step.error is None and step.result.succeeded, step.error
+    assert {"Portable", *REWIRED["Portable"]} <= shorts(step.selection.impact.impacted)
+    assert "Portable" not in shorts(step.selection.kept_date)
+    assert_settled(life)
+
+
+@weaver_test()
 @pytest.mark.parametrize("table, below", [("Base", "Recent"), ("A", "Portable")])
 def test_an_unchanged_view_or_pointer_below_a_no_impact_table_is_untouched(
     life, table, below

@@ -621,9 +621,10 @@ a docstring disagrees, the rules win.
 - To **materialise** a mirror is to bring it into the workspace identically to
   its source, data and properties alike: a copy, not a load.
 - The **impact record** is the Registry `build_datetime`, where a Build records
-  that an object was impacted. It is inserted only, never updated
-  (`catalogue.render`), and read only to carry change downstream: across items
-  through shortcuts (`stale_through_shortcuts`) and in load health.
+  that an object was impacted. Publication writes it only when it inserts a
+  row (`catalogue.render`); a kept object's is set before any work (below). It
+  is read only to carry change downstream: across items through shortcuts
+  (`stale_through_shortcuts`) and in load health.
 
 **Rules.**
 
@@ -675,13 +676,16 @@ impacted, nearest root first, so each records the root it came from
 (`Impact.origins`), which the dry run gives as its reason
 (`BuildSelection.cause`). Nothing in between stops impact. A changed or
 requested object no impact reaches and `no_impact` names is set aside
-(`Impact.set_aside`).
+(`Impact.set_aside`): that answers question 2, and its date is kept
+(`BuildSelection.kept_date`).
 
-`outcome` then decides each touched object once, by the truth table below,
-and `select_build` only groups the results, which everything downstream reads
-(`BuildSelection`: `prohibited`, `materialised`, `kept_data`, `kept_date`,
-`overridden`, `deregistered`). `tests/test_build_directive_spec_primitive.py`
-is the same table, row for row.
+`outcome` then answers question 1 for each touched object, once, by the truth
+table below. Whether keeping it keeps data is judged by what is installed: a
+Table or Folder holding its own rows, or a mirror. `select_build` only groups
+the results, which everything downstream reads (`BuildSelection`:
+`prohibited`, `materialised`, `kept_data`, `kept_date`, `overridden`,
+`deregistered`). `tests/test_build_directive_spec_primitive.py` is the same
+table, row for row.
 
 *1. X's own definition changed, and no other change reaches it.*
 
@@ -721,13 +725,30 @@ ignored, whether or not X's own definition also changed.
 | Mirror (dev) | built fresh, with no copy | copied in from the source workspace (SHALLOW CLONE, Folder copy or CTAS), then as a kept Table (`materialised`) |
 | New object | built normally; the directives have nothing to act on | |
 
-A mirror follows production (R4): what production keeps, dev copies in; what
-production resets, dev builds fresh. A mirror copied in or built fresh stops
-being borrowed (`deregistered`). Below an object whose change goes no further
-nothing is reached, so an unchanged View or shortcut there is not recreated.
-A kept build date is decertified like any other, so a failed Build never
-leaves it certified, and publication inserts its previous value again
-(`BuildSelection.kept_date`), as a catalogue fork copies a row.
+A mirror follows production (R4): what production keeps, dev copies in and
+sets to load, with or without `no_impact`; what production resets, dev builds
+fresh. A mirror copied in or built fresh stops being borrowed
+(`deregistered`). Below an object whose change goes no further nothing is
+reached, so an unchanged View or shortcut there is not recreated.
+
+**What a Build records, and when.** A Build records its decisions in its first
+catalogue step, before any physical work, so a failed Build cannot lose them.
+
+- *Question 1.* Only what the Build drops loses its Registry row there; it is
+  certified again when publication inserts its row. What the Build keeps is
+  never dropped, so it stays certified, and publication moves its row to its
+  document at the end. A kept object whose own definition changed keeps its
+  old signature through a failed Build, so a retry with the same directives
+  redoes it.
+- *Question 2.* A kept object whose change goes further takes this Build's
+  date in that first step, so its readers in other items see it through their
+  shortcuts. A kept object under `no_impact` keeps its date untouched. A
+  dropped object gets its date when publication inserts its row: this Build's,
+  or under `no_impact` its previous one, as a catalogue fork copies a row.
+- *Accepted.* A dropped `no_impact` object whose Build fails after the drop
+  loses its kept date, and a kept object with no Registry row has none to
+  keep: either gets a new date, which errs towards rebuilding more. A failed
+  Build is reported by its own error.
 
 **Refusals, before any work, nothing changed.**
 
@@ -740,12 +761,12 @@ leaves it certified, and publication inserts its previous value again
   every other action waits on (`verify_stage`, `VERIFIED`). For a mirror the
   check reads its source, the copy that would be brought in. A shape Weaver
   has no record of, and a shape a query infers, are not checked (R6).
-- An object whose own change `no_impact` sets aside and that `rebuild` does
-  not name, when its Registry row is missing, or records another kind than
-  the document declares or than is installed; for a mirror, the document and
-  the Registry only (`refuse_ineligible`). Use `rebuild` for a real change of
-  kind; to recover a row, mark the object Prohibit rebuild and run an
-  ordinary Build.
+- An object altered with its data kept whose document no longer declares a
+  Table or Folder, such as a Table redeclared as a View: it is installed as
+  one, so use `rebuild` (`refuse_shape_changes`). A mirror is what its
+  Registry row, copied from the source workspace, records
+  (`materialisable`), so it meets the check production would. A missing
+  Registry row is not refused.
 
 A plan that drops the data of an object it keeps fails before any work
 (`refuse_data_loss`): a defect in Weaver, never a plan to carry out.
@@ -765,8 +786,10 @@ nothing: it is still deployed, keeping its build date, and changes none of its
 importers; a path through it from another changed helper still does.
 
 Freshness (`stale_through_shortcuts`) makes a pointer older than its source,
-and a reader older than its pointer, a root. Behind `Warehouse/_weaver` the
-source comparison is skipped, because a fork records its own time.
+and a reader older than its pointer, a root. A pointer repointed under
+`no_impact` at a source dated after it is such a root, so its readers are
+impacted. Behind `Warehouse/_weaver` the source comparison is skipped,
+because a fork records its own time.
 
 `rebuild`, `no_rebuild` and `no_impact` match `Schema.Object` names in the
 selected items as
@@ -775,8 +798,9 @@ path in its item, `lib/dates.py`, or with the item,
 `Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any
 work. `--build-policy` (`build_bundle.policy`) is the same lists written in a
 YAML file. They combine with the flags and apply in full each time they are
-given. `resolve` turns them into `BuildDirectives`, which the plan's Build
-envelope freezes, so a bundle-only Build carries its decisions to install.
+given. `resolve` turns them into `BuildDirectives` before preflight, Spark or any
+Power BI item, so every directive refusal comes first; the plan's Build
+envelope freezes them, so a bundle-only Build carries its decisions to install.
 Keep a `no_impact` instruction or policy in force until a Build with it has
 succeeded. The first load after a comparison change to a kept table
 re-signs every row; where that breaches the update stability gate, run that one load with
@@ -849,7 +873,7 @@ satisfied by the target and adds no edge. The edges are the real physical
 dependencies:
 
 ```text
-decertify → reset runtime state → every physical root
+decertify and date → reset runtime state → every physical root
 schema ─→ table ─→ dependent view          drop consumer ─→ drop producer ─→ rebuild
 shortcut create ─→ readiness ─→ consumer   source object ─→ shortcut create
 read table mutations ··→ refresh start ─→ refresh await ─→ listed ─→ endpoint readers
@@ -1121,8 +1145,11 @@ Enforceable as the corresponding code lands:
   Nothing target-local stands in for the catalogue, so there is no fixed point.
 - **The central catalogue is authoritative.** No target-local catalogue, no
   target-local runtime, no target-local logging authority.
-- **Certification is per object.** Before a rebuild, the selected objects and
-  their descendants stop being certified. Each returns only after it builds.
+- **Certification is per object.** Before physical work, what the Build drops
+  stops being certified: the objects it rebuilds and the descendants their
+  impact reaches. Each returns only after it builds. What the Build keeps is
+  never dropped, so it stays certified; publication moves its row to its
+  document.
 
 ## Retiring an abstraction
 
@@ -1256,8 +1283,9 @@ missing required column, refuses the mirror before the first wipe. Anything
 else that cannot copy fails in the copy itself, one server-side
 `INSERT ... SELECT` per table.
 
-Build materialises every borrowed Table and Folder it touches (R4, Build
-selection) through ordinary DAG actions. The development destination is disposable; the source remains
+Build copies in each borrowed Table and Folder it keeps (Prohibit rebuild or
+`no_rebuild`), and builds fresh one it rebuilds (R4, Build selection), through
+ordinary DAG actions. The development destination is disposable; the source remains
 unchanged. Lakehouse Folders and Tables remove the destination shortcut through the
 shortcut API and await release of its OneLake path before materialising. Folders
 recursively copy through NotebookUtils fastcp, falling back to native cp
@@ -1268,8 +1296,8 @@ retention can invalidate those references. This is not a physical deep copy.
 Warehouse Tables drop the local wrapper View and CTAS source rows into a local
 Table, using the qualified source Warehouse in the same workspace. Views use
 ordinary definition Build. Retained bookmarks stay unchanged, and the object
-becomes Pending. Failed physical materialisation blocks catalogue
-certification. Unchanged mirrors remain borrowed; a mirror `rebuild` names is
+becomes Pending. A kept mirror's Registry row stays certified, like any kept
+object's; until the copy succeeds `_.Mirror` still records it as borrowed. Unchanged mirrors remain borrowed; a mirror `rebuild` names is
 reset as an empty local object. Materialisation uses no private staging, file
 proof receipts or recovery cutover protocol.
 

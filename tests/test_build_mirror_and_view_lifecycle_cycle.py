@@ -34,7 +34,7 @@ from test_build_impact_lifecycle_cycle import (
     snapshot,
     spark_view,
 )
-from test_build_policy_lifecycle_cycle import name
+from test_build_selection_lifecycle_cycle import name
 
 
 @pytest.fixture(scope="module")
@@ -127,7 +127,7 @@ def test_a_kept_mirrored_folder_is_copied_in_and_set_to_load(life, edit):
 def test_a_kept_mirror_whose_declared_key_changes_is_refused(life):
     """The shape checks apply to a mirror too, before any work."""
 
-    from test_build_policy_lifecycle_cycle import borrow
+    from test_build_selection_lifecycle_cycle import borrow
 
     borrow(life, "B")
     change(life, "B")
@@ -253,7 +253,7 @@ def test_a_reached_prohibit_rebuild_table_in_a_narrowed_build_settles(life):
     change(life, "P1")
     step = life.build(items=[SALES])
     assert step.error is None and step.result.succeeded, step.error
-    assert shorts(step.selection.prohibited) == {"Guard"}
+    assert shorts(step.selection.kept) == {"Guard"}
     assert shorts(step.selection.selected_for_drop) == {"P1", "P3"}
     life.load()
     assert_settled(life)
@@ -270,7 +270,7 @@ def test_a_narrowed_rebuild_reaches_the_other_item_in_the_next_build(life):
     after = life.build()
     assert after.error is None and after.result.succeeded, after.error
     assert {"WSum", "WLive", "WTail"} <= shorts(after.selection.selected_for_drop)
-    assert shorts(after.selection.prohibited) == {"WGuard"}
+    assert shorts(after.selection.kept) == {"WGuard"}
     assert "Portable" in shorts(after.selection.selected_for_build)
     life.load()
     assert_settled(life)
@@ -412,7 +412,7 @@ def test_a_kept_object_declared_another_kind_is_refused(life, case):
     its Registry row, copied from production, so it is refused as
     production's would be (R4)."""
 
-    from test_build_policy_lifecycle_cycle import borrow
+    from test_build_selection_lifecycle_cycle import borrow
 
     short, kind, directives, mirrored = REDECLARED[case]
     if mirrored:

@@ -32,7 +32,7 @@ from test_load_dag_representation import (
     _warehouse_table,
 )
 
-from weaver.build_bundle.policy import match, object_key
+from weaver.build_bundle.directives import match, object_key
 from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.errors import BuildError, LoadError
 from weaver.load_plan import load_dag

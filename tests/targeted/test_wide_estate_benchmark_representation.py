@@ -170,10 +170,10 @@ def test_an_unknown_benchmark_engine_is_refused():
 
 @weaver_test()
 def test_a_wrong_impact_is_rejected_before_benchmark_evidence(monkeypatch, tmp_path):
-    from weaver.build_bundle.incremental import Impact
+    from weaver.build_bundle.selection import Impact
 
     monkeypatch.setattr(
-        "weaver.build_bundle.incremental.determine_impact",
+        "weaver.build_bundle.selection.determine_impact",
         lambda *args, **kwargs: Impact(new=(), changed=(), impacted_descendants=()),
     )
 

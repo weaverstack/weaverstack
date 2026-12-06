@@ -10,13 +10,13 @@ definition applies, as Prohibit rebuild does, for this Build. Naming one object
 in both is refused. ``no_impact`` answers whether its own change goes further:
 its readers are not impacted and its build date stays. It does not set aside
 impact that reaches the object from a changed ancestor. AGENTS.md, Build
-selection, states the rules; :func:`~weaver.build_bundle.incremental.outcome`
+selection, states the rules; :func:`~weaver.build_bundle.selection.outcome`
 applies them.
 
 A helper is named by its path within its item, ``lib/dates.py``, or with the
 item, ``Lakehouse/Sales/lib/dates.py``.
 
-Instructions come from the command line and from a build policy file, which
+Instructions come from the command line and from a build selection file, which
 writes the same lists down. Both apply in full each time they are given.
 Resolution is pure: it reads the repository and the selected items, and the
 planner freezes its result into the plan.
@@ -41,21 +41,23 @@ FLAGS = {REBUILD: "--rebuild", NO_REBUILD: "--no-rebuild", NO_IMPACT: "--no-impa
 
 
 @dataclass(frozen=True)
-class PolicyEntry:
-    """One ``rebuild``, ``no_rebuild`` or ``no_impact`` pattern in a policy file."""
+class SelectionEntry:
+    """One ``rebuild``, ``no_rebuild`` or ``no_impact`` pattern in a build
+    selection file."""
 
     kind: str
     pattern: str
 
 
 @dataclass(frozen=True)
-class BuildPolicy:
-    """The ``rebuild``, ``no_rebuild`` and ``no_impact`` lists of a build policy file.
+class BuildSelectionFile:
+    """The ``rebuild``, ``no_rebuild`` and ``no_impact`` lists of a build
+    selection file.
 
     ``source`` says where it was read, for messages.
     """
 
-    entries: tuple[PolicyEntry, ...]
+    entries: tuple[SelectionEntry, ...]
     source: str | None = None
 
     def to_mapping(self) -> dict:
@@ -65,15 +67,16 @@ class BuildPolicy:
         }
 
 
-def read_build_policy(value) -> BuildPolicy:
-    """Read a policy from a YAML file path or from a mapping already loaded.
+def read_build_selection(value) -> BuildSelectionFile:
+    """Read a build selection file from a YAML file path, or from a mapping
+    already loaded.
 
     The file gives at least one ``rebuild``, ``no_rebuild`` or ``no_impact``
     pattern, as lists;
     anything else in it is an error.
     """
 
-    if isinstance(value, BuildPolicy):
+    if isinstance(value, BuildSelectionFile):
         return value
     source = None
     if isinstance(value, (str, Path)):
@@ -84,16 +87,18 @@ def read_build_policy(value) -> BuildPolicy:
         try:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            raise BuildError(f"build policy {source} does not exist") from None
+            raise BuildError(f"build selection {source} does not exist") from None
         except OSError as exc:
-            raise BuildError(f"build policy {source} cannot be read: {exc}") from None
+            raise BuildError(
+                f"build selection {source} cannot be read: {exc}"
+            ) from None
         try:
             value = yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise BuildError(
-                f"build policy {source} is not valid YAML: {exc}"
+                f"build selection {source} is not valid YAML: {exc}"
             ) from None
-    where = f"build policy {source}" if source else "build policy"
+    where = f"build selection {source}" if source else "build selection"
     if not isinstance(value, Mapping):
         raise BuildError(
             f"{where} must be a mapping of rebuild, no_rebuild and no_impact lists"
@@ -101,7 +106,7 @@ def read_build_policy(value) -> BuildPolicy:
     unknown = sorted(str(key) for key in value if key not in KINDS)
     if unknown:
         raise BuildError(
-            f"{where} has unknown keys: {', '.join(unknown)}. A build policy holds "
+            f"{where} has unknown keys: {', '.join(unknown)}. A build selection holds "
             "rebuild, no_rebuild and no_impact lists"
         )
     entries = []
@@ -116,10 +121,12 @@ def read_build_policy(value) -> BuildPolicy:
             if pattern in seen:
                 raise BuildError(f"{where} lists {kind} {pattern!r} twice")
             seen.add(pattern)
-            entries.append(PolicyEntry(kind, _pattern(pattern, kind=kind, where=where)))
+            entries.append(
+                SelectionEntry(kind, _pattern(pattern, kind=kind, where=where))
+            )
     if not entries:
         raise BuildError(f"{where} names nothing in rebuild, no_rebuild or no_impact")
-    return BuildPolicy(tuple(entries), source)
+    return BuildSelectionFile(tuple(entries), source)
 
 
 def _pattern(value, *, kind: str, where: str) -> str:
@@ -132,38 +139,42 @@ def _pattern(value, *, kind: str, where: str) -> str:
 
 @dataclass(frozen=True)
 class BuildRequest:
-    """Command-line instructions and an optional policy, before resolution."""
+    """Command-line instructions and an optional build selection file, before
+    resolution."""
 
     rebuild: tuple[str, ...] = ()
     no_rebuild: tuple[str, ...] = ()
     no_impact: tuple[str, ...] = ()
-    policy: BuildPolicy | None = None
+    selection_file: BuildSelectionFile | None = None
 
     def __post_init__(self) -> None:
-        """Every pattern, from the flags or the policy, is validated once, here."""
+        """Every pattern, from the flags or the build selection file, is validated
+        once, here."""
 
         from ..selection import name_patterns
 
-        policy = () if self.policy is None else self.policy.entries
+        listed = () if self.selection_file is None else self.selection_file.entries
         name_patterns(
             (
                 *self.rebuild,
                 *self.no_rebuild,
                 *self.no_impact,
-                *(entry.pattern for entry in policy),
+                *(entry.pattern for entry in listed),
             ),
             error=BuildError,
         )
 
     @classmethod
     def of(
-        cls, *, rebuild=None, no_rebuild=None, no_impact=None, build_policy=None
+        cls, *, rebuild=None, no_rebuild=None, no_impact=None, build_selection=None
     ) -> "BuildRequest":
         return cls(
             rebuild=_patterns(rebuild),
             no_rebuild=_patterns(no_rebuild),
             no_impact=_patterns(no_impact),
-            policy=None if build_policy is None else read_build_policy(build_policy),
+            selection_file=None
+            if build_selection is None
+            else read_build_selection(build_selection),
         )
 
     @property
@@ -172,7 +183,7 @@ class BuildRequest:
             not self.rebuild
             and not self.no_rebuild
             and not self.no_impact
-            and self.policy is None
+            and self.selection_file is None
         )
 
 
@@ -191,28 +202,28 @@ def _patterns(values) -> tuple[str, ...]:
 class Directive:
     """One instruction a Build acts on, with the objects it names.
 
-    ``policy`` is true when a build policy gave it, false for a command-line
-    flag or keyword.
+    ``from_selection_file`` is true when a build selection file gave it, false
+    for a command-line flag or keyword.
     """
 
     kind: str
     pattern: str
     objects: tuple[WeaverDocumentId, ...]
-    policy: bool = False
+    from_selection_file: bool = False
 
     @property
     def label(self) -> str:
         """How a person reads where the instruction came from."""
 
-        if self.policy:
-            return f"{self.kind} in build policy"
+        if self.from_selection_file:
+            return f"{self.kind} in build selection"
         return FLAGS[self.kind]
 
     def to_mapping(self) -> dict:
         return {
             "kind": self.kind,
             "pattern": self.pattern,
-            "policy": self.policy,
+            "from_selection_file": self.from_selection_file,
             "objects": [str(identity) for identity in self.objects],
         }
 
@@ -221,7 +232,7 @@ class Directive:
         return cls(
             kind=mapping["kind"],
             pattern=mapping["pattern"],
-            policy=bool(mapping.get("policy")),
+            from_selection_file=bool(mapping.get("from_selection_file")),
             objects=tuple(
                 parse_installed_identity(value) for value in mapping.get("objects", ())
             ),
@@ -298,7 +309,7 @@ class BuildDirectives:
         )
 
 
-def policy_candidates(repository, by_item) -> tuple[WeaverDocumentId, ...]:
+def directive_candidates(repository, by_item) -> tuple[WeaverDocumentId, ...]:
     """The objects the directives can name in the selected items.
 
     Tables, Views, Folders and shortcuts a project declares, and its Python
@@ -430,13 +441,13 @@ def resolve(
 
     if request is None or request.empty:
         return BuildDirectives()
-    candidates = policy_candidates(repository, by_item)
+    candidates = directive_candidates(repository, by_item)
     directives = [
         Directive(kind, text, match(text, candidates, described=FLAGS[kind]))
         for kind in KINDS
         for text in getattr(request, kind)
     ]
-    if request.policy is not None:
+    if request.selection_file is not None:
         directives.extend(
             Directive(
                 entry.kind,
@@ -444,21 +455,21 @@ def resolve(
                 match(
                     entry.pattern,
                     candidates,
-                    described=f"{entry.kind} in build policy",
+                    described=f"{entry.kind} in build selection",
                 ),
-                policy=True,
+                from_selection_file=True,
             )
-            for entry in request.policy.entries
+            for entry in request.selection_file.entries
         )
     return BuildDirectives(tuple(directives))
 
 
 __all__ = [
     "BuildDirectives",
-    "BuildPolicy",
+    "BuildSelectionFile",
     "BuildRequest",
     "Directive",
-    "PolicyEntry",
-    "read_build_policy",
+    "SelectionEntry",
+    "read_build_selection",
     "resolve",
 ]

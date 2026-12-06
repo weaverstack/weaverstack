@@ -17,7 +17,7 @@ from ..declaration.model import (
 )
 from ..errors import BuildError
 from ..etl import helper_path
-from .policy import BuildDirectives
+from .directives import BuildDirectives
 
 
 def _ordered(values: Iterable[WeaverDocumentId]) -> tuple[WeaverDocumentId, ...]:
@@ -131,7 +131,7 @@ class BuildSelection:
     """The complete, inspectable decision before bundle actions are rendered.
 
     Each set groups one :func:`outcome`; nothing downstream decides again.
-    ``prohibited`` are altered with their data kept, by Prohibit rebuild or
+    ``kept`` are altered with their data kept, by Prohibit rebuild or
     ``no_rebuild``: in ``selected_for_build``, so set Pending, but never
     dropped or created, so never decertified. ``materialised`` are mirrors
     copied in: in ``selected_for_build``, never dropped or created, their
@@ -141,7 +141,7 @@ class BuildSelection:
     """
 
     impact: Impact
-    prohibited: tuple[WeaverDocumentId, ...]
+    kept: tuple[WeaverDocumentId, ...]
     selected_for_drop: tuple[WeaverDocumentId, ...]
     selected_for_build: tuple[WeaverDocumentId, ...]
     overridden: tuple[WeaverDocumentId, ...] = ()
@@ -153,7 +153,7 @@ class BuildSelection:
     def kept_data(self) -> tuple[WeaverDocumentId, ...]:
         """Everything altered with its data kept: kept or copied in."""
 
-        return _ordered(set(self.prohibited) | set(self.materialised))
+        return _ordered(set(self.kept) | set(self.materialised))
 
     @property
     def dated_before_work(self) -> set[WeaverDocumentId]:
@@ -171,7 +171,7 @@ class BuildSelection:
     def to_mapping(self) -> dict:
         return {
             "impact": self.impact.to_mapping(),
-            "prohibited": [str(value) for value in self.prohibited],
+            "kept": [str(value) for value in self.kept],
             "selected_for_drop": [str(value) for value in self.selected_for_drop],
             "selected_for_build": [str(value) for value in self.selected_for_build],
             "overridden": [str(value) for value in self.overridden],
@@ -189,7 +189,7 @@ class BuildSelection:
 
         return cls(
             impact=Impact.from_mapping(mapping.get("impact", {})),
-            prohibited=parsed("prohibited"),
+            kept=parsed("kept"),
             selected_for_drop=parsed("selected_for_drop"),
             selected_for_build=parsed("selected_for_build"),
             overridden=parsed("overridden"),
@@ -204,7 +204,7 @@ class BuildSelection:
         ``None`` for an object nothing reached, and for a new one.
         """
 
-        from .policy import NO_IMPACT, REBUILD
+        from .directives import NO_IMPACT, REBUILD
 
         directives = self.directives
         if identity in self.impact.requested:
@@ -227,7 +227,7 @@ class BuildSelection:
     def _imports(self, identity) -> str:
         """Why an object that runs a changed helper is rebuilt."""
 
-        from .policy import REBUILD
+        from .directives import REBUILD
 
         helper = self.impact.origins[identity]
         if helper in self.impact.changed:
@@ -662,7 +662,7 @@ def outcome(
     holding its own rows, or a mirror. A View, a shortcut and a ``lib/`` helper
     are their definition, so keeping one is rebuilding it. ``rebuild`` and
     ``no_rebuild`` together are refused before this, by
-    :class:`~weaver.build_bundle.policy.BuildDirectives`.
+    :class:`~weaver.build_bundle.directives.BuildDirectives`.
     """
 
     if rebuild:
@@ -747,7 +747,7 @@ def select_build(
     selected_for_build = set(impact.new) | rebuilt | kept | materialised
     return BuildSelection(
         impact=impact,
-        prohibited=_ordered(kept),
+        kept=_ordered(kept),
         selected_for_drop=_ordered(selected_for_drop),
         selected_for_build=_ordered(selected_for_build),
         overridden=_ordered(

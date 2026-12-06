@@ -233,7 +233,7 @@ def test_empty_registry_recovers_existing_protected_catalogue_tables(estate, tmp
     assert [action.resource_node_id for action in physical] == [f"{BUILTIN}/{missing}"]
     retained = {
         identity
-        for identity in build_metadata(bundle.plan).selection.prohibited
+        for identity in build_metadata(bundle.plan).selection.kept
         if identity.item == BUILTIN
     }
     assert {identity.object_id.qualified for identity in retained} == set(

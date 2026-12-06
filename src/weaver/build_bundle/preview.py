@@ -27,7 +27,7 @@ class BuildPreview(ReportAlias):
     def directives(self):
         """The Build's directives, resolved."""
 
-        from .policy import BuildDirectives
+        from .directives import BuildDirectives
 
         envelope = thaw_value(self.plan.build_envelope or {})
         selection = envelope.get("selection", {}) if isinstance(envelope, dict) else {}
@@ -394,7 +394,7 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
     envelope = thaw_value(plan.build_envelope)
     assert isinstance(envelope, dict)
     selection = envelope["selection"]
-    from .incremental import BuildSelection
+    from .selection import BuildSelection
 
     decided = BuildSelection.from_mapping(selection)
     candidates = {
@@ -414,8 +414,8 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
     validation_ids = set(old_validations) | published_definitions | removed_definitions
     categories = (
         (
-            "prohibited",
-            set(selection["prohibited"]),
+            "kept",
+            set(selection["kept"]),
             "Prohibit Rebuild or no_rebuild keeps its data",
         ),
         (

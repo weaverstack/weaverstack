@@ -30,7 +30,7 @@ from factories import (
 )
 from support.weaver_test import weaver_test
 
-from weaver.build_bundle.incremental import select_build
+from weaver.build_bundle.selection import select_build
 from weaver.declaration import parse_item_repository
 from weaver.declaration.model import WeaverDocumentId
 from weaver.etl import (

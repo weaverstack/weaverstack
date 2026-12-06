@@ -140,7 +140,7 @@ def test_qualification_lifecycle_edits_trial_and_checks_actual_selection_shape(
     report = WeaverDocumentId.report_root(WeaverItemId("Report", "Executive"))
     calls = []
 
-    from weaver.build_bundle.incremental import BuildSelection, Impact
+    from weaver.build_bundle.selection import BuildSelection, Impact
     from weaver.operations.build import BuildResult
 
     def phase(name, *, items=None):

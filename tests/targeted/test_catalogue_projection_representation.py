@@ -128,7 +128,7 @@ def test_signatures_are_the_declarations_own(repository):
     computes it, every build would see a change that never happened.
     """
 
-    from weaver.build_bundle.incremental import declared_signatures
+    from weaver.build_bundle.selection import declared_signatures
 
     catalogue = derived(repository, CUSTOMER, VIEW)
     declared = declared_signatures(

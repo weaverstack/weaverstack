@@ -10,7 +10,7 @@ reading ``[_].[Bookmark]`` sits under the surface view over
 ``Warehouse/_weaver``. The other runs through the item's own logical shortcut,
 the pointer a mirror recreates.
 
-Pure Python, through :func:`weaver.build_bundle.incremental.select_build` and
+Pure Python, through :func:`weaver.build_bundle.selection.select_build` and
 the freshness read the planner performs before it.
 """
 
@@ -35,7 +35,7 @@ from support.weaver_test import weaver_test
 from support.workspaces import WORKSPACE
 
 from weaver.build_bundle import effective_item_bindings
-from weaver.build_bundle.incremental import select_build, stale_through_shortcuts
+from weaver.build_bundle.selection import select_build, stale_through_shortcuts
 from weaver.catalogue.state import Catalogue
 from weaver.catalogue.tables import BUILD_DATETIME, MIRROR, REGISTRY
 from weaver.declaration import parse_item_repository

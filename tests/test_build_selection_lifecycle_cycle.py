@@ -1,8 +1,9 @@
-"""Builds in sequence under ``rebuild``, ``no_rebuild``, ``no_impact`` and a policy.
+"""Builds in sequence under ``rebuild``, ``no_rebuild``, ``no_impact`` and a
+build selection.
 
 The generated matrix in :mod:`test_build_impact_lifecycle_cycle` drives each
 object alone. These cases drive the shapes, protections, confirmations and
-build policies that need more than one object or more than one Build, over
+build selections that need more than one object or more than one Build, over
 the same estate, through the public ``weaver.build`` and the command line.
 Expectations are written out by hand from the rules; nothing here asks the
 planner what it would do.
@@ -58,7 +59,7 @@ def identity(short: str) -> str:
     return NODES[short].identity
 
 
-def write_policy(tmp_path, text: str, filename: str = "policy.yml"):
+def write_selection(tmp_path, text: str, filename: str = "selection.yml"):
     path = tmp_path / filename
     path.write_text(text, encoding="utf-8")
     return str(path)
@@ -133,20 +134,22 @@ def describe(life, short: str) -> None:
 
 
 def through(life, tmp_path, route: str, **directives):
-    """One Build by flags, by a build policy, or by a bundle then installed."""
+    """One Build by flags, by a build selection, or by a bundle then installed."""
 
     if route == "flags":
         return life.build(**directives)
-    path = write_policy(tmp_path, policy_text(**directives))
-    if route == "policy":
-        return life.build(build_policy=path)
+    path = write_selection(tmp_path, selection_text(**directives))
+    if route == "selection":
+        return life.build(build_selection=path)
     bundle = tmp_path / "bundle"
-    written = life.build(build_policy=path, bundle_only=True, bundle_path=str(bundle))
+    written = life.build(
+        build_selection=path, bundle_only=True, bundle_path=str(bundle)
+    )
     assert written.error is None and not written.calls, written.error
     return life.install(bundle)
 
 
-ROUTES = ("flags", "policy", "bundle")
+ROUTES = ("flags", "selection", "bundle")
 
 
 @weaver_test()
@@ -205,7 +208,7 @@ def test_a_pattern_that_names_nothing_is_refused_before_any_work(life, option):
 
 
 @weaver_test()
-@pytest.mark.parametrize("route", ["flags", "policy"])
+@pytest.mark.parametrize("route", ["flags", "selection"])
 def test_rebuild_and_no_rebuild_on_one_object_are_refused(life, tmp_path, route):
     """One resets its data and the other keeps it: refused before any work."""
 
@@ -456,7 +459,7 @@ def test_a_kept_object_with_no_registry_row_is_kept_with_a_new_date(life):
     before = snapshot(life)
     step = life.build(no_impact=[name("Guard")])
     assert step.error is None and step.result.succeeded, step.error
-    assert {str(found) for found in step.selection.prohibited} == {guard}
+    assert {str(found) for found in step.selection.kept} == {guard}
     assert life.registered(guard)["build_datetime"]
     assert life.content(NODES["Guard"].target, "tables", name("Guard")) == "loaded"
     assert life.status(guard) == ("pending", before.status["Guard"][1])
@@ -735,10 +738,10 @@ def test_an_unchanged_borrowed_object_stays_borrowed(life):
     assert life.table_rows("Mirror")
 
 
-# --- the build policy ---------------------------------------------------------------
+# --- the build selection --------------------------------------------------------------
 
 
-def policy_text(*, rebuild=(), no_rebuild=(), no_impact=()) -> str:
+def selection_text(*, rebuild=(), no_rebuild=(), no_impact=()) -> str:
     lines = []
     for key, values in (
         ("rebuild", rebuild),
@@ -752,19 +755,19 @@ def policy_text(*, rebuild=(), no_rebuild=(), no_impact=()) -> str:
 
 
 @weaver_test()
-def test_a_policy_acts_as_its_flags_would(life, tmp_path):
-    path = write_policy(
-        tmp_path, policy_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.Recent"])
+def test_a_build_selection_acts_as_its_flags_would(life, tmp_path):
+    path = write_selection(
+        tmp_path, selection_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.Recent"])
     )
     change(life, "A", "Recent")
 
-    preview = life.build(dry_run=True, build_policy=path)
+    preview = life.build(dry_run=True, build_selection=path)
     assert_previewed(
         preview,
         reasons={
-            "Solo": "rebuild in build policy",
+            "Solo": "rebuild in build selection",
             "A": "changed",
-            "Recent": "readers not impacted, by no_impact in build policy",
+            "Recent": "readers not impacted, by no_impact in build selection",
         },
     )
     flags = life.build(
@@ -775,7 +778,7 @@ def test_a_policy_acts_as_its_flags_would(life, tmp_path):
     }
 
     before = snapshot(life)
-    step = life.build(build_policy=path)
+    step = life.build(build_selection=path)
     rebuilt = ("Solo", "A", *A_REACH)
     assert_outcome(
         life,
@@ -791,34 +794,36 @@ def test_a_policy_acts_as_its_flags_would(life, tmp_path):
 
 
 @weaver_test()
-def test_the_same_policy_given_twice_rebuilds_twice(life, tmp_path):
-    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Solo"]))
+def test_the_same_build_selection_given_twice_rebuilds_twice(life, tmp_path):
+    path = write_selection(tmp_path, selection_text(rebuild=[r"Sales\.Solo"]))
     for _ in range(2):
         before = snapshot(life)
-        step = life.build(build_policy=path)
+        step = life.build(build_selection=path)
         assert_outcome(life, before, step, rebuilt=("Solo",))
         life.load()
 
 
 @weaver_test()
-def test_policy_entries_and_flags_combine(life, tmp_path):
-    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Solo"]))
+def test_build_selection_entries_and_flags_combine(life, tmp_path):
+    path = write_selection(tmp_path, selection_text(rebuild=[r"Sales\.Solo"]))
     before = snapshot(life)
-    step = life.build(build_policy=path, rebuild=[name("Root")])
+    step = life.build(build_selection=path, rebuild=[name("Root")])
     assert_outcome(
         life, before, step, rebuilt=("Solo", "Root", "Left", "Right", "Join")
     )
 
 
 @weaver_test()
-def test_a_policy_overriding_prohibit_rebuild_asks_like_the_flag(life, tmp_path):
-    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Kept"]))
+def test_a_build_selection_overriding_prohibit_rebuild_asks_like_the_flag(
+    life, tmp_path
+):
+    path = write_selection(tmp_path, selection_text(rebuild=[r"Sales\.Kept"]))
     before = snapshot(life)
-    declined = life.build(build_policy=path, answer=False)
+    declined = life.build(build_selection=path, answer=False)
     assert declined.asked == [(identity("Kept"),)]
     refused_before_work(declined, "Cancelled")
     assert snapshot(life) == before
-    accepted = life.build(build_policy=path, answer=True)
+    accepted = life.build(build_selection=path, answer=True)
     assert accepted.asked == [(identity("Kept"),)]
     assert_outcome(life, before, accepted, rebuilt=("Kept", "KeptChild"))
 
@@ -847,46 +852,48 @@ def test_a_policy_overriding_prohibit_rebuild_asks_like_the_flag(life, tmp_path)
         "no-match",
     ],
 )
-def test_an_invalid_policy_is_refused_before_any_work(life, tmp_path, text, fragment):
-    path = write_policy(tmp_path, text)
+def test_an_invalid_build_selection_is_refused_before_any_work(
+    life, tmp_path, text, fragment
+):
+    path = write_selection(tmp_path, text)
     before = snapshot(life)
-    step = life.build(build_policy=path)
+    step = life.build(build_selection=path)
     refused_before_work(step, fragment)
     assert snapshot(life) == before
 
 
 @weaver_test()
-def test_a_missing_policy_file_is_refused(life, tmp_path):
-    step = life.build(build_policy=str(tmp_path / "absent.yml"))
+def test_a_missing_build_selection_file_is_refused(life, tmp_path):
+    step = life.build(build_selection=str(tmp_path / "absent.yml"))
     refused_before_work(step, "does not exist")
 
 
 @weaver_test()
-def test_a_policy_given_as_a_mapping_matches_the_file(life, tmp_path):
+def test_a_build_selection_given_as_a_mapping_matches_the_file(life, tmp_path):
     mapping = {"rebuild": [r"Sales\.Solo"], "no_impact": [r"Sales\.B"]}
-    path = write_policy(
-        tmp_path, policy_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
+    path = write_selection(
+        tmp_path, selection_text(rebuild=[r"Sales\.Solo"], no_impact=[r"Sales\.B"])
     )
-    from_mapping = life.build(dry_run=True, build_policy=mapping)
-    from_file = life.build(dry_run=True, build_policy=path)
+    from_mapping = life.build(dry_run=True, build_selection=mapping)
+    from_file = life.build(dry_run=True, build_selection=path)
     assert from_mapping.result.preview.to_mapping() == (
         from_file.result.preview.to_mapping()
     )
 
 
 @weaver_test()
-def test_a_bundle_freezes_its_policy_and_install_applies_it(life, tmp_path):
-    path = write_policy(tmp_path, policy_text(rebuild=[r"Sales\.Kept"]))
+def test_a_bundle_freezes_its_build_selection_and_install_applies_it(life, tmp_path):
+    path = write_selection(tmp_path, selection_text(rebuild=[r"Sales\.Kept"]))
     bundle = tmp_path / "bundle"
     written = life.build(
-        build_policy=path, bundle_only=True, bundle_path=str(bundle), answer=True
+        build_selection=path, bundle_only=True, bundle_path=str(bundle), answer=True
     )
     assert written.error is None, written.error
     assert written.asked == [(identity("Kept"),)]
     assert not written.calls
 
     # The decisions are in the plan: the file can go before the install.
-    (tmp_path / "policy.yml").unlink()
+    (tmp_path / "selection.yml").unlink()
     before = snapshot(life)
     installed = life.install(bundle)
     assert installed.error is None, installed.error
@@ -951,9 +958,9 @@ def test_the_command_line_and_python_build_alike(life, case, settled):
 
 @weaver_test()
 def test_the_dry_run_text_and_json_say_the_same(life, tmp_path):
-    path = write_policy(tmp_path, policy_text(no_impact=[r"Sales\.Left"]))
+    path = write_selection(tmp_path, selection_text(no_impact=[r"Sales\.Left"]))
     change(life, "Root")
-    arguments = ["--dry-run", "--rebuild", "Sales.Guard", "--build-policy", path]
+    arguments = ["--dry-run", "--rebuild", "Sales.Guard", "--build-selection", path]
     text = life.build(cli=arguments).cli
     data = life.build(cli=[*arguments, "--json"]).cli
     assert text["code"] == 0 and data["code"] == 0, (text, data)
@@ -965,12 +972,12 @@ def test_the_dry_run_text_and_json_say_the_same(life, tmp_path):
     reasons = {effect["name"]: effect.get("reason") for effect in effects}
     assert reasons["Sales.Guard"] == "--rebuild"
     assert reasons["Sales.Root"] == "changed"
-    # Reached, so the policy's no_impact sets nothing aside.
+    # Reached, so the build selection's no_impact sets nothing aside.
     assert reasons["Sales.Left"] == "impact from Sales.Root"
     assert "impact from Sales.Root" in reasons["Sales.Join"]
     directives = preview["preview"]["directives"]
     assert any(
-        entry.get("policy") is True and entry.get("kind") == "no_impact"
+        entry.get("from_selection_file") is True and entry.get("kind") == "no_impact"
         for entry in directives
     ), directives
 

@@ -24,7 +24,7 @@ from factories import (
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle import determine_impact
-from weaver.build_bundle.incremental import declared_signatures, select_build
+from weaver.build_bundle.selection import declared_signatures, select_build
 
 TABLE = "DWG.Customer"
 VIEW = "DWG.ActiveCustomer"
@@ -265,6 +265,6 @@ def test_an_object_that_prohibits_rebuild_is_never_dropped(tmp_path):
         inventories=physical_inventory(tables=(TABLE,)),
     )
 
-    assert document_id(TABLE) in selection.prohibited
+    assert document_id(TABLE) in selection.kept
     assert selection.selected_for_drop == ()
     assert selection.selected_for_build == (document_id(TABLE),)

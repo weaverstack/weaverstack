@@ -565,7 +565,7 @@ def test_a_helper_edit_resets_an_importing_validations_status(tmp_path):
 
 @weaver_test()
 def test_a_cut_on_the_helper_leaves_an_importing_validations_status(tmp_path):
-    from weaver.build_bundle.policy import BuildRequest, resolve
+    from weaver.build_bundle.directives import BuildRequest, resolve
 
     installed = estate(tmp_path / "installed")
     edited = estate(

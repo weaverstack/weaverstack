@@ -48,8 +48,8 @@ import pytest
 from factories import FixtureInventory, _write, built_catalogue, item_bindings
 from support.weaver_test import weaver_test
 
+from weaver.build_bundle.directives import BuildRequest, resolve
 from weaver.build_bundle.planner import select_items
-from weaver.build_bundle.policy import BuildRequest, resolve
 from weaver.catalogue.claims import catalogue_columns
 from weaver.catalogue.state import Catalogue
 from weaver.catalogue.tables import REGISTRY
@@ -458,9 +458,7 @@ def test_selection_matches_the_oracle(estates, seed):
             | {helper_id(estate, h) for h in expected.redeployed}
             | ({TEST_MODULE} if expected.test else set())
         ), context
-        assert set(selection.prohibited) == {table_id(t) for t in expected.kept}, (
-            context
-        )
+        assert set(selection.kept) == {table_id(t) for t in expected.kept}, context
         set_aside = {table_id(t) for t in expected.set_aside_tables} | {
             helper_id(estate, h) for h in expected.set_aside_helpers
         }

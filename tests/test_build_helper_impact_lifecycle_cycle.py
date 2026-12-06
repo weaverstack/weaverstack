@@ -528,7 +528,7 @@ def test_a_mention_in_a_comment_or_string_is_not_an_import(life):
 
 
 @weaver_test()
-@pytest.mark.parametrize("route", ["api", "cli", "policy", "full-name"])
+@pytest.mark.parametrize("route", ["api", "cli", "selection", "full-name"])
 def test_a_no_impact_helper_is_deployed_and_impacts_none_of_its_importers(
     life, tmp_path, route
 ):
@@ -538,10 +538,10 @@ def test_a_no_impact_helper_is_deployed_and_impacts_none_of_its_importers(
         options = {"no_impact": [pattern]}
     elif route == "cli":
         options = {"cli": ["--no-impact", pattern, "--yes"]}
-    elif route == "policy":
-        path = tmp_path / "policy.yml"
+    elif route == "selection":
+        path = tmp_path / "selection.yml"
         path.write_text(f"no_impact:\n  - '{pattern}'\n", encoding="utf-8")
-        options = {"build_policy": str(path)}
+        options = {"build_selection": str(path)}
     else:
         options = {"no_impact": [rf"Lakehouse/Sales/{pattern}"]}
 
@@ -720,28 +720,28 @@ def test_a_helper_edit_with_rebuild_and_no_impact_on_one_importer(life):
 
 
 @weaver_test()
-def test_a_build_policy_combining_rebuild_and_no_impact_on_helpers_and_tables(
+def test_a_build_selection_combining_rebuild_and_no_impact_on_helpers_and_tables(
     life, tmp_path
 ):
-    path = tmp_path / "policy.yml"
+    path = tmp_path / "selection.yml"
     path.write_text(
         "rebuild:\n  - 'Sales\\.Orders'\n"
         "no_impact:\n  - 'Sales\\.Orders'\n  - 'Lakehouse/Sales/lib/fiscal\\.py'\n",
         encoding="utf-8",
     )
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
-    preview = life.build(dry_run=True, build_policy=str(path))
+    preview = life.build(dry_run=True, build_selection=str(path))
     assert_reasons(
         preview,
         {
-            "Orders": "rebuild in build policy; "
-            "readers not impacted, by no_impact in build policy",
+            "Orders": "rebuild in build selection; "
+            "readers not impacted, by no_impact in build selection",
             "Both": "imports lib/dates.py, which changed",
             "Ledger": "imports lib/dates.py, which changed, through lib/fiscal.py",
         },
     )
     before = snapshot(life)
-    step = life.build(build_policy=str(path))
+    step = life.build(build_selection=str(path))
     rebuilt = ("Orders", "Ledger", "Close", "Both", "Audit")
     assert_outcome(
         life,

@@ -39,7 +39,7 @@ from factories import (
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle import plan_item_build
-from weaver.build_bundle.incremental import (
+from weaver.build_bundle.selection import (
     declared_signatures,
     determine_impact,
     select_build,
@@ -554,7 +554,7 @@ def _protected_folder_repository(tmp_path):
 
 
 def _selection(estate, *, installed_role):
-    from weaver.build_bundle.incremental import select_build
+    from weaver.build_bundle.selection import select_build
 
     identity = document_id(FOLDER)
     return select_build(
@@ -583,7 +583,7 @@ def test_a_protected_folder_installed_as_itself_is_not_rebuilt(tmp_path):
     estate = _protected_folder_repository(tmp_path)
     selection = _selection(estate, installed_role="data")
 
-    assert document_id(FOLDER) in selection.prohibited
+    assert document_id(FOLDER) in selection.kept
     assert document_id(FOLDER) not in selection.selected_for_drop
 
 
@@ -594,14 +594,14 @@ def test_a_protected_folder_installed_as_a_pointer_is_still_replaced(tmp_path):
     is still installed, and the build has to unpick the pointer.
 
     Proof: the flag protects landed data, and a pointer holds none of Weaver's.
-    Read from the declaration alone the identity was prohibited, so the pointer
+    Read from the declaration alone the identity was kept, so the pointer
     stayed and the catalogue certified an owned Folder that was never built.
     """
 
     estate = _protected_folder_repository(tmp_path)
     selection = _selection(estate, installed_role="shortcut")
 
-    assert document_id(FOLDER) not in selection.prohibited
+    assert document_id(FOLDER) not in selection.kept
     assert document_id(FOLDER) in selection.selected_for_drop
     assert document_id(FOLDER) in selection.selected_for_build
 

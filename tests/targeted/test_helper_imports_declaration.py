@@ -5,7 +5,7 @@ and ``from`` statement, wherever it stands in the file, and nothing in a
 comment or a string. A helper is named only through ``lib``, absolutely or,
 inside ``lib/``, relatively; an absolute ``import dates`` is a top-level
 module. Each case writes one table importing one way, asks which documents run
-a changed ``lib/dates.py`` (:func:`weaver.build_bundle.incremental.helper_reach`),
+a changed ``lib/dates.py`` (:func:`weaver.build_bundle.selection.helper_reach`),
 and which helpers the table runs (``WeaverRepository.helper_imports``).
 """
 
@@ -15,7 +15,7 @@ import pytest
 from factories import _write
 from support.weaver_test import weaver_test
 
-from weaver.build_bundle.incremental import helper_reach
+from weaver.build_bundle.selection import helper_reach
 from weaver.declaration import parse_item_repository
 from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.errors import DiscoveryError

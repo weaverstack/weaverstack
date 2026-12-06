@@ -324,8 +324,8 @@ def test_a_lakehouse_validation_implementation_change_selects_and_resets(
 def test_a_registered_validation_missing_physically_is_selected_as_new(tmp_path):
     from dataclasses import replace
 
-    from weaver.build_bundle.incremental import select_build
     from weaver.build_bundle.planner import installable_identities
+    from weaver.build_bundle.selection import select_build
     from weaver.build_bundle.targets import LakehouseBinding
 
     repository = _repository(tmp_path / "repo")
@@ -374,8 +374,8 @@ def test_a_direct_artefact_at_implementation_version_one_is_stable(tmp_path):
 def test_direct_signature_upgrade_converges_after_one_selection(tmp_path):
     from dataclasses import replace
 
-    from weaver.build_bundle.incremental import select_build
     from weaver.build_bundle.planner import installable_identities
+    from weaver.build_bundle.selection import select_build
     from weaver.build_bundle.targets import WarehouseBinding as ItemWarehouseBinding
 
     repository = _repository(tmp_path / "repo")

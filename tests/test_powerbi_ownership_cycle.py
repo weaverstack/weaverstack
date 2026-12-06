@@ -180,8 +180,8 @@ def test_report_physical_presence_does_not_enable_load_or_validation_dispatch(tm
 
 @weaver_test()
 def test_eager_model_impact_rebuilds_selected_reports_without_drops(tmp_path):
-    from weaver.build_bundle.incremental import select_build
     from weaver.build_bundle.prune import TargetInventory
+    from weaver.build_bundle.selection import select_build
     from weaver.catalogue.state import Catalogue
 
     native(tmp_path)

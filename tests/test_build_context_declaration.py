@@ -376,7 +376,7 @@ def test_build_reports_selection_after_the_bundle_and_before_installation(
             changed=(identities[1],),
             impacted_descendants=(identities[2],),
         ),
-        prohibited=(identities[3],),
+        kept=(identities[3],),
         selected_for_drop=(identities[1], identities[3]),
         selected_for_build=(identities[0], identities[1], identities[2]),
     )
@@ -465,7 +465,7 @@ def test_build_reports_selection_after_the_bundle_and_before_installation(
         "    new                     1",
         "    changed                 1",
         "    dependency impacts      1",
-        "    prohibited              1",
+        "    kept                    1",
         "    selected for build      3",
         "    selected for removal    2",
     )

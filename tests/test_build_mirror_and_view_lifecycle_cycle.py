@@ -28,13 +28,14 @@ from test_build_impact_lifecycle_cycle import (
     assert_outcome,
     assert_settled,
     change,
+    folder,
     fresh,
     object_actions,
     settle,
     snapshot,
     spark_view,
 )
-from test_build_policy_lifecycle_cycle import name
+from test_build_policy_lifecycle_cycle import borrow, describe, name
 
 
 @pytest.fixture(scope="module")
@@ -123,11 +124,57 @@ def test_a_kept_mirrored_folder_is_copied_in_and_set_to_load(life, edit):
     assert_settled(life)
 
 
+def lose_shortcut(life, short: str) -> None:
+    """Remove ``short``'s shortcut, as a Build that failed after removing it
+    leaves a mirror: still in ``_.Mirror``, with nothing installed."""
+
+    node = NODES[short]
+    held = life.physical[node.target]
+    for area in (node.area, f"shortcut_{node.area}"):
+        held.get(area, set()).discard(node.name)
+
+
+@weaver_test()
+@pytest.mark.parametrize("edited", [True, False], ids=["changed", "unchanged"])
+def test_a_mirror_whose_shortcut_is_gone_is_still_a_mirror(life, edited):
+    """Not new. A Prohibit rebuild Table and Folder whose documents changed are
+    copied in. Unchanged, they are restored as main restores them: the
+    Prohibit rebuild Table copied in, the unprotected Folder built fresh.
+    Either way its Registry row went with its shortcut, so it counts as
+    changed and its readers are impacted."""
+
+    borrow(life, "Kept")
+    borrow_folder(life)
+    if edited:
+        describe(life, "Kept")
+        life.edit(
+            NODES["Drops"].path,
+            folder("Raw.Drops", protected=True).replace(
+                "Description: A folder.", "Description: Revised."
+            ),
+        )
+    for short in ("Kept", "Drops"):
+        lose_shortcut(life, short)
+    step = life.build(answer=False)
+    assert not step.asked
+    assert step.error is None and step.result.succeeded, step.error
+    kept, drops = NODES["Kept"], NODES["Drops"]
+    assert not shorts(step.selection.impact.new) & {"Kept", "Drops"}
+    assert shorts(step.selection.materialised) == (
+        {"Kept", "Drops"} if edited else {"Kept"}
+    )
+    assert life.content(kept.target, "tables", kept.name) == "copied"
+    assert life.content(drops.target, "folders", drops.name) == (
+        "copied" if edited else "empty"
+    )
+    assert life.status(kept.identity)[0] == "pending"
+    assert not life.table_rows("Mirror")
+    assert_settled(life)
+
+
 @weaver_test()
 def test_a_kept_mirror_whose_declared_key_changes_is_refused(life):
     """The shape checks apply to a mirror too, before any work."""
-
-    from test_build_policy_lifecycle_cycle import borrow
 
     borrow(life, "B")
     change(life, "B")
@@ -411,8 +458,6 @@ def test_a_kept_object_declared_another_kind_is_refused(life, case):
     before any work, nothing changed, naming rebuild. A mirror is judged by
     its Registry row, copied from production, so it is refused as
     production's would be (R4)."""
-
-    from test_build_policy_lifecycle_cycle import borrow
 
     short, kind, directives, mirrored = REDECLARED[case]
     if mirrored:

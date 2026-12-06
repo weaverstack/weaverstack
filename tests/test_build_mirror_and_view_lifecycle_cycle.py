@@ -221,7 +221,7 @@ def test_a_pointer_repointed_at_a_newer_source_impacts_its_readers(life):
     step = life.build(no_impact=[name("Portable")])
     assert step.error is None and step.result.succeeded, step.error
     assert {"Portable", *REWIRED["Portable"]} <= shorts(step.selection.impact.impacted)
-    assert "Portable" not in shorts(step.selection.kept_date)
+    assert "Portable" not in shorts(step.selection.impact.set_aside)
     assert_settled(life)
 
 
@@ -288,7 +288,7 @@ def test_no_impact_on_a_view_a_stale_pointer_reaches_does_not_hold_it(life):
     step = life.build(items=[REPORTING], no_impact=[name("WLive")])
     assert step.error is None and step.result.succeeded, step.error
     assert {"WSum", "WLive", "WTail"} <= shorts(step.selection.selected_for_drop)
-    assert not step.selection.kept_date
+    assert not step.selection.impact.set_aside
     assert (
         life.registered(NODES["WLive"].identity)["build_datetime"]
         != (before.registry["WLive"]["build_datetime"])

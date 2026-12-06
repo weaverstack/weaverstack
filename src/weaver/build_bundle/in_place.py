@@ -27,9 +27,10 @@ A shape Weaver has no record of, and a shape a query infers, are not checked:
 whoever keeps the object's data carries the risk, which surfaces at column
 inference or at load.
 
-A Delta Table's check compares column names, order and types, partitioning
-and the declared Delta protocol minima. It does not compare a column's
-nullability: ``DESCRIBE TABLE`` does not report it. What decides nullability
+A Delta Table's check compares column names, order and types, and the
+declared Delta protocol minima. A document cannot declare partitioning, so
+partitioning is not compared (R6). Nor is a column's nullability:
+``DESCRIBE TABLE`` does not report it. What decides nullability
 in a Delta Table Weaver creates is its primary key and Not null list, which
 the plan compares from ``_.TableDictionary`` before any work. A Warehouse
 table's check creates the declared table in Weaver's ``_`` schema, compares
@@ -97,6 +98,16 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
     from ..catalogue.projection import project_item_catalogue
     from ..catalogue.tables import TABLE_DICTIONARY
 
+    def row_of(rows, schema, name):
+        return next(
+            (
+                row
+                for row in rows
+                if row.get("schema_name") == schema and row.get("object_name") == name
+            ),
+            None,
+        )
+
     refused = []
     for identity in sorted(identities, key=str):
         source = repository.source_documents.get(identity)
@@ -109,26 +120,15 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
             continue
         if source.kind != TABLE:
             continue
-        schema, name = catalogue_columns(identity)
-
-        def row_of(rows):
-            return next(
-                (
-                    row
-                    for row in rows
-                    if row.get("schema_name") == schema
-                    and row.get("object_name") == name
-                ),
-                None,
-            )
-
+        key = catalogue_columns(identity)
         current = row_of(
-            catalogue.rows.get(identity.item, {}).get(TABLE_DICTIONARY.name, ())
+            catalogue.rows.get(identity.item, {}).get(TABLE_DICTIONARY.name, ()), *key
         )
         desired = row_of(
             project_item_catalogue(
                 repository, item=identity.item, retained={identity}
-            ).rows.get(TABLE_DICTIONARY.name, ())
+            ).rows.get(TABLE_DICTIONARY.name, ()),
+            *key,
         )
         if current is None or desired is None:
             continue
@@ -188,10 +188,9 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
         else:
             ddl = source.create_ddl(destination=target.spark_target)
             instruction = json.loads(ddl.content)
-            instruction["in_place"] = True
             # Only what the author declared: a default-only upgrade leaves an
             # installed Table on its existing protocol.
-            instruction["declared_protocol_minima"] = {
+            instruction["protocol_minima"] = {
                 "minReaderVersion": source.document.declared_delta_min_reader_version,
                 "minWriterVersion": source.document.declared_delta_min_writer_version,
             }
@@ -440,12 +439,6 @@ def shape_differences(wanted, installed, detail, declared=None) -> list[str]:
                 f"column {index + 1} is {have[0]} {have[1]} and would be "
                 f"{want[0]} {want[1]}"
             )
-    partitions = list(detail.get("partitionColumns") or ())
-    if partitions:
-        differences.append(
-            f"it is partitioned by {', '.join(map(str, partitions))}, and the "
-            "document partitions nothing"
-        )
     for key in ("minReaderVersion", "minWriterVersion"):
         asked = (declared or {}).get(key)
         have = detail.get(key)

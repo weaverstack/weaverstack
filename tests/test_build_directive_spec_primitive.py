@@ -337,8 +337,11 @@ def declared(case: Case) -> Effects:
     return Effects(r.x, r.readers, r.date, r.load, r.data, r.asks)
 
 
-def run(estate: Estate, case: Case):
-    """Select this row's Build, and establish its run state as the planner does."""
+def run(estate: Estate, case: Case, *, x_row=True):
+    """Select this row's Build, and establish its run state as the planner does.
+
+    ``x_row``: ``X`` has a Registry row.
+    """
 
     r = case.row
     touched = set()
@@ -355,6 +358,7 @@ def run(estate: Estate, case: Case):
             signature="an-old-hash" if identity in touched else signatures[identity],
         )
         for identity, (object_type, object_role) in estate.installed.items()
+        if x_row or identity != estate.x
     }
     directives = BuildDirectives(
         tuple(
@@ -386,9 +390,9 @@ def run(estate: Estate, case: Case):
     return selection, state, views
 
 
-def observed(estate: Estate, case: Case) -> Effects:
+def observed(estate: Estate, case: Case, *, x_row=True) -> Effects:
     try:
-        selection, state, views = run(estate, case)
+        selection, state, views = run(estate, case, x_row=x_row)
     except BuildError:
         return Effects(REFUSED)
     x, kind = estate.x, case.row.kind
@@ -427,7 +431,7 @@ def observed(estate: Estate, case: Case) -> Effects:
     return Effects(
         outcome,
         readers=IMPACTED if estate.r in selection.impact.impacted else NOT_IMPACTED,
-        date=MOVES if x in built and x not in selection.kept_date else KEPT_DATE,
+        date=MOVES if x in built and x not in selection.impact.set_aside else KEPT_DATE,
         load=load,
         data=data,
         asks=Y if x in selection.overridden else N,
@@ -440,6 +444,20 @@ def test_the_truth_table(estates, case):
     estate = estates[(case.row.kind, case.row.keep == PROPERTY)]
 
     assert observed(estate, case) == declared(case)
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "case", [one for one in CASES if one.row.kind == MIRROR], ids=lambda case: case.id
+)
+def test_a_mirror_with_no_registry_row_is_what_its_document_declares(estates, case):
+    """A mirror is what its Registry row says it is; with no row, what its
+    document declares, as on main. So a Prohibit rebuild mirror with no row is
+    copied in, never built fresh without asking."""
+
+    estate = estates[(MIRROR, case.row.keep == PROPERTY)]
+
+    assert observed(estate, case, x_row=False) == declared(case)
 
 
 @weaver_test()

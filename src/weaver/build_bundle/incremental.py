@@ -135,10 +135,9 @@ class BuildSelection:
     ``no_rebuild``: in ``selected_for_build``, so set Pending, but never
     dropped or created, so never decertified. ``materialised`` are mirrors
     copied in: in ``selected_for_build``, never dropped or created, their
-    Bookmark kept. ``kept_date`` are the objects whose change goes no further
-    (``impact.set_aside``): their build date is kept. ``overridden`` are the Prohibit rebuild objects a ``rebuild`` instruction
-    resets. ``deregistered`` are the mirrors that stop being borrowed.
-    ``directives`` is what the Build was asked, resolved.
+    Bookmark kept. ``overridden`` are the Prohibit rebuild objects a
+    ``rebuild`` instruction resets. ``deregistered`` are the mirrors that stop
+    being borrowed. ``directives`` is what the Build was asked, resolved.
     """
 
     impact: Impact
@@ -147,7 +146,6 @@ class BuildSelection:
     selected_for_build: tuple[WeaverDocumentId, ...]
     overridden: tuple[WeaverDocumentId, ...] = ()
     directives: BuildDirectives = field(default_factory=BuildDirectives)
-    kept_date: tuple[WeaverDocumentId, ...] = ()
     materialised: tuple[WeaverDocumentId, ...] = ()
     deregistered: tuple[WeaverDocumentId, ...] = ()
 
@@ -157,6 +155,19 @@ class BuildSelection:
 
         return _ordered(set(self.prohibited) | set(self.materialised))
 
+    @property
+    def dated_before_work(self) -> set[WeaverDocumentId]:
+        """Kept, and its change goes further: dated in the first step."""
+
+        return set(self.kept_data) - set(self.impact.set_aside)
+
+    @property
+    def date_kept_on_insert(self) -> set[WeaverDocumentId]:
+        """Dropped, and its change goes no further: publication inserts its
+        row again with the date it had."""
+
+        return set(self.impact.set_aside) - set(self.kept_data)
+
     def to_mapping(self) -> dict:
         return {
             "impact": self.impact.to_mapping(),
@@ -165,7 +176,6 @@ class BuildSelection:
             "selected_for_build": [str(value) for value in self.selected_for_build],
             "overridden": [str(value) for value in self.overridden],
             "directives": self.directives.to_mapping(),
-            "kept_date": [str(value) for value in self.kept_date],
             "materialised": [str(value) for value in self.materialised],
             "deregistered": [str(value) for value in self.deregistered],
         }
@@ -184,7 +194,6 @@ class BuildSelection:
             selected_for_build=parsed("selected_for_build"),
             overridden=parsed("overridden"),
             directives=BuildDirectives.from_mapping(mapping.get("directives")),
-            kept_date=parsed("kept_date"),
             materialised=parsed("materialised"),
             deregistered=parsed("deregistered"),
         )
@@ -641,18 +650,18 @@ def outcome(
     no_rebuild: bool,
     prohibit_rebuild: bool,
     mirror: bool,
-    stores_data: bool = True,
+    stores_data: bool,
 ) -> Outcome:
     """What happens to one touched object itself: the truth table's first
     question in AGENTS.md. :func:`determine_impact` answers the second, whether
     its change goes further.
 
-    ``prohibit_rebuild``: its document says Prohibit rebuild. ``mirror``: ``_.Mirror`` records it as a borrowed Table
-    or Folder a copy can bring in. ``stores_data``: keeping it keeps data:
-    installed as a Table or Folder holding its own rows, or a mirror. A View,
-    a shortcut and a ``lib/`` helper are their definition, so keeping one is
-    rebuilding it.
-    ``rebuild`` and ``no_rebuild`` together are refused before this, by
+    ``prohibit_rebuild``: its document says Prohibit rebuild. ``mirror``:
+    ``_.Mirror`` records it as a borrowed Table or Folder a copy can bring in.
+    ``stores_data``: keeping it keeps data: installed as a Table or Folder
+    holding its own rows, or a mirror. A View, a shortcut and a ``lib/`` helper
+    are their definition, so keeping one is rebuilding it. ``rebuild`` and
+    ``no_rebuild`` together are refused before this, by
     :class:`~weaver.build_bundle.policy.BuildDirectives`.
     """
 
@@ -701,7 +710,7 @@ def select_build(
     )
     requested = set(impact.requested)
     impacted = set(impact.impacted)
-    mirrors = materialisable(registered, selected, mirrored)
+    mirrors = materialisable(repository, registered, selected, mirrored)
     pointers = shortcut_destinations(repository)
     decided = {
         identity: outcome(
@@ -745,8 +754,6 @@ def select_build(
             identity for identity, found in decided.items() if found.asks_first
         ),
         directives=directives,
-        # Its change goes no further: its date is kept.
-        kept_date=impact.set_aside,
         materialised=_ordered(materialised),
         # Copied in or built fresh, a mirror stops being borrowed.
         deregistered=_ordered(selected_for_build & mirrored),

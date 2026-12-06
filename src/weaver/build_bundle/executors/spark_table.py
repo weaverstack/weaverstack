@@ -19,6 +19,7 @@ from ...declaration.metadata import (
 )
 from ...delta_protocol import ProtocolOptions
 from ...errors import InstallError
+from ..in_place import VERIFY_TABLE
 from ..models import InstallAction
 from .base import InstallationContext
 
@@ -40,10 +41,9 @@ class SparkTableExecutor:
     ) -> dict[str, Any] | None:
         specification, details = self.prepare(action, payload, context)
         qualified, physical, identity_name, column_mapping, *policy = specification
-        instruction = json.loads(payload.decode("utf-8"))
-        if instruction.get("in_place"):
+        if action.kind == VERIFY_TABLE:
             return self._verify_in_place(
-                action, qualified, physical, instruction, context, details
+                action, qualified, physical, policy[0], context, details
             )
         creation_options: ProtocolOptions = (
             {"protocol_minima": policy[0]} if policy else {}
@@ -99,7 +99,7 @@ class SparkTableExecutor:
         references = tuple(
             (label, column) for label, column in instruction["references"]
         )
-        if instruction.get("in_place"):
+        if action.kind == VERIFY_TABLE:
             # The in-place check compares the declared shape; it reads no source.
             query = None
         if query is None:
@@ -163,12 +163,13 @@ class SparkTableExecutor:
         return specification, details
 
     def _verify_in_place(
-        self, action, qualified, physical, instruction, context, details
+        self, action, qualified, physical, minima, context, details
     ) -> dict[str, Any]:
         """Fail unless the installed Table already has the shape it would be given.
 
         The Table keeps its data, so nothing is created; see
-        :mod:`weaver.build_bundle.in_place`.
+        :mod:`weaver.build_bundle.in_place`. ``minima`` are the Delta protocol
+        minima its document declares.
         """
 
         from ..in_place import REMEDY, describe_shape, shape_differences
@@ -189,7 +190,7 @@ class SparkTableExecutor:
             [tuple(column) for column in physical],
             describe_shape(described),
             dict(detail_rows[0]) if detail_rows else {},
-            instruction.get("declared_protocol_minima"),
+            minima,
         )
         if differences:
             raise InstallError(

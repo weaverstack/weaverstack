@@ -61,12 +61,6 @@ def test_describe_stops_at_the_first_section():
         ),
         (
             [("Id", "string"), ("Amount", "bigint")],
-            {"partitionColumns": ["Id"]},
-            None,
-            ["it is partitioned by Id, and the document partitions nothing"],
-        ),
-        (
-            [("Id", "string"), ("Amount", "bigint")],
             {"minReaderVersion": 1, "minWriterVersion": 2},
             {"minReaderVersion": 3, "minWriterVersion": None},
             ["Delta minReaderVersion is 1 and would be 3"],
@@ -85,7 +79,6 @@ def test_describe_stops_at_the_first_section():
         "name",
         "added",
         "removed",
-        "partitioned",
         "declared-protocol",
         "default-protocol-only",
     ],

@@ -264,7 +264,7 @@ def generate_item_build_bundle(
     # publication inserts each row again with its date. What it keeps stays
     # certified, and its date moves here if its change goes further.
     decertified = removed | (selected_for_build - preserved)
-    dated = preserved - set(selection.kept_date)
+    dated = selection.dated_before_work
     # Publication must compare against the post-deletion catalogue. Otherwise an
     # unchanged projection could compare equal and leave a rebuilt row deleted.
     deleted_claims = collect_claims(catalogue, decertified, stale_claims=stale_claims)
@@ -360,11 +360,11 @@ def generate_item_build_bundle(
         for identity in selected_for_build
         if identity.item in repository.semantic_models
     }
-    # Dropped, and their change goes no further: publication inserts their
-    # rows again with the date they had. One with no row has none to keep.
+    # Dropped, and their change goes no further. One with no row has no date
+    # to keep.
     kept_dates = {
         identity: catalogue.registered[identity].build_datetime
-        for identity in set(selection.kept_date) & decertified
+        for identity in selection.date_kept_on_insert
         if identity in catalogue.registered
     }
     publication = planned_publication(
@@ -1145,27 +1145,25 @@ def kept_effects(
     """
 
     from ..dry_run import KEPT, PROHIBIT_REBUILD
-    from .in_place import kept_by
     from .incremental import prohibits_rebuild
+    from .policy import NO_REBUILD
 
     effects = []
     for identity in selection.prohibited:
         target = target_by_item.get(identity.item)
         if target is None:
             continue
-        kind = inventories[identity.item].physical_type(identity) or (
-            "folder" if identity.is_files else "table"
-        )
+        # Kept by the property, or else by the directive.
         protected = prohibits_rebuild(repository, identity)
+        named = selection.directives.label(identity, NO_REBUILD)
         effects.append(
             PlannedEffect(
                 target.id,
                 KEPT,
-                kind,
+                # Installed as a Table or Folder: what it keeps is its data.
+                inventories[identity.item].physical_type(identity),
                 identity.object_id.qualified,
-                PROHIBIT_REBUILD
-                if protected
-                else f"{CONTENT_KEPT}, {kept_by(repository, identity, selection.directives)}",
+                PROHIBIT_REBUILD if protected else f"{CONTENT_KEPT}, named in {named}",
                 protected=protected,
                 reason=selection.cause(identity),
             )

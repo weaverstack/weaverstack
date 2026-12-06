@@ -466,8 +466,7 @@ def test_selection_matches_the_oracle(estates, seed):
         }
         assert set(selection.impact.set_aside) == set_aside, context
         # What is set aside is rebuilt or kept, and keeps its build date.
-        assert set(selection.kept_date) == set_aside, context
-        assert set(selection.kept_date) <= set(selection.selected_for_build)
+        assert set(selection.impact.set_aside) <= set(selection.selected_for_build)
         # The other item's helpers and tables share every path and name.
         assert not any(
             str(identity.item) == STOCK for identity in dropped | set_aside

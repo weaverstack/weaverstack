@@ -676,15 +676,14 @@ impacted, nearest root first, so each records the root it came from
 (`Impact.origins`), which the dry run gives as its reason
 (`BuildSelection.cause`). Nothing in between stops impact. A changed or
 requested object no impact reaches and `no_impact` names is set aside
-(`Impact.set_aside`): that answers question 2, and its date is kept
-(`BuildSelection.kept_date`).
+(`Impact.set_aside`): that answers question 2, and its date is kept.
 
 `outcome` then answers question 1 for each touched object, once, by the truth
 table below. Whether keeping it keeps data is judged by what is installed: a
 Table or Folder holding its own rows, or a mirror. `select_build` only groups
 the results, which everything downstream reads (`BuildSelection`:
-`prohibited`, `materialised`, `kept_data`, `kept_date`, `overridden`,
-`deregistered`). `tests/test_build_directive_spec_primitive.py` is the same
+`prohibited`, `materialised`, `kept_data`, `overridden`, `deregistered`, and
+the two date records below, `dated_before_work` and `date_kept_on_insert`). `tests/test_build_directive_spec_primitive.py` is the same
 table, row for row.
 
 *1. X's own definition changed, and no other change reaches it.*
@@ -741,10 +740,11 @@ catalogue step, before any physical work, so a failed Build cannot lose them.
   old signature through a failed Build, so a retry with the same directives
   redoes it.
 - *Question 2.* A kept object whose change goes further takes this Build's
-  date in that first step, so its readers in other items see it through their
-  shortcuts. A kept object under `no_impact` keeps its date untouched. A
-  dropped object gets its date when publication inserts its row: this Build's,
-  or under `no_impact` its previous one, as a catalogue fork copies a row.
+  date in that first step (`dated_before_work`), so its readers in other items
+  see it through their shortcuts. A kept object under `no_impact` keeps its
+  date untouched. A dropped object gets its date when publication inserts its
+  row: this Build's, or under `no_impact` its previous one
+  (`date_kept_on_insert`), as a catalogue fork copies a row.
 - *Accepted.* A dropped `no_impact` object whose Build fails after the drop
   loses its kept date, and a kept object with no Registry row has none to
   keep: either gets a new date, which errs towards rebuilding more. A failed
@@ -756,17 +756,20 @@ catalogue step, before any physical work, so a failed Build cannot lose them.
 - An object altered with its data kept whose document changed, when its
   **declared** shape changes: a Table's primary key, Not null list or identity
   column, from `_.TableDictionary` while planning (`refuse_shape_changes`);
-  its declared Delta columns, order, types, partitioning and protocol minima,
+  its declared Delta columns, order, types and protocol minima,
   or its Warehouse `sys.columns` against its declared columns, in a check
   every other action waits on (`verify_stage`, `VERIFIED`). For a mirror the
   check reads its source, the copy that would be brought in. A shape Weaver
-  has no record of, and a shape a query infers, are not checked (R6).
+  has no record of, and a shape a query infers, are not checked (R6), nor is
+  partitioning, which a document cannot declare.
 - An object altered with its data kept whose document no longer declares a
   Table or Folder, such as a Table redeclared as a View: it is installed as
   one, so use `rebuild` (`refuse_shape_changes`). A mirror is what its
-  Registry row, copied from the source workspace, records
-  (`materialisable`), so it meets the check production would. A missing
-  Registry row is not refused.
+  Registry row, copied from the source workspace, records, so it meets the
+  check production would; with no row, it is what its document declares
+  (`materialisable`). So a Prohibit rebuild mirror with no row is
+  copied in, never built fresh without asking. A missing Registry row is not
+  refused.
 
 A plan that drops the data of an object it keeps fails before any work
 (`refuse_data_loss`): a defect in Weaver, never a plan to carry out.
@@ -799,8 +802,13 @@ path in its item, `lib/dates.py`, or with the item,
 work. `--build-policy` (`build_bundle.policy`) is the same lists written in a
 YAML file. They combine with the flags and apply in full each time they are
 given. `resolve` turns them into `BuildDirectives` before preflight, Spark or any
-Power BI item, so every directive refusal comes first; the plan's Build
-envelope freezes them, so a bundle-only Build carries its decisions to install.
+Power BI item, so the directive refusals, a contradiction and a pattern naming
+nothing, come first. The kind and shape refusals need the installed state, the
+catalogue and the target inventory, so they run during planning, as shape
+checks always have: after preflight, Spark and Power BI item creation, so a
+refused Build can leave a newly created, empty Power BI item behind, but before
+any work on an existing object. The plan's Build envelope freezes the
+directives, so a bundle-only Build carries its decisions to install.
 Keep a `no_impact` instruction or policy in force until a Build with it has
 succeeded. The first load after a comparison change to a kept table
 re-signs every row; where that breaches the update stability gate, run that one load with

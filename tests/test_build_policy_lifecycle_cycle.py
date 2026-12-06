@@ -295,6 +295,111 @@ def test_a_protected_warehouse_table_is_overridden_like_any_other(life):
     assert_outcome(life, before, step, rebuilt=("WGuard", "WTail"))
 
 
+# --- a failed Build, retried with the same directives ---------------------------------
+#
+# A Build records its decisions before any physical work (round 11): what it
+# drops loses its Registry row, and a kept object whose change goes further
+# takes the new date. A kept object is never dropped, so it stays certified.
+
+
+def module(short: str) -> str:
+    """The action that installs ``short``'s load module."""
+
+    return f"runtime-Lakehouse--Sales--file-_--Load--Tables--Sales__{short}.py"
+
+
+def failed(step) -> bool:
+    return step.error is not None or not step.result.succeeded
+
+
+#: Kept, by each route: its directives, and whether its change goes further.
+KEPT_RETRIED = {
+    "Prohibit rebuild": ("Guard", {}, True),
+    "Prohibit rebuild and no_impact": ("Guard", {"no_impact": ["Sales.Guard"]}, False),
+    "no_rebuild and no_impact": (
+        "B",
+        {"no_rebuild": ["Sales.B"], "no_impact": ["Sales.B"]},
+        False,
+    ),
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("failing", ["its load module", "publication"])
+@pytest.mark.parametrize("case", list(KEPT_RETRIED))
+def test_a_kept_object_stays_certified_through_a_failed_build(life, case, failing):
+    """Table 1, rows 2 and 4. The failed Build leaves it certified with its old
+    signature, its data and Bookmark untouched, and its date moved already if
+    its change goes further, untouched if not. The retry redoes it, and the
+    next Build plans nothing."""
+
+    subject, directives, further = KEPT_RETRIED[case]
+    node = NODES[subject]
+    describe(life, subject)
+    before = snapshot(life)
+    action = module(subject) if failing == "its load module" else "publish-registry"
+    first = life.build(fail=lambda called: called == action, **directives)
+    assert failed(first)
+    row = life.registered(node.identity)
+    assert row["signature"] == before.registry[subject]["signature"]
+    moved = row["build_datetime"] != before.registry[subject]["build_datetime"]
+    assert moved == further
+    assert life.content(node.target, node.area, node.name) == "loaded"
+    assert life.status(node.identity)[1] == before.status[subject][1]
+
+    retry = life.build(**directives)
+    assert_outcome(
+        life,
+        before,
+        retry,
+        rebuilt=("P3",) if further else (),
+        kept=(subject,),
+        dated=(subject, "P3") if further else (),
+    )
+    assert_settled(life)
+
+
+@weaver_test()
+def test_a_reached_kept_object_dates_its_readers_in_other_items_before_work(life):
+    """R3a, recorded before work. ``P1``'s change reaches ``Guard``, which is
+    kept, and Reporting reads ``Guard`` through a shortcut. Narrowed to Sales,
+    the Build drops ``P1`` and fails creating it. The retry finds ``P1`` new,
+    so nothing reaches ``Guard`` again; its date moved in the first Build, so
+    a Build of Reporting still rebuilds the shortcut's reader."""
+
+    from test_build_impact_lifecycle_cycle import REPORTING, pointer, warehouse_view
+
+    life.edit(
+        f"{REPORTING}/shortcuts.yml",
+        pointer() + f"  {REPORTING}/Sales.Guarded: {SALES}/Tables/Sales.Guard\n",
+    )
+    life.edit(
+        f"{REPORTING}/Sales.Reads.sql", warehouse_view("Sales.Reads", "Sales.Guarded")
+    )
+    installed = life.build(items=[REPORTING])
+    assert installed.error is None and installed.result.succeeded, installed.error
+    guard = NODES["Guard"].identity
+    before = life.registered(guard)["build_datetime"]
+
+    change(life, "P1")
+    p1 = f"object-{identity('P1').replace('/', '--')}"
+    first = life.build(items=[SALES], fail=lambda called: called == p1)
+    assert failed(first)
+    assert life.registered(identity("P1")) is None
+    assert life.registered(guard)["build_datetime"] != before
+
+    retry = life.build(items=[SALES])
+    assert retry.error is None and retry.result.succeeded, retry.error
+    assert identity("P1") in set(map(str, retry.selection.impact.new))
+    assert guard not in set(map(str, retry.selection.impact.impacted))
+
+    readers = life.build(items=[REPORTING])
+    assert readers.error is None and readers.result.succeeded, readers.error
+    assert f"{REPORTING}/Sales.Reads" in set(
+        map(str, readers.selection.selected_for_drop)
+    )
+
+
 # --- confirmation -------------------------------------------------------------------
 
 

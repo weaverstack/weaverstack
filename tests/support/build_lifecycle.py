@@ -465,6 +465,8 @@ class Lifecycle:
         withdrawn = set(certification.get("withdraw_before_work", ()))
         if "catalogue-before-build" in succeeded:
             self._registry(lambda identity: identity not in withdrawn)
+            for identity in certification.get("date_before_work", ()):
+                self.registered(identity)["build_datetime"] = step.instant
         if "publish-registry" in succeeded:
             self._publish(step, certification)
         if any(a.startswith("deregister-mirrors") for a in succeeded):
@@ -525,8 +527,9 @@ class Lifecycle:
                 identity = _identity_text(row)
                 if identity in published:
                     # Publication columns are insert-only (catalogue.render):
-                    # a row never withdrawn keeps its build datetime, and one
-                    # whose impact is not recorded is inserted with its own.
+                    # a row never withdrawn keeps its build datetime, and a
+                    # dropped one whose change goes no further is inserted
+                    # with its own.
                     present = self.registered(identity)
                     if present is not None:
                         stamp = present.get("build_datetime")

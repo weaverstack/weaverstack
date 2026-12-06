@@ -142,7 +142,8 @@ def test_logical_validation_definitions_follow_publication(
 def test_a_changed_prohibit_rebuild_object_is_kept_pending_and_re_registered(
     tmp_path, certified
 ):
-    """R5: never touched physically, decertified and published again."""
+    """R5: never touched physically and never decertified. Its date moves
+    before any work; publication moves its row to its document."""
 
     root = tmp_path / "repo"
     before = full_estate(root)
@@ -162,8 +163,8 @@ def test_a_changed_prohibit_rebuild_object_is_kept_pending_and_re_registered(
     obj = next(o for o in mapping["objects"] if o["identity"] == identity)
     assert obj["classification"] == "prohibited"
     assert obj["selected_for_build"] and not obj["selected_for_drop"]
-    withdrawn = mapping["certification"]["withdraw_before_work"]
-    assert (identity in withdrawn) == certified
+    assert identity not in mapping["certification"]["withdraw_before_work"]
+    assert identity in mapping["certification"]["date_before_work"]
     assert identity in mapping["certification"]["publish_after_success"]
     assert "keep_build_datetime" not in mapping["certification"]
     # Its changed document's declared shape is only read, before any work.

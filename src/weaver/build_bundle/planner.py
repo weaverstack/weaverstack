@@ -253,12 +253,12 @@ def generate_item_build_bundle(
         else []
     )
     omitted: list[OmittedNode] = []
-    # What is kept by Prohibit rebuild or copied in is built but never dropped
-    # or created, and keeps its Bookmark.
+    # What is kept or copied in is built but never dropped or created, and
+    # keeps its Bookmark.
     materialised = {
         identity: catalogue.mirrors[identity] for identity in selection.materialised
     }
-    preserved = set(selection.prohibited) | set(materialised)
+    preserved = set(selection.kept_data)
     effects: list[PlannedEffect] = list(
         kept_effects(
             selection,
@@ -268,9 +268,11 @@ def generate_item_build_bundle(
         )
     )
 
-    # Decertify everything rebuilt, including pointers refreshed in place.
-    # Deleting the Registry row also lets publication record a new build_datetime.
-    decertified = removed | selected_for_build
+    # Decertify what this Build drops, including pointers refreshed in place;
+    # publication inserts each row again with its date. What it keeps stays
+    # certified, and its date moves here if its change goes further.
+    decertified = removed | (selected_for_build - preserved)
+    dated = preserved - set(selection.kept_date)
     # Publication must compare against the post-deletion catalogue. Otherwise an
     # unchanged projection could compare equal and leave a rebuilt row deleted.
     deleted_claims = collect_claims(catalogue, decertified, stale_claims=stale_claims)
@@ -282,6 +284,7 @@ def generate_item_build_bundle(
         catalogue_target=catalogue_target,
         stale_claims=stale_claims,
         claims=deleted_claims,
+        dated=dated,
     )
     if catalogue_before is not None:
         stages.append(
@@ -365,11 +368,11 @@ def generate_item_build_bundle(
         for identity in selected_for_build
         if identity.item in repository.semantic_models
     }
-    # Nothing about these is recorded: publication inserts their rows again
-    # with the build datetime they had. One with no row has none to keep.
+    # Dropped, and their change goes no further: publication inserts their
+    # rows again with the date they had. One with no row has none to keep.
     kept_dates = {
         identity: catalogue.registered[identity].build_datetime
-        for identity in selection.kept_date
+        for identity in set(selection.kept_date) & decertified
         if identity in catalogue.registered
     }
     publication = planned_publication(
@@ -487,7 +490,9 @@ def generate_item_build_bundle(
             "runtime_state_established": [
                 one.to_mapping() for one in (*established_state, *view_state)
             ],
-            **publication_facts(publication, deleted_claims, kept_dates=kept_dates),
+            **publication_facts(
+                publication, deleted_claims, kept_dates=kept_dates, dated=dated
+            ),
             "observed_physical_types": {
                 str(identity): physical
                 for identity, physical in _physical_types(

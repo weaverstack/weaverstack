@@ -3,13 +3,15 @@
 The journey (``support.track_changes_journey``) asserts in Fabric that a
 tracked Table's rows are whole versions of its keys. These tests hold that
 check to rows it must refuse, and the journey's project to the one difference
-its twins are meant to have.
+its twins are meant to have. They hold its seventh step, which switches the
+twins on with their data kept, to the plan the journey reads its Build by.
 """
 
 from __future__ import annotations
 
 import pytest
 from support import track_changes_journey as journey
+from support.build_lifecycle import Lifecycle
 from support.weaver_test import weaver_test
 
 from weaver.declaration import parse_item_repository
@@ -108,6 +110,84 @@ def test_every_table_of_the_project_renders_its_load(tmp_path):
     repository = parse_item_repository(Location(str(tmp_path)))
     loads = [a for a in runtime_artefacts(repository) if a.role == "load"]
     assert len(loads) == 7
+
+
+def _project(root, **written) -> dict[str, str]:
+    journey.write_project(root, **written)
+    return {
+        str(path.relative_to(root)): path.read_text(encoding="utf-8")
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@weaver_test()
+def test_switching_the_twins_on_changes_their_header_alone(tmp_path):
+    before = _project(tmp_path / "before")
+    after = _project(tmp_path / "after", switched=True)
+    changed = {path for path in before if before[path] != after[path]}
+
+    assert before.keys() == after.keys()
+    assert changed == {
+        f"{journey.LAKE}/Tables/{journey.SCHEMA}__{journey.TWIN}.py",
+        f"{journey.LAKE}/Tables/{journey.SCHEMA}__{journey.WINDOW_TWIN}.py",
+        f"{journey.HOUSE}/{journey.SCHEMA}.{journey.TWIN}.sql",
+    }
+    for path in changed:
+        assert after[path].replace("Track changes: true\n\n", "") == before[path]
+    # No twin states a Cluster by, so each takes the tracked default.
+    assert not [path for path, text in after.items() if "Cluster by" in text]
+
+
+@weaver_test()
+def test_the_seventh_step_keys_the_warehouse_twin_and_creates_nothing(
+    tmp_path, monkeypatch
+):
+    """The actions the journey reads its seventh Build by, planned without a tenant."""
+
+    targets = {journey.LAKE: "Sales_LH", journey.HOUSE: "Reporting_WH"}
+    life = Lifecycle(
+        tmp_path / "repo", _project(tmp_path / "before"), monkeypatch, targets=targets
+    )
+    first = life.build()
+    assert first.error is None and first.result.succeeded, first.statuses
+    life.load()
+    assert life.build().result.succeeded
+
+    for path, text in _project(tmp_path / "after", switched=True).items():
+        life.edit(path, text)
+    step = life.build(no_rebuild=list(journey.NO_REBUILD))
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    ids = [
+        action.id
+        for _, _, action in step.plan.actions()
+        if action.executor != "completion_gate"
+    ]
+    house = f"{journey.HOUSE}/{journey.SCHEMA}.{journey.TWIN}".replace("/", "--")
+    assert [name for name in ids if name.startswith("key-")] == [f"key-{house}"]
+    assert not [name for name in ids if name.startswith("object-")]
+    assert sorted(name for name in ids if name.startswith("cluster-")) == sorted(
+        f"cluster-{name}".replace("/", "--") for name in journey.NO_REBUILD
+    )
+
+
+@weaver_test()
+def test_the_eighth_load_is_one_change_one_removal_and_one_new_key():
+    before, after = journey.STATES[journey.SWITCH], journey.STATES[journey.AFTER]
+    assert before == journey.STATES["6"]
+    assert sorted(set(before) - set(after)) == [journey.REMOVED_AGAIN]
+    assert sorted(set(after) - set(before)) == [journey.ADDED_AGAIN]
+    assert [key for key in before if key in after and before[key] != after[key]] == [
+        journey.CHANGED_AGAIN
+    ]
+    assert journey.COUNTS[journey.AFTER] == [1, 1, 1]
+    # Nothing earlier touched the keys it changes and removes, so each twin
+    # holds them in the one row its reload wrote.
+    earlier = (journey.CHANGED, journey.REMOVED, journey.RETAKES, *journey.REFUSED)
+    assert not {journey.CHANGED_AGAIN, journey.REMOVED_AGAIN} & set(earlier)
+    assert 100 / len(before) < journey.DELETE_LIMIT
+    assert len(before) >= journey.STABILITY_ROWS
 
 
 @weaver_test()

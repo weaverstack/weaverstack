@@ -1,11 +1,14 @@
-"""``Track changes`` on both engines, over six loads, from both positions.
+"""``Track changes`` on both engines, switched on in place, from both positions.
 
 One journey (``support.track_changes_journey``) builds tracked Tables on both
 engines, each beside an untracked twin, and loads them six times: a first load,
 a change with a removal and a new key, the removed key returned beside a key
 taking a unique value only an ended row holds, an unchanged load, a load its
 stability threshold refuses, and a reload. A full and an incremental load run
-on the Lakehouse, and an incremental one on the Warehouse. The desktop drives it
+on the Lakehouse, and an incremental one on the Warehouse. A Build then
+switches every twin on, named in ``no_rebuild`` so that its rows and Bookmark
+are kept, and one more load ends and keeps the rows it replaces and removes in
+each. The desktop drives it
 through its ``ConsoleSession``; Fabric is sent the same source and drives it
 through a ``NotebookSession``. Each fixture runs the journey once over the
 emptied estate, and its test asserts against what each step left.

@@ -1,8 +1,9 @@
-"""``Track changes`` on each engine, beside an untracked twin, over six loads.
+"""``Track changes`` on each engine, beside a twin that is switched on in place.
 
 :func:`run` is given a Session and drives the public operations over one
 project. Each engine holds a Table declared ``Track changes: true`` and a twin
-that differs only in that header, loaded from one landed source.
+that differs only in that header, loaded from one landed source. After six
+loads the twins are switched on with their data kept, and loaded once more.
 
 .. code-block:: text
 
@@ -25,6 +26,11 @@ that differs only in that header, loaded from one landed source.
     4  Load, unchanged             nothing is written
     5  Load a removal too large    refused, and nothing is written
     6  Reload                      the ended rows go; the bookmark starts again
+    7  Build, the twins switched   each twin keeps every row and its Bookmark,
+       on and named in no_rebuild  is set to load, and is keyed and clustered
+                                   as the Table tracked all along
+    8  Load a change, a removal    each twin ends the replaced and the removed
+       and a new key               row at one instant and keeps them
 
 A desktop calls it with its ``ConsoleSession``; Fabric is sent this module's
 source and calls it with a ``NotebookSession``. It imports only Weaver and the
@@ -49,6 +55,14 @@ WINDOW_TWIN = "WindowTwin"
 READER = "Current"
 PAIR = (TRACKED, TWIN)
 WINDOW_PAIR = (WINDOW, WINDOW_TWIN)
+#: The Tables that start untracked. Step 7 switches each on, named in
+#: ``no_rebuild`` so that its data is kept.
+TWINS = (TWIN, WINDOW_TWIN)
+#: Each twin by its full name: both engines hold a ``Sales.Twin``.
+NO_REBUILD = (
+    *(f"{LAKE}/Tables/{SCHEMA}.{name}" for name in TWINS),
+    f"{HOUSE}/{SCHEMA}.{TWIN}",
+)
 
 #: The incremental pairs declare it. An incremental load is refused where a
 #: row it writes takes a value another key's row holds.
@@ -63,7 +77,10 @@ LIVE = "9999-12-31 23:59:59.999999"
 DELETE_LIMIT = 22
 STABILITY_ROWS = 10
 
+#: The six loads the twins make untracked, then the Build that switches them
+#: on and the load after it.
 STEPS = ("1", "2", "3", "4", "5", "6")
+SWITCH, AFTER = "7", "8"
 
 # --- the source at each step ----------------------------------------------------------
 
@@ -72,6 +89,8 @@ CHANGED, REMOVED, ADDED = 2, 3, 31
 #: by then only an ended row holds.
 RETAKES = 4
 REFUSED = tuple(range(20, 27))
+#: What step 8's load changes, removes and adds, once every Table is tracked.
+CHANGED_AGAIN, REMOVED_AGAIN, ADDED_AGAIN = 5, 6, 32
 
 
 def _states():
@@ -87,7 +106,19 @@ def _states():
         RETAKES: [first[RETAKES][0], first[CHANGED][1]],
     }
     fifth = {key: value for key, value in third.items() if key not in REFUSED}
-    return {"1": first, "2": second, "3": third, "4": third, "5": fifth, "6": fifth}
+    eighth = {key: value for key, value in fifth.items() if key != REMOVED_AGAIN}
+    eighth[CHANGED_AGAIN] = [fifth[CHANGED_AGAIN][0], 888]
+    eighth[ADDED_AGAIN] = ["R2", ADDED_AGAIN * 10]
+    return {
+        "1": first,
+        "2": second,
+        "3": third,
+        "4": third,
+        "5": fifth,
+        "6": fifth,
+        SWITCH: fifth,
+        AFTER: eighth,
+    }
 
 
 STATES = _states()
@@ -101,10 +132,12 @@ COUNTS = {
     "4": [0, 0, 0],
     "5": None,
     "6": [24, 0, 0],
+    AFTER: [1, 1, 1],
 }
 
-#: The ended rows the tracked Table holds after each step.
-ENDED = {"1": 0, "2": 2, "3": 3, "4": 3, "5": 3, "6": 0}
+#: The ended rows the tracked Table holds after each step. After step 8 its
+#: twin holds as many.
+ENDED = {"1": 0, "2": 2, "3": 3, "4": 3, "5": 3, "6": 0, SWITCH: 0, AFTER: 2}
 
 
 def _rows(state):
@@ -261,8 +294,11 @@ select cast(OrderId as int) as OrderId
 """
 
 
-def write_project(root) -> None:
-    """Write both items: each tracked Table beside its twin."""
+def write_project(root, *, switched=False) -> None:
+    """Write both items: each tracked Table beside its twin.
+
+    ``switched`` writes the twins declared ``Track changes: true`` too.
+    """
 
     lake = Path(root) / "Lakehouse" / LAKE.split("/")[1]
     house = Path(root) / "Warehouse" / HOUSE.split("/")[1]
@@ -271,14 +307,14 @@ def write_project(root) -> None:
         lake / "schemas" / f"{SCHEMA}.yml": schema,
         house / "schemas" / f"{SCHEMA}.yml": schema,
         lake / "Tables" / f"{SCHEMA}__{TRACKED}.py": _lake_table(TRACKED, True),
-        lake / "Tables" / f"{SCHEMA}__{TWIN}.py": _lake_table(TWIN, False),
+        lake / "Tables" / f"{SCHEMA}__{TWIN}.py": _lake_table(TWIN, switched),
         lake / "Tables" / f"{SCHEMA}__{WINDOW}.py": _lake_window(WINDOW, True),
         lake / "Tables" / f"{SCHEMA}__{WINDOW_TWIN}.py": _lake_window(
-            WINDOW_TWIN, False
+            WINDOW_TWIN, switched
         ),
         lake / "Tables" / f"{SCHEMA}__{READER}.py": _lake_reader(),
         house / f"{SCHEMA}.{TRACKED}.sql": _house_table(TRACKED, True),
-        house / f"{SCHEMA}.{TWIN}.sql": _house_table(TWIN, False),
+        house / f"{SCHEMA}.{TWIN}.sql": _house_table(TWIN, switched),
     }
     for path, text in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -512,8 +548,28 @@ def _loaded(report):
     }
 
 
+def _built(result):
+    """A Build's outcome, and each action's with when it started and ended."""
+
+    def instant(value):
+        return None if value is None else value.isoformat(timespec="microseconds")
+
+    return {
+        "succeeded": bool(result.succeeded),
+        "actions": {
+            action.action_id: [
+                action.status,
+                action.error_message,
+                instant(action.started_at),
+                instant(action.finished_at),
+            ]
+            for action in result.installation_report.action_results()
+        },
+    }
+
+
 def run(session, *, position, root, lakehouse, warehouse, catalogue, lake):
-    """Drive the six loads from ``position``; return what each step left.
+    """Drive the eight steps from ``position``; return what each step left.
 
     ``lake(observe=..., land=...)`` reads the Lakehouse where Spark is and then
     replaces its landed source, in one submission (:func:`lake_step`).
@@ -550,19 +606,11 @@ def run(session, *, position, root, lakehouse, warehouse, catalogue, lake):
     # ends here with what failed.
     assert built.succeeded and not failed, failed
 
-    #: A refusal is returned, and every load is attempted, where the run
-    #: tolerates faults.
-    options = {"5": {"fault_tolerant": True}, "6": {"reload": True}}
-    for step, following in zip(STEPS, (*STEPS[1:], None), strict=True):
-        loaded = timed(
-            f"load {step}",
-            lambda step=step: weaver.load(
-                [LAKE, HOUSE], session=session, **options.get(step, {})
-            ),
-        )
+    def left(step, following):
+        """What ``step`` left, read once, before the next step's source lands."""
+
         moves = following is not None and STATES[following] != STATES[step]
-        seen["steps"][step] = {
-            "loaded": _loaded(loaded),
+        evidence = {
             "lake": lake(
                 observe=True, land=_rows(STATES[following]) if moves else None
             ),
@@ -571,6 +619,39 @@ def run(session, *, position, root, lakehouse, warehouse, catalogue, lake):
         }
         if moves:
             land_house(STATES[step], STATES[following])
+        return evidence
+
+    def load(step, **options):
+        loaded = timed(
+            f"load {step}",
+            lambda: weaver.load([LAKE, HOUSE], session=session, **options),
+        )
+        return {"loaded": _loaded(loaded)}
+
+    #: A refusal is returned, and every load is attempted, where the run
+    #: tolerates faults.
+    options = {"5": {"fault_tolerant": True}, "6": {"reload": True}}
+    for step, following in zip(STEPS, (*STEPS[1:], SWITCH), strict=True):
+        seen["steps"][step] = {
+            **load(step, **options.get(step, {})),
+            **left(step, following),
+        }
+
+    # 7. The twins start tracking changes. Named in no_rebuild, each keeps its
+    # data. The Build's outcome is read with the rest, so a failed one is
+    # reported with what it left.
+    write_project(root, switched=True)
+    switched = timed(
+        f"build {SWITCH}",
+        lambda: weaver.build(
+            str(root),
+            items=items,
+            session=session,
+            no_rebuild=list(NO_REBUILD),
+        ),
+    )
+    seen["steps"][SWITCH] = {"built": _built(switched), **left(SWITCH, AFTER)}
+    seen["steps"][AFTER] = {**load(AFTER), **left(AFTER, None)}
     return _plain(seen)
 
 
@@ -737,27 +818,115 @@ def assert_journey(seen):
         for name in names:
             assert state("6", name)["bookmark"] > state("5", name)["bookmark"]
 
-    lake = {step: steps[step]["lake"] for step in STEPS}
+        # 7. Switched on with its data kept, the twin holds every row it held,
+        # with every datetime and identity value, and keeps its Bookmark. It
+        # is set to load, and recorded and clustered as the Table that was
+        # tracked all along, which the Build leaves as it was.
+        was, now = table("6", twinned), table(SWITCH, twinned)
+        where = (seen["position"], engine, twinned, SWITCH)
+        assert now["rows"] == was["rows"] and len(now["rows"]) == 24, where
+        assert state(SWITCH, twinned)["bookmark"] == state("6", twinned)["bookmark"]
+        assert state(SWITCH, twinned)["result"] == "Pending", state(SWITCH, twinned)
+        dictionary = steps[SWITCH]["catalogue"]["dictionary"]
+        assert dictionary[f"{item_type}/{twinned}"] == [delete_datetime, True]
+        assert dictionary[f"{item_type}/{kept}"] == [delete_datetime, True]
+        assert now["clustering"] == [delete_datetime], (engine, twinned)
+        assert table(SWITCH, kept) == table("6", kept), (engine, kept)
+        assert state(SWITCH, kept) == state("6", kept), (engine, kept)
+
+        # 8. Every Table is tracked. One instant ends the row the twin's load
+        # replaces and the row it removes, and begins the new ones. The ended
+        # rows are the rows its untracked loads wrote, kept.
+        for name in names:
+            rows = table(AFTER, name)["rows"]
+            where = (seen["position"], engine, name, AFTER)
+            assert _current(rows) == _rows(STATES[AFTER]), where
+            assert_row_model(rows, ended=ENDED[AFTER])
+            node = _node(steps[AFTER]["loaded"], item, name)
+            recorded = state(AFTER, name)
+            assert node["status"] == "succeeded", (where, node)
+            assert _counted(node) == COUNTS[AFTER], (where, node)
+            assert recorded["result"] == "Succeeded", (where, recorded)
+            assert recorded["counts"] == COUNTS[AFTER], (where, recorded)
+            assert recorded["bookmark"] > state(SWITCH, name)["bookmark"], where
+        held, rows = now["rows"], table(AFTER, twinned)["rows"]
+        replaced, opened = _of(rows, CHANGED_AGAIN)
+        (removed,) = _of(rows, REMOVED_AGAIN)
+        (new,) = _of(rows, ADDED_AGAIN)
+        instant = opened[5]
+        assert replaced[6] == removed[6] == new[4] == new[5] == instant
+        assert opened[6] == new[6] == LIVE
+        assert [replaced[:6]] == [row[:6] for row in _of(held, CHANGED_AGAIN)]
+        assert [removed[:6]] == [row[:6] for row in _of(held, REMOVED_AGAIN)]
+        assert opened[:3] == [CHANGED_AGAIN, *STATES[AFTER][CHANGED_AGAIN]]
+        assert opened[4] == replaced[4] < instant and opened[3] != replaced[3]
+        # A row the load did not touch is the row the twin held untracked.
+        assert _of(rows, 1) == _of(held, 1)
+
+    assert steps[AFTER]["loaded"]["succeeded"] is True
+    lake = {step: steps[step]["lake"] for step in (*STEPS, SWITCH, AFTER)}
     for step in STEPS:
         # A reader of the current rows holds what the twin holds.
         assert lake[step]["reader"] == _rows(STATES[step if step != "5" else "4"])
+    # The reader loads again only at step 8, with the Table it reads.
+    assert lake[SWITCH]["reader"] == lake["6"]["reader"]
+    assert lake[AFTER]["reader"] == _rows(STATES[AFTER])
+
+    def added(name, earlier, later):
+        before = lake[earlier]["tables"][name]["operations"]
+        after = lake[later]["tables"][name]["operations"]
+        # The Delta history is kept: what follows is added to it.
+        assert after[: len(before)] == before, (name, earlier, later)
+        return after[len(before) :]
+
     # A Lakehouse load that ends and opens rows is one commit.
-    for name in (TRACKED, WINDOW):
-        for earlier, later in (("1", "2"), ("2", "3")):
-            before = lake[earlier]["tables"][name]["operations"]
-            added = lake[later]["tables"][name]["operations"][len(before) :]
-            assert added[0] == "MERGE", (name, added)
-            assert set(added[1:]) <= {"OPTIMIZE"}, (name, added)
+    for name, loads in (
+        (TRACKED, (("1", "2"), ("2", "3"), (SWITCH, AFTER))),
+        (WINDOW, (("1", "2"), ("2", "3"), (SWITCH, AFTER))),
+        (TWIN, ((SWITCH, AFTER),)),
+        (WINDOW_TWIN, ((SWITCH, AFTER),)),
+    ):
+        for earlier, later in loads:
+            commits = added(name, earlier, later)
+            assert commits[0] == "MERGE", (name, commits)
+            assert set(commits[1:]) <= {"OPTIMIZE"}, (name, commits)
+    # Switched on, a Lakehouse twin is only clustered: no commit writes a row.
+    for name in TWINS:
+        commits = added(name, "6", SWITCH)
+        assert commits[0] == "CLUSTER BY", (name, commits)
+        assert set(commits[1:]) <= {"OPTIMIZE"}, (name, commits)
 
     # The Warehouse key is the primary key with the update datetime, which
     # tells one key's rows apart.
     house = steps["1"]["house"]["tables"]
     assert house[TRACKED]["key"] == ["OrderId", "Row update datetime"]
     assert house[TWIN]["key"] == ["OrderId"]
-    assert steps["6"]["house"]["tables"][TRACKED]["key"] == house[TRACKED]["key"]
+    for name in PAIR:
+        assert steps["6"]["house"]["tables"][name]["key"] == house[name]["key"]
+    # Switched on, the twin takes that key, and its loads keep it.
+    for step in (SWITCH, AFTER):
+        for name in PAIR:
+            assert steps[step]["house"]["tables"][name]["key"] == house[TRACKED]["key"]
+
+    # 7. The Build that switches the twins on creates no Table. It changes the
+    # Warehouse twin's key in an action of its own, before the swap that
+    # clusters the same table, and a Lakehouse twin has no key to change.
+    built = steps[SWITCH]["built"]
+    actions = built["actions"]
+    failed = {name: result for name, result in actions.items() if result[0] == "failed"}
+    assert built["succeeded"] and not failed, failed
+    slug = f"{HOUSE}/{SCHEMA}.{TWIN}".replace("/", "--")
+    changes = [name for name in actions if name.startswith(("key-", "cluster-"))]
+    assert sorted(changes) == sorted(
+        [f"key-{slug}", *(f"cluster-{name}".replace("/", "--") for name in NO_REBUILD)]
+    )
+    assert {actions[name][0] for name in changes} == {"succeeded"}, actions
+    assert not [name for name in actions if name.startswith("object-")], sorted(actions)
+    keyed, clustered = actions[f"key-{slug}"][3], actions[f"cluster-{slug}"][2]
+    assert keyed and clustered and keyed <= clustered, (keyed, clustered)
 
 
 def times(seen) -> dict:
-    """The elapsed seconds of the Build and of each load."""
+    """The elapsed seconds of each Build and of each load."""
 
     return {"position": seen["position"], **seen["seconds"]}

@@ -1147,6 +1147,32 @@ Enforceable as the corresponding code lands:
   Spark creation use reader 3/writer 7 by default; schema features are per Table.
   Explicit minima may be raised by features required by that Table. The direct
   profile verifies the committed protocol, schema and properties before publishing.
+- **A Table's clustering is its `Cluster by` header, and is read from the
+  table.** `Cluster by` is a YAML list of up to four columns of a Lakehouse or
+  Warehouse Table, a Weaver audit column in either spelling among them
+  (`weaver.declaration.clustering`). Absent and empty both mean unclustered. A
+  declared Schema refuses a column it lacks, or one of a type the engine does
+  not cluster, when the document is parsed; an inferred one refuses in the
+  creation action, before the table exists. A Warehouse table is created
+  `with (cluster by (…))`. A Lakehouse Table is clustered by `ALTER TABLE …
+  CLUSTER BY` once either route has created it, so the direct profile and its
+  verification cover the commit delta-rs wrote, and clustering is the commit
+  after. Delta then reports reader 2 with the same table features, which the
+  in-place shape check accepts for a declared reader 3. A clustering column
+  beyond Delta's first 32 is named in `delta.dataSkippingStatsColumns`, with
+  the leading columns Delta gathers statistics for. No catalogue table records
+  clustering: a `cluster_table` action compares the physical table's
+  (`DESCRIBE DETAIL`, `sys.index_columns.data_clustering_ordinal`) with the
+  declared one, in order, and writes nothing when they agree. Otherwise a
+  Lakehouse Table is altered and optimised once, in full when it was already
+  clustered, because a plain `OPTIMIZE` leaves files clustered otherwise where
+  they are. A Warehouse table cannot be altered, so one transaction copies it
+  into a table clustered as declared, renames the table away and the copy into
+  its place, drops the table and adds the key constraint again
+  (`in_place.warehouse_cluster_swap`); a failure rolls back to the table as it
+  was. The swap replaces the table's OneLake folder, absent for up to half a
+  minute, and its Delta history starts again. No planner emits
+  `cluster_table`.
 - **Semantic models compile without a catalogue.** With no catalogue, Build
   accepts only SemanticModel items, deploys every selected model and verifies
   readback on the model; Load refreshes the named models and records nothing.

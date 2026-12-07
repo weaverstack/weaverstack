@@ -1,12 +1,13 @@
 """Clustering at creation and in place, on both engines, as one scenario.
 
-:func:`run` is given a Session and executes real Build actions through
-``execute_install_action``: tables created clustered, and tables that keep
-their rows gaining, changing and losing their clustering. A desktop calls it
-with its ``ConsoleSession``; Fabric is sent this module's source and calls it
-with a ``NotebookSession``. It imports only Weaver and the standard library,
-so both positions run the same code and are held to the same expectations
-(:func:`assert_lakehouse`, :func:`assert_warehouse`).
+:func:`run_lakehouse` and :func:`run_warehouse` are given a Session and
+execute real Build actions through ``execute_install_action``: tables created
+clustered, and tables that keep their rows gaining, changing and losing their
+clustering. A desktop calls them with its ``ConsoleSession``; Fabric is sent
+this module's source and calls them with a ``NotebookSession``. It imports
+only Weaver and the standard library, so both positions run the same code and
+are held to the same expectations (:func:`assert_lakehouse`,
+:func:`assert_warehouse`).
 
 Every table is small and named for the position that made it, so the two
 positions share one schema in the suite's fixed items.

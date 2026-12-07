@@ -15,6 +15,8 @@ from typing import Any
 import yaml
 
 from ..errors import MetadataError
+from .clustering import CLUSTER_BY, MAX_CLUSTER_COLUMNS, unclusterable_message
+from .clustering import clusterable as _clusterable
 
 FOLDER = "Folder"
 TABLE = "Table"
@@ -157,6 +159,7 @@ _KIND_KEYS = {
         "Identity",
         "Delta minReaderVersion",
         "Delta minWriterVersion",
+        CLUSTER_BY,
         "Comparison columns",
         "Comparison exclusions",
         "Incremental",
@@ -292,6 +295,22 @@ _RESERVED_AUDIT_NAMES = frozenset(
     for logical in AUDIT_COLUMNS
     for spelling in (logical, logical.replace(" ", "_"))
 )
+
+
+def _managed_column_name(name: str, language: str) -> str | None:
+    """The physical name of the audit or signature column ``name`` spells.
+
+    Either spelling in any case names it, as every one is reserved. ``None``
+    for any other name.
+    """
+
+    folded = name.lower().replace("_", " ")
+    for logical in AUDIT_COLUMNS:
+        if folded == logical.lower():
+            return audit_column_name(logical, language)
+    if folded == SIGNATURE_COLUMN.lower():
+        return signature_column_name(language)
+    return None
 
 
 def _audit_columns(language: str) -> tuple["Column", ...]:
@@ -491,6 +510,9 @@ class WeaverDocument:
     raw: dict[str, Any] = field(default_factory=dict)
     declared_delta_min_reader_version: int | None = None
     declared_delta_min_writer_version: int | None = None
+    #: The ``Cluster by`` header as written: ``None`` when absent, and empty
+    #: for ``Cluster by: []``. See :attr:`cluster_by`.
+    declared_cluster_by: tuple[str, ...] | None = None
     #: A DAX Test's expected side: a logical Warehouse or Lakehouse and the
     #: query run there.
     expected_source: str | None = None
@@ -509,6 +531,20 @@ class WeaverDocument:
 
         value = self.declared_delta_min_writer_version
         return DEFAULT_MIN_WRITER_VERSION if value is None else value
+
+    @property
+    def cluster_by(self) -> tuple[str, ...]:
+        """The table's clustering columns, by their physical names.
+
+        Empty for an unclustered table, which an absent header and
+        ``Cluster by: []`` both declare. A Weaver column is named in either
+        spelling and resolves to the one this table's engine stores.
+        """
+
+        return tuple(
+            _managed_column_name(name, self.language) or name
+            for name in self.declared_cluster_by or ()
+        )
 
     @property
     def qualified(self) -> str:
@@ -764,6 +800,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         loaded.get("Comparison exclusions"), "Comparison exclusions"
     )
     column_notes = _parse_column_notes(loaded.get("Column notes"))
+    cluster_by = _parse_cluster_by(loaded)
 
     _validate_columns(
         kind=kind,
@@ -776,6 +813,13 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         comparison=comparison,
         exclusions=exclusions,
         notes=column_notes,
+    )
+    _validate_cluster_by(
+        cluster_by or (),
+        language=language,
+        declared_columns=declared_columns,
+        identity=identity,
+        keyed=bool(primary_key) and has_load_procedure,
     )
 
     if kind == TABLE:
@@ -844,6 +888,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         declared_delta_min_writer_version=_parse_delta_minimum(
             loaded, "Delta minWriterVersion", maximum=7
         ),
+        declared_cluster_by=cluster_by,
     )
 
 
@@ -1419,6 +1464,74 @@ def _parse_delta_minimum(raw: dict[str, Any], key: str, *, maximum: int) -> int 
     if type(value) is not int or not 1 <= value <= maximum:
         raise MetadataError(f"{key} must be an integer from 1 to {maximum}")
     return value
+
+
+def _parse_cluster_by(raw: dict[str, Any]) -> tuple[str, ...] | None:
+    """Up to four columns to cluster by; ``None`` when the header is absent."""
+
+    if CLUSTER_BY not in raw:
+        return None
+    value = raw[CLUSTER_BY]
+    if not isinstance(value, list):
+        raise MetadataError(
+            f"{CLUSTER_BY} must be a YAML list of up to {MAX_CLUSTER_COLUMNS} "
+            f"columns, such as\n{CLUSTER_BY}: [Order date, Region]\n"
+            f"Write {CLUSTER_BY}: [] for a table that is not clustered."
+        )
+    columns: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise MetadataError(f"{CLUSTER_BY} entries must be non-empty column names")
+        columns.append(entry.strip())
+    if len(set(columns)) != len(columns):
+        raise MetadataError(f"{CLUSTER_BY} must not repeat columns")
+    if len(columns) > MAX_CLUSTER_COLUMNS:
+        raise MetadataError(
+            f"{CLUSTER_BY} names {len(columns)} columns, and a table is "
+            f"clustered by at most {MAX_CLUSTER_COLUMNS}. Keep the "
+            f"{MAX_CLUSTER_COLUMNS} that queries and loads filter on most."
+        )
+    return tuple(columns)
+
+
+def _validate_cluster_by(
+    cluster_by: tuple[str, ...],
+    *,
+    language: str,
+    declared_columns: tuple[Column, ...],
+    identity: str | None,
+    keyed: bool,
+) -> None:
+    """Refuse a clustering column the declared table lacks or cannot cluster.
+
+    A table whose columns its query decides is checked when it is built, where
+    its columns and their types are known.
+    """
+
+    warehouse = language == SQL
+    types = {column.name: column.type for column in declared_columns}
+    if identity is not None:
+        types[identity] = IDENTITY_TYPE
+    for name in cluster_by:
+        managed = _managed_column_name(name, language)
+        if managed == signature_column_name(language):
+            if not keyed:
+                raise MetadataError(
+                    f"{CLUSTER_BY} names {name}, and only a table with a Primary "
+                    f"key and a load procedure has that column. Remove {name} "
+                    f"from {CLUSTER_BY}"
+                )
+            type_ = _SIGNATURE_TYPES[language]
+        elif managed is not None:
+            type_ = _AUDIT_TYPES[language]
+        elif declared_columns and name not in types:
+            raise MetadataError(
+                f"{CLUSTER_BY} names column(s) that are not in Schema: {name}"
+            )
+        else:
+            type_ = types.get(name)
+        if type_ is not None and not _clusterable(type_, warehouse=warehouse):
+            raise MetadataError(unclusterable_message(name, type_, warehouse=warehouse))
 
 
 def _parse_identity(value: Any) -> str | None:

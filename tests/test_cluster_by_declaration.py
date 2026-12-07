@@ -1,0 +1,186 @@
+"""The ``Cluster by`` header: what it accepts and what it refuses."""
+
+from __future__ import annotations
+
+import pytest
+from support.weaver_test import weaver_test
+
+from weaver.declaration.clustering import clusterable
+from weaver.declaration.columns import metadata_column_references
+from weaver.declaration.metadata import PYTHON, SPARK_SQL, SQL, parse_document
+from weaver.errors import MetadataError
+
+HEADER = (
+    "Table ID: Sales.Order\nDescription: Orders.\nLineage: A file.\n"
+    "Dependencies: []\nPrimary key: OrderId\n"
+)
+SCHEMA = (
+    "Schema:\n  OrderId: {key}\n  OrderDate: date\n  Region: {text}\n  Flag: {flag}\n"
+)
+WAREHOUSE_SCHEMA = SCHEMA.format(key="int", text="varchar(20)", flag="bit")
+LAKEHOUSE_SCHEMA = SCHEMA.format(key="bigint", text="string", flag="boolean")
+
+
+def _document(extra="", *, language=SQL, schema=None):
+    if schema is None:
+        schema = WAREHOUSE_SCHEMA if language == SQL else LAKEHOUSE_SCHEMA
+    return parse_document(HEADER + schema + extra, language=language)
+
+
+@weaver_test()
+@pytest.mark.parametrize("language", [SQL, SPARK_SQL, PYTHON])
+def test_a_table_names_the_columns_it_is_clustered_by(language):
+    document = _document("Cluster by: [OrderDate, Region]\n", language=language)
+    assert document.declared_cluster_by == ("OrderDate", "Region")
+    assert document.cluster_by == ("OrderDate", "Region")
+
+
+@weaver_test()
+@pytest.mark.parametrize("language", [SQL, SPARK_SQL])
+def test_an_absent_header_and_an_empty_one_both_mean_none(language):
+    absent = _document(language=language)
+    empty = _document("Cluster by: []\n", language=language)
+    assert absent.declared_cluster_by is None and empty.declared_cluster_by == ()
+    assert absent.cluster_by == empty.cluster_by == ()
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "language, written, physical",
+    [
+        (SQL, "Row delete datetime", "Row delete datetime"),
+        (SQL, "row_delete_datetime", "Row delete datetime"),
+        (SPARK_SQL, "Row delete datetime", "row_delete_datetime"),
+        (SPARK_SQL, "row_delete_datetime", "row_delete_datetime"),
+        (SPARK_SQL, "Row signature", "row_signature"),
+    ],
+)
+def test_an_audit_column_is_named_in_either_spelling(language, written, physical):
+    document = _document(f"Cluster by: [OrderDate, {written}]\n", language=language)
+    assert document.cluster_by == ("OrderDate", physical)
+    # A Weaver column is not among the built columns a reference resolves to.
+    assert ("Cluster by", "OrderDate") in metadata_column_references(document)
+    assert ("Cluster by", physical) not in metadata_column_references(document)
+
+
+@weaver_test()
+def test_the_identity_column_may_be_named():
+    document = _document("Identity: OrderKey\nCluster by: [OrderKey]\n")
+    assert document.cluster_by == ("OrderKey",)
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ("OrderDate", "must be a YAML list"),
+        ("OrderDate, Region", "must be a YAML list"),
+        ("[OrderDate, OrderDate]", "must not repeat columns"),
+        ("[OrderDate, '']", "non-empty column names"),
+        ("[OrderDate, 3]", "non-empty column names"),
+        ("[OrderId, OrderDate, Region, A, B]", "names 5 columns"),
+        ("[Missing]", "not in Schema: Missing"),
+    ],
+)
+def test_a_malformed_header_is_refused_when_the_document_is_parsed(value, message):
+    schema = WAREHOUSE_SCHEMA + "  A: int\n  B: int\n"
+    with pytest.raises(MetadataError, match=message):
+        _document(f"Cluster by: {value}\n", schema=schema)
+
+
+@weaver_test()
+def test_four_columns_are_accepted():
+    schema = WAREHOUSE_SCHEMA + "  A: int\n"
+    document = _document("Cluster by: [OrderId, OrderDate, Region, A]\n", schema=schema)
+    assert len(document.cluster_by) == 4
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "language, type_",
+    [
+        (SQL, "bit"),
+        (SQL, "uniqueidentifier"),
+        (SQL, "varbinary(32)"),
+        (SQL, "varchar(max)"),
+        (SPARK_SQL, "boolean"),
+        (SPARK_SQL, "BINARY"),
+        (SPARK_SQL, "variant"),
+    ],
+)
+def test_a_type_the_engine_cannot_cluster_is_refused(language, type_):
+    engine = "Warehouse" if language == SQL else "Lakehouse"
+    schema = f"Schema:\n  OrderId: int\n  Odd: {type_}\n"
+    with pytest.raises(MetadataError) as refused:
+        _document("Cluster by: [Odd]\n", language=language, schema=schema)
+    assert str(refused.value) == (
+        f"Cluster by names Odd, and a {engine} cannot cluster by its type, {type_}. "
+        "Name a column of another type, or remove Odd from Cluster by"
+    )
+
+
+@weaver_test()
+def test_a_warehouse_cannot_cluster_by_its_row_signature():
+    with pytest.raises(MetadataError, match=r"cannot cluster by its type, varbinary"):
+        _document("Cluster by: [Row signature]\n")
+
+
+@weaver_test()
+def test_a_table_with_no_key_has_no_row_signature_to_cluster_by():
+    header = HEADER.replace("Primary key: OrderId\n", "")
+    with pytest.raises(MetadataError, match="only a table with a Primary key"):
+        parse_document(
+            header + LAKEHOUSE_SCHEMA + "Cluster by: [row_signature]\n",
+            language=SPARK_SQL,
+        )
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "type_, warehouse, expected",
+    [
+        ("decimal(18, 2)", True, True),
+        ("datetime2(6)", True, True),
+        ("varchar(8000)", True, True),
+        ("VARBINARY(max)", True, False),
+        ("array<int>", False, True),
+        ("struct<a:boolean>", False, True),
+        ("timestamp_ntz", False, True),
+        ("Boolean", False, False),
+    ],
+)
+def test_what_each_engine_clusters(type_, warehouse, expected):
+    assert clusterable(type_, warehouse=warehouse) is expected
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "kind, language",
+    [("View", SQL), ("View", SPARK_SQL), ("Folder", PYTHON)],
+)
+def test_only_a_table_is_clustered(kind, language):
+    header = (
+        f"{kind} ID: Sales.Order\nDescription: Orders.\nLineage: A file.\n"
+        "Dependencies: []\nCluster by: [OrderDate]\n"
+    )
+    with pytest.raises(MetadataError, match="Cluster by belongs to Table"):
+        parse_document(header, language=language)
+
+
+@weaver_test()
+@pytest.mark.parametrize("kind", ["Test", "Assumption"])
+def test_a_validation_is_not_clustered(kind):
+    header = f"{kind} ID: Sales.Order\nDescription: Orders.\nCluster by: [OrderDate]\n"
+    with pytest.raises(MetadataError, match="Cluster by belongs to Table"):
+        parse_document(header, language=SQL)
+
+
+@weaver_test()
+def test_an_inferred_table_defers_its_columns_to_the_build():
+    document = parse_document(
+        HEADER + "Cluster by: [OrderDate, Anything]\n", language=SQL
+    )
+    assert document.cluster_by == ("OrderDate", "Anything")
+    references = metadata_column_references(document)
+    assert ("Cluster by", "OrderDate") in references
+    assert ("Cluster by", "Anything") in references

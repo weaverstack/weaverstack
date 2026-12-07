@@ -1,8 +1,8 @@
 """Internal mechanics for clearing a physical target.
 
 Wipe clears a target after reporting its planned removals. Lakehouse shortcuts
-are removed through the workspace before storage is swept, so a wipe cannot
-affect their source items. Warehouse system schemas are retained.
+are removed through the workspace before storage is swept, and a wipe leaves
+their source items as they were. Warehouse system schemas are retained.
 """
 
 from __future__ import annotations
@@ -124,8 +124,12 @@ def detach_shortcuts(
     """Remove this Lakehouse's shortcuts beneath ``prefix`` through the workspace.
 
     The path prefix keeps a wipe of one area from removing the other's shortcuts.
-    Removing a shortcut does not delete its source data; deleting through a path
-    that still resolves to one would, so a sweep waits for :func:`released`.
+    Removing a shortcut does not delete its source data. Nor would the sweep:
+    OneLake removes only the shortcut when its path or a directory above it is
+    deleted, and the sweep deletes whole entries of the area. Only deleting a
+    file or folder *inside* a shortcut deletes it in the item the shortcut
+    points at. The sweep waits for :func:`held` to clear because OneLake can
+    still answer for, or refuse, a removed shortcut's path while it releases it.
     """
 
     enumerate_shortcuts = getattr(resolver, "onelake_shortcuts", None)

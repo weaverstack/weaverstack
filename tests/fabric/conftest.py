@@ -1787,9 +1787,10 @@ def _empty_the_target(
     against the first Fabric suite, test code reproducing what the function
     would have done, and looking like it was testing ``wipe``. A hand-rolled
     sweep is a list of what to remove, so it can omit something; and it
-    recursively deleted directories without removing shortcuts first, which
-    ``wipe_folder_target`` is careful never to do, since a recursive delete
-    through a shortcut reaches the *producer's* data.
+    recursively deleted directories without removing shortcuts first, where
+    ``wipe_folder_target`` removes them through the workspace. A recursive
+    delete of a directory holding a shortcut removes only the shortcut; it is a
+    delete of something *inside* a shortcut that reaches the producer's data.
 
     **The catalogue is cleared too, and that is the point.** Weaver's own record
     is state like any other, and it accumulates faster than anything else here:

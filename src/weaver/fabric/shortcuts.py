@@ -270,7 +270,8 @@ def delete_shortcut(
 ) -> None:
     """Remove a shortcut if present, without deleting its target data.
 
-    Wipe must therefore use the shortcut API rather than delete a directory.
+    The shortcut API is the clean way to remove one. OneLake would also remove
+    only the shortcut if its path were deleted.
     """
 
     client.request(

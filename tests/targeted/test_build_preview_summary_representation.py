@@ -20,14 +20,19 @@ from test_lakehouse_mirror_lifecycle_cycle import _selective
 
 from weaver.build_bundle.changes import apply_to
 from weaver.build_bundle.effects import (
+    AREA_WITH_FOLDERS,
+    AREA_WITH_SOME_SHORTCUTS,
     DATA_LOST,
     DEFINITION_ONLY,
     LAST_REJECTS,
     LAST_STAGING,
     MODEL_DATA,
     REBUILT,
+    SCHEMA_WITH_SOME_SHORTCUTS,
     SCHEMA_WITH_TABLES,
+    SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
+    WITH_SHORTCUTS,
     PlannedEffect,
 )
 from weaver.build_bundle.preview import effects_frame
@@ -257,6 +262,163 @@ def test_a_pruned_shortcut_keeps_its_source_data():
     pruned = apply_to(inventory, changes)
     assert pruned.tables == pruned.shortcut_tables == ()
     assert pruned.folders == pruned.shortcut_folders == ()
+
+
+#: An unmanaged schema, by what its tables are: what the dry run says about the
+#: schema, and each table with what it loses.
+TABLE_SCHEMA_CASES = {
+    "empty": ((), (), (), DEFINITION_ONLY),
+    "views only": ((), (), ("Old.Recent",), SCHEMA_WITH_VIEWS),
+    "owned tables": (("Old.Orders", "Old.Lines"), (), (), SCHEMA_WITH_TABLES),
+    "table shortcuts only": (
+        ("Old.Orders", "Old.Lines"),
+        ("Old.Orders", "Old.Lines"),
+        (),
+        WITH_SHORTCUTS,
+    ),
+    "table shortcuts and a view": (
+        ("Old.Orders",),
+        ("Old.Orders",),
+        ("Old.Recent",),
+        WITH_SHORTCUTS,
+    ),
+    "mixed": (
+        ("Old.Orders", "Old.Lines"),
+        ("Old.Orders",),
+        ("Old.Recent",),
+        SCHEMA_WITH_SOME_SHORTCUTS,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(TABLE_SCHEMA_CASES))
+@weaver_test()
+def test_a_schema_dropped_with_cascade_says_which_tables_lose_data(case):
+    """``DROP SCHEMA ... CASCADE`` removes a table shortcut, not its source."""
+
+    tables, shortcuts, views, detail = TABLE_SCHEMA_CASES[case]
+    target = bound_target(id="sales")
+    effects = []
+    actions, _changes = render_lakehouse_inventory_prune(
+        target,
+        replace(
+            target_inventory(
+                target_id="sales",
+                schemas=("DWG", "Old"),
+                tables=("DWG.Customer", *tables),
+                views=views,
+            ),
+            shortcut_tables=shortcuts,
+        ),
+        _Managed(
+            schemas=frozenset({"dwg"}),
+            folder_schemas=frozenset(),
+            folders=frozenset(),
+            tables=frozenset({"dwg.customer"}),
+            views=frozenset(),
+            declared_objects=frozenset({"dwg.customer"}),
+        ),
+        {},
+        effects=effects,
+    )
+
+    assert [a.kind for a in actions] == ["prune_schema"]
+    expected = {(PRUNED, "schema", detail): ["Old"]}
+    for name in tables:
+        label = SHORTCUT_ONLY if name in shortcuts else DATA_LOST
+        expected.setdefault((PRUNED, "table", label), []).append(name)
+    if views:
+        expected[(PRUNED, "view", DEFINITION_ONLY)] = list(views)
+    assert grouped(effects, "sales") == {k: sorted(v) for k, v in expected.items()}
+    output = text([replace(e, target_id="sales") for e in effects])
+    assert f"    1 schema, {detail}\n      Old\n" in output
+    if shortcuts and len(shortcuts) == len(tables):
+        assert "data lost" not in output
+
+
+#: An unmanaged Files schema, by what its Folders are: what the dry run says
+#: about the schema, and the Folders it lists with what each loses.
+FILES_SCHEMA_CASES = {
+    "empty": ((), (), AREA_WITH_FOLDERS, {}),
+    "owned folders only": (
+        ("Raw.Owned", "Raw.Older"),
+        (),
+        AREA_WITH_FOLDERS,
+        {},
+    ),
+    "one shortcut": (("Raw.Pointer",), ("Raw.Pointer",), WITH_SHORTCUTS, {}),
+    "shortcuts only": (
+        ("Raw.Pointer", "Raw.Other"),
+        ("Raw.Pointer", "Raw.Other"),
+        WITH_SHORTCUTS,
+        {},
+    ),
+    "mixed": (
+        ("Raw.Owned", "Raw.Pointer", "Raw.Older"),
+        ("Raw.Pointer",),
+        AREA_WITH_SOME_SHORTCUTS,
+        {
+            (PRUNED, "folder", DATA_LOST): ["Raw.Older", "Raw.Owned"],
+            (PRUNED, "folder", SHORTCUT_ONLY): ["Raw.Pointer"],
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FILES_SCHEMA_CASES))
+@weaver_test()
+def test_a_pruned_files_schema_says_which_folders_lose_data(case):
+    """Removing a Files schema removes a shortcut in it, never its source.
+
+    The directory goes in one recursive delete, and OneLake does not cascade
+    that into a shortcut's target. So a schema of shortcuts loses no data, and
+    a mixed one lists its Folders with what each loses.
+    """
+
+    folders, shortcuts, detail, listed = FILES_SCHEMA_CASES[case]
+    target = bound_target(id="sales")
+    effects = []
+    actions, changes = render_lakehouse_inventory_prune(
+        target,
+        replace(
+            target_inventory(
+                target_id="sales",
+                folder_schemas=("Kept", "Raw"),
+                folders=("Kept.Csv", *folders),
+            ),
+            shortcut_folders=shortcuts,
+        ),
+        _Managed(
+            schemas=frozenset(),
+            folder_schemas=frozenset({"kept"}),
+            folders=frozenset({"kept.csv"}),
+            tables=frozenset(),
+            views=frozenset(),
+            declared_objects=frozenset(),
+        ),
+        {},
+        effects=effects,
+    )
+
+    # One removal whatever the schema holds: the directory.
+    assert [(a.kind, a.resource_node_id) for a in actions] == [
+        ("prune_folder", "folder:Raw")
+    ]
+    assert [(c.object_kind, c.name) for c in changes] == [("folder_schema", "Raw")]
+    assert grouped(effects, "sales") == {
+        (PRUNED, "folder_schema", detail): ["Raw"],
+        **listed,
+    }
+    output = text([replace(e, target_id="sales") for e in effects])
+    assert f"    1 Files schema, {detail}\n      Raw\n" in output
+    if shortcuts and len(shortcuts) == len(folders):
+        assert "data lost" not in output
+    if listed:
+        assert "    2 folders, data lost\n      Raw.Older\n      Raw.Owned\n" in output
+        assert (
+            "    1 folder, shortcut only; source data kept\n      Raw.Pointer\n"
+            in output
+        )
 
 
 @weaver_test()

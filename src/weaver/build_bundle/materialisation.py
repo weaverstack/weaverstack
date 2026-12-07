@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from ..declaration.metadata import TABLE
 from ..declaration.model import LAKEHOUSE, WAREHOUSE
 from .changes import added
 from .dependencies import dropped_key, object_key
@@ -47,10 +48,19 @@ def materialisation_stage(repository, protected, *, item, target):
         kind = "folder" if identity.is_files else "table"
         slug = str(identity).replace("/", "--")
         filename = slug + ".materialise-mirror.json"
+        source = repository.source_documents.get(identity)
+        # The copy is clustered as its document declares, not as its source
+        # happens to be.
+        cluster_by = (
+            list(source.document.cluster_by)
+            if getattr(source, "kind", None) == TABLE
+            else []
+        )
         content = json.dumps(
             {
                 "identity": str(identity),
                 "physical_type": kind,
+                **({"cluster_by": cluster_by} if cluster_by else {}),
                 "area": "Files" if identity.is_files else "Tables",
                 "schema": identity.object_id.schema,
                 "name": identity.object_id.object,

@@ -468,6 +468,24 @@ def test_a_borrowed_mirror_is_left_alone(life):
 
 
 @weaver_test()
+def test_a_mirror_copied_in_is_clustered_by_its_copy_and_recorded(life):
+    """An edited Prohibit rebuild mirror is copied in: the copy clusters it."""
+
+    table = GUARD[LAKE]
+    borrow(life, table)
+    assert life.build().error is None
+    life.edit(table.path, table.write(edited=True, cluster_by=CLUSTERED))
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    copy_in = f"materialise-{table.slug}"
+    assert json.loads(step.payloads[copy_in])["cluster_by"] == CLUSTERED.split(", ")
+    assert not cluster_actions(step)
+    assert life.content(table.target, "tables", table.qualified) == "copied"
+    assert life.clustering(table.identity) == CLUSTERED
+    assert not cluster_actions(life.build())
+
+
+@weaver_test()
 def test_nothing_is_planned_where_no_clustering_differs(life):
     for table in ORDER.values():
         life.edit(table.path, table.write(cluster_by=CLUSTERED))

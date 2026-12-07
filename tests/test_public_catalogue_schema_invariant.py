@@ -149,6 +149,7 @@ PUBLIC_SCHEMA: dict[str, tuple[str, ...]] = {
         "Is incremental",
         "Is static",
         "Prohibit rebuild",
+        "Track changes",
         "Delete percentage threshold",
         "Update percentage threshold",
         "Stability row threshold",

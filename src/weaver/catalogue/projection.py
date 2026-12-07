@@ -300,6 +300,7 @@ def project_item_catalogue(
                     "comparison_columns": _comparison_columns(source.document),
                     "comparison_exclusions": _comparison_exclusions(source.document),
                     **_behaviour(source),
+                    "track_changes": True if source.document.tracked else None,
                     "delete_percentage_threshold": (
                         source.document.delete_threshold if loaded else None
                     ),

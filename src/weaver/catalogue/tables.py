@@ -591,6 +591,14 @@ TABLE_DICTIONARY = CatalogueTable(
             ),
         ),
         *_behaviour(),
+        CatalogueColumn(
+            "track_changes",
+            BOOLEAN,
+            description=(
+                "True where a load keeps the row it replaces or removes, ended, "
+                "beside the table's current rows. Null otherwise."
+            ),
+        ),
         *_stability_thresholds(),
         _reject_threshold(rejected="row", owner="table"),
         _fault_tolerance(),

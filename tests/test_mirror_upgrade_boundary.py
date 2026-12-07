@@ -85,6 +85,7 @@ def test_tables_a_released_catalogue_predates_start_empty():
     [
         (SEMANTIC_MODEL_TABLE, "Table ordinal", "Table name"),
         (TABLE_DICTIONARY, "Cluster by", "Primary key"),
+        (TABLE_DICTIONARY, "Track changes", "Primary key"),
     ],
 )
 def test_a_nullable_column_the_source_predates_is_left_null(table, predated, held):

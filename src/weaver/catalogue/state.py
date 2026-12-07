@@ -669,6 +669,7 @@ INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
         TABLE_DICTIONARY.name: frozenset(
             {
                 "Cluster by",
+                "Track changes",
                 "Comparison exclusions",
                 "Delete percentage threshold",
                 "Update percentage threshold",

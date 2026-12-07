@@ -20,6 +20,8 @@ from test_lakehouse_mirror_lifecycle_cycle import _selective
 
 from weaver.build_bundle.changes import apply_to
 from weaver.build_bundle.effects import (
+    AREA_WITH_FOLDERS,
+    AREA_WITH_SOME_SHORTCUTS,
     DATA_LOST,
     DEFINITION_ONLY,
     LAST_REJECTS,
@@ -28,6 +30,7 @@ from weaver.build_bundle.effects import (
     REBUILT,
     SCHEMA_WITH_TABLES,
     SHORTCUT_ONLY,
+    WITH_SHORTCUTS,
     PlannedEffect,
 )
 from weaver.build_bundle.preview import effects_frame
@@ -257,6 +260,91 @@ def test_a_pruned_shortcut_keeps_its_source_data():
     pruned = apply_to(inventory, changes)
     assert pruned.tables == pruned.shortcut_tables == ()
     assert pruned.folders == pruned.shortcut_folders == ()
+
+
+#: An unmanaged Files schema, by what its Folders are: what the dry run says
+#: about the schema, and the Folders it lists with what each loses.
+FILES_SCHEMA_CASES = {
+    "empty": ((), (), AREA_WITH_FOLDERS, {}),
+    "owned folders only": (
+        ("Raw.Owned", "Raw.Older"),
+        (),
+        AREA_WITH_FOLDERS,
+        {},
+    ),
+    "one shortcut": (("Raw.Pointer",), ("Raw.Pointer",), WITH_SHORTCUTS, {}),
+    "shortcuts only": (
+        ("Raw.Pointer", "Raw.Other"),
+        ("Raw.Pointer", "Raw.Other"),
+        WITH_SHORTCUTS,
+        {},
+    ),
+    "mixed": (
+        ("Raw.Owned", "Raw.Pointer", "Raw.Older"),
+        ("Raw.Pointer",),
+        AREA_WITH_SOME_SHORTCUTS,
+        {
+            (PRUNED, "folder", DATA_LOST): ["Raw.Older", "Raw.Owned"],
+            (PRUNED, "folder", SHORTCUT_ONLY): ["Raw.Pointer"],
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FILES_SCHEMA_CASES))
+@weaver_test()
+def test_a_pruned_files_schema_says_which_folders_lose_data(case):
+    """Removing a Files schema removes a shortcut in it, never its source.
+
+    The directory goes in one recursive delete, and OneLake does not cascade
+    that into a shortcut's target. So a schema of shortcuts loses no data, and
+    a mixed one lists its Folders with what each loses.
+    """
+
+    folders, shortcuts, detail, listed = FILES_SCHEMA_CASES[case]
+    target = bound_target(id="sales")
+    effects = []
+    actions, changes = render_lakehouse_inventory_prune(
+        target,
+        replace(
+            target_inventory(
+                target_id="sales",
+                folder_schemas=("Kept", "Raw"),
+                folders=("Kept.Csv", *folders),
+            ),
+            shortcut_folders=shortcuts,
+        ),
+        _Managed(
+            schemas=frozenset(),
+            folder_schemas=frozenset({"kept"}),
+            folders=frozenset({"kept.csv"}),
+            tables=frozenset(),
+            views=frozenset(),
+            declared_objects=frozenset(),
+        ),
+        {},
+        effects=effects,
+    )
+
+    # One removal whatever the schema holds: the directory.
+    assert [(a.kind, a.resource_node_id) for a in actions] == [
+        ("prune_folder", "folder:Raw")
+    ]
+    assert [(c.object_kind, c.name) for c in changes] == [("folder_schema", "Raw")]
+    assert grouped(effects, "sales") == {
+        (PRUNED, "folder_schema", detail): ["Raw"],
+        **listed,
+    }
+    output = text([replace(e, target_id="sales") for e in effects])
+    assert f"    1 Files schema, {detail}\n      Raw\n" in output
+    if shortcuts and len(shortcuts) == len(folders):
+        assert "data lost" not in output
+    if listed:
+        assert "    2 folders, data lost\n      Raw.Older\n      Raw.Owned\n" in output
+        assert (
+            "    1 folder, shortcut only; source data kept\n      Raw.Pointer\n"
+            in output
+        )
 
 
 @weaver_test()

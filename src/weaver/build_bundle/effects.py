@@ -28,6 +28,14 @@ DEFINITION_ONLY = "definition only"
 SCHEMA_WITH_TABLES = "with the tables in it, data lost"
 SCHEMA_WITH_VIEWS = "with the views in it"
 AREA_WITH_FOLDERS = "with every folder in it, data lost"
+#: A schema or Files schema whose contents are all shortcuts: removing it removes
+#: only them, and their sources keep the data.
+WITH_SHORTCUTS = f"with the shortcuts in it; {SOURCE_KEPT}"
+#: A Files schema holding shortcuts and owned folders. Each folder is listed
+#: with what it loses.
+AREA_WITH_SOME_SHORTCUTS = (
+    "with every folder in it; data lost in the folders that are not shortcuts"
+)
 LAST_REJECTS = "the last load's rejects"
 LAST_STAGING = "the last load's staging"
 

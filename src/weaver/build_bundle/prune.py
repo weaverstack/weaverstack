@@ -59,11 +59,13 @@ from .changes import (
 from .dependencies import pruned_objects_key, runtime_removal_key
 from .effects import (
     AREA_WITH_FOLDERS,
+    AREA_WITH_SOME_SHORTCUTS,
     DATA_LOST,
     DEFINITION_ONLY,
     SCHEMA_WITH_TABLES,
     SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
+    WITH_SHORTCUTS,
     PlannedEffect,
     leftover_of,
 )
@@ -334,6 +336,14 @@ class TargetInventory:
 
 def _holds(values: Iterable[str], qualified: str) -> bool:
     return qualified.casefold() in {value.casefold() for value in values}
+
+
+def _within(schema: str, names: Iterable[str]) -> list[str]:
+    """The ``schema.name`` objects among ``names`` that are in ``schema``."""
+
+    return [
+        name for name in names if name.split(".", 1)[0].casefold() == schema.casefold()
+    ]
 
 
 def read_lakehouse_inventory(
@@ -801,7 +811,24 @@ def render_lakehouse_inventory_prune(
         if schema.casefold() not in managed.folder_schemas:
             actions.append(_prune_folder_action(target, f"folder:{schema}"))
             changes.append(removed(FOLDER_SCHEMA_KIND, schema, actions[-1].id))
-            _pruned(effects, target, "folder_schema", schema, AREA_WITH_FOLDERS)
+            # Removing the directory removes a shortcut in it, not its source.
+            inside = _within(schema, inventory.folders)
+            pointers = [n for n in inside if _holds(inventory.shortcut_folders, n)]
+            if not pointers:
+                detail = AREA_WITH_FOLDERS
+            elif len(pointers) == len(inside):
+                detail = WITH_SHORTCUTS
+            else:
+                detail = AREA_WITH_SOME_SHORTCUTS
+                for name in inside:
+                    _pruned(
+                        effects,
+                        target,
+                        "folder",
+                        name,
+                        _lost_unless(name, inventory.shortcut_folders),
+                    )
+            _pruned(effects, target, "folder_schema", schema, detail)
     for qualified in inventory.folders:
         schema, _name = qualified.split(".", 1)
         if (

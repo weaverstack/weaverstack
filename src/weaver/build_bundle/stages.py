@@ -231,6 +231,7 @@ _TDS = frozenset(
         "runtime_state",
         "semantic_catalogue",
         "await_endpoint_objects",
+        "cluster_warehouse_table",
     }
 )
 _ONELAKE = frozenset({"folder", "load_file", "materialise_mirror"})

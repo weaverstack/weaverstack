@@ -8,6 +8,7 @@ reads, and what it does about a difference.
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 from support.weaver_test import weaver_test
@@ -20,6 +21,7 @@ from weaver.build_bundle.executors.spark_table import (
 from weaver.build_bundle.in_place import (
     CLUSTER_TABLE,
     swap_tables,
+    warehouse_cluster_instruction,
     warehouse_cluster_swap,
 )
 from weaver.build_bundle.models import BoundTarget, InstallAction
@@ -267,3 +269,187 @@ def test_the_swap_names_stay_short_and_apart_for_any_object_name():
     quoted = warehouse_cluster_swap(_warehouse("", name="O'Brien"))
     assert "object_id(N'[Sales].[O''Brien]')" in quoted
     assert "N'O''Brien';" in quoted
+
+
+# --- the Warehouse action, and its wait for OneLake -----------------------------
+
+
+class _Warehouse:
+    """A Warehouse whose swap replaces the table's OneLake folder, later.
+
+    ``publish`` is how many reads of OneLake pass before Fabric has published
+    the swapped table again; ``None`` never publishes it.
+    """
+
+    def __init__(self, root, *, differs=True, published="before", publish=2):
+        self.log = root / "Reporting" / "Tables" / "Sales" / "Order" / "_delta_log"
+        self.differs = differs
+        self.publish = publish
+        self.asked = []
+        self.scripts = []
+        if published is not None:
+            self._write(published)
+
+    def _write(self, table_id):
+        self.log.mkdir(parents=True, exist_ok=True)
+        (self.log / "00000000000000000000.json").write_text(
+            json.dumps({"protocol": {"minReaderVersion": 1}})
+            + "\n"
+            + json.dumps({"metaData": {"id": table_id}})
+            + "\n"
+        )
+
+    # the SQL executor
+    def query(self, statement):
+        self.asked.append(statement)
+        return [{"differs": int(self.differs)}]
+
+    def execute_script(self, script):
+        import shutil
+
+        self.scripts.append(script)
+        shutil.rmtree(self.log.parent, ignore_errors=True)
+
+    # the store
+    def exists(self, location):
+        if location.value.endswith("_delta_log") and self.scripts:
+            if self.publish is not None:
+                self.publish -= 1
+                if self.publish == 0:
+                    self._write("after")
+        return location.path.exists()
+
+    def read(self, location):
+        return location.path.read_bytes()
+
+    # the resolver
+    def resolve(self, item, *, item_type):
+        assert (item.name, item_type) == ("Reporting", "Warehouse")
+        return item
+
+    def external_root(self, item):
+        from weaver.locations import Location
+
+        return Location(str(self.log.parents[4] / item.name))
+
+
+def _cluster(warehouse, monkeypatch, *, seconds=1.0):
+    """Run the action to its end, each resumption ``seconds`` after the last."""
+
+    from weaver.build_bundle.executors import cluster_warehouse
+    from weaver.build_bundle.executors.base import Waiting
+
+    clock = iter(range(0, 10_000))
+    monkeypatch.setattr(
+        cluster_warehouse.time, "monotonic", lambda: next(clock) * seconds
+    )
+    document = _warehouse("Cluster by: OrderId\n")
+    payload = json.dumps(warehouse_cluster_instruction(document)).encode()
+    context = InstallationContext(
+        resolver=warehouse,
+        store=warehouse,
+        target=ResolvedTarget(
+            bound=BoundTarget(id="warehouse", kind="warehouse", item_id="Reporting"),
+            lakehouse=ItemRef("Reporting"),
+        ),
+        sql=warehouse,
+    )
+    action = InstallAction(
+        id="cluster",
+        kind=CLUSTER_TABLE,
+        executor="cluster_warehouse_table",
+        resource_node_id=None,
+        payload="payload/cluster.cluster-table.json",
+        payload_sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    executor = cluster_warehouse.ClusterWarehouseTableExecutor()
+    waits = 0
+    outcome = executor.execute(action, payload, context)
+    while isinstance(outcome, Waiting):
+        waits += 1
+        # Waiting state is recorded by the invocation ledger, so it is plain data.
+        state = json.loads(json.dumps(outcome.state))
+        outcome = executor.execute(action, payload, context, state=state)
+    return outcome, waits
+
+
+@weaver_test()
+def test_a_warehouse_table_already_clustered_as_declared_costs_one_read(
+    tmp_path, monkeypatch
+):
+    warehouse = _Warehouse(tmp_path, differs=False)
+    outcome, waits = _cluster(warehouse, monkeypatch)
+    assert outcome == {"cluster_by": ["OrderId"], "clustering_changed": False}
+    assert len(warehouse.asked) == 1 and "as differs" in warehouse.asked[0]
+    assert "<> N'[OrderId]'" in warehouse.asked[0]
+    assert not warehouse.scripts and waits == 0
+
+
+@weaver_test()
+def test_a_swapped_warehouse_table_is_waited_for_until_onelake_holds_it_again(
+    tmp_path, monkeypatch
+):
+    warehouse = _Warehouse(tmp_path, publish=3)
+    outcome, waits = _cluster(warehouse, monkeypatch)
+    assert len(warehouse.scripts) == 1
+    assert warehouse.scripts[0].startswith("/* weaver generated clustering")
+    # The first look is in the call that swapped.
+    assert waits == 2
+    assert outcome["clustering_changed"] and outcome["cluster_by"] == ["OrderId"]
+    assert outcome["published_after_seconds"] > 0
+
+
+@weaver_test()
+def test_the_table_it_replaced_is_not_taken_for_the_one_published(
+    tmp_path, monkeypatch
+):
+    """OneLake can still hold the old folder just after the swap commits."""
+
+    warehouse = _Warehouse(tmp_path, publish=4)
+    warehouse.execute_script = warehouse.scripts.append
+    outcome, waits = _cluster(warehouse, monkeypatch)
+    assert waits == 3 and outcome["published_after_seconds"] > 0
+
+
+@weaver_test()
+def test_a_table_onelake_never_held_is_not_waited_for(tmp_path, monkeypatch):
+    warehouse = _Warehouse(tmp_path, published=None, publish=None)
+    outcome, waits = _cluster(warehouse, monkeypatch)
+    assert len(warehouse.scripts) == 1 and waits == 0
+    assert outcome["clustering_changed"]
+    assert "published_after_seconds" not in outcome
+
+
+@weaver_test()
+def test_a_table_onelake_does_not_publish_fails_the_action_and_says_so(
+    tmp_path, monkeypatch
+):
+    warehouse = _Warehouse(tmp_path, publish=None)
+    with pytest.raises(InstallError) as raised:
+        _cluster(warehouse, monkeypatch, seconds=30.0)
+    assert str(raised.value) == (
+        "Sales.Order is clustered as declared, but OneLake did not publish it "
+        "within 180s, so a Lakehouse reading it through a shortcut cannot yet. "
+        "Build again once Fabric has published it"
+    )
+
+
+@weaver_test()
+def test_the_wait_outlasts_its_own_limit_and_holds_a_warehouse_lane_only_to_run():
+    from weaver.build_bundle.executors import cluster_warehouse, default_executors
+    from weaver.build_bundle.stages import action_resources
+    from weaver.mutation.executor import physical_driver
+
+    executor = default_executors()["cluster_warehouse_table"]
+    driver = physical_driver(executor, {}, required_capabilities=())
+    assert driver.timeout > cluster_warehouse.TIMEOUT
+    action = InstallAction(
+        id="cluster",
+        kind=CLUSTER_TABLE,
+        executor="cluster_warehouse_table",
+        resource_node_id=None,
+        payload="payload/cluster.cluster-table.json",
+        payload_sha256="0" * 64,
+    )
+    target = BoundTarget(id="warehouse", kind="warehouse", item_id="Reporting")
+    assert action_resources(action, target) == ("warehouse:Reporting",)

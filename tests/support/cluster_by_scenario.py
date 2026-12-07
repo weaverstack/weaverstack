@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import replace
 
 SCHEMA = "WeaverClusterBy"
@@ -402,7 +403,7 @@ def run_warehouse(session, workspace, *, position, warehouse):
     from weaver.build_bundle.in_place import (
         CLUSTER_TABLE,
         VERIFY_TABLE,
-        warehouse_cluster_swap,
+        warehouse_cluster_instruction,
         warehouse_shape_check,
     )
     from weaver.build_bundle.installer import MutationBindings
@@ -417,7 +418,7 @@ def run_warehouse(session, workspace, *, position, warehouse):
     executor = installer.sql_for(bound)
     context = InstallationContext(
         resolver=installer.resolver,
-        store=None,
+        store=installer.store,
         target=target,
         sql=executor,
         targets={bound.id: target},
@@ -441,11 +442,13 @@ def run_warehouse(session, workspace, *, position, warehouse):
         return script(named(case), "build_table", document.create_ddl().content)
 
     def swap(case, document):
-        return script(
-            f"cluster-{named(case)}",
-            CLUSTER_TABLE,
-            warehouse_cluster_swap(document.document),
+        payload = json.dumps(warehouse_cluster_instruction(document.document)).encode()
+        action = _action(
+            f"cluster-{named(case)}", CLUSTER_TABLE, "cluster_warehouse_table", payload
         )
+        started = time.monotonic()
+        outcome = _outcome(execute_install_action(action, payload, context=context))
+        return {**outcome, "seconds": round(time.monotonic() - started, 1)}
 
     def seed(case):
         executor.execute_script(
@@ -626,6 +629,16 @@ def assert_warehouse(seen, *, position):
     }
     assert not failed, failed
     before, after = seen["before"], seen["after"]
+    # A swapped table is back in OneLake, as another Delta table, before its
+    # action ends; one already clustered as declared is only read.
+    for case in ("gain", "change", "lose"):
+        details = clustered[case]["details"]
+        assert details["clustering_changed"], case
+        assert details["published_after_seconds"] >= 0, case
+    assert clustered["same"]["details"] == {
+        "cluster_by": ["OrderDate"],
+        "clustering_changed": False,
+    }
 
     # Created clustered, from a declared and from an inferred shape.
     assert before[named("declared")]["clustering"] == ["OrderDate", "Region"]

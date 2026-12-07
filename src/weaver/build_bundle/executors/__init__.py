@@ -11,6 +11,7 @@ create-or-alter scripts.
 from __future__ import annotations
 
 from .base import ActionExecutor, InstallationContext, ResolvedTarget, SkippedExecution
+from .cluster_warehouse import ClusterWarehouseTableExecutor
 from .copy_files import CopyFilesExecutor
 from .endpoint_objects import EndpointObjectsExecutor
 from .folder import FolderExecutor
@@ -54,11 +55,13 @@ def default_executors() -> dict[str, ActionExecutor]:
         RuntimeStateExecutor.name: RuntimeStateExecutor(),
         LakehouseWipeExecutor.name: LakehouseWipeExecutor(),
         EndpointObjectsExecutor.name: EndpointObjectsExecutor(),
+        ClusterWarehouseTableExecutor.name: ClusterWarehouseTableExecutor(),
     }
 
 
 __all__ = [
     "ActionExecutor",
+    "ClusterWarehouseTableExecutor",
     "CopyFilesExecutor",
     "EndpointObjectsExecutor",
     "InstallationContext",

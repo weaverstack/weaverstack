@@ -247,6 +247,52 @@ def swap_tables(document) -> tuple[str, str]:
     return f"weaver_cluster_{digest}", f"weaver_replaced_{digest}"
 
 
+def _tsql_literal(value: str) -> str:
+    return "N'" + value.replace("'", "''") + "'"
+
+
+def _installed_clustering(target: str) -> tuple[str, str]:
+    """The expression and source giving a Warehouse table's clustering columns,
+    quoted and in order, as one text."""
+
+    return (
+        "string_agg(convert(nvarchar(max), quotename(c.name)), N', ')\n"
+        "        within group (order by ic.data_clustering_ordinal)",
+        "from sys.index_columns as ic\n"
+        "inner join sys.columns as c\n"
+        "    on c.[object_id] = ic.[object_id]\n"
+        "    and c.column_id = ic.column_id\n"
+        f"where ic.[object_id] = object_id({_tsql_literal(target)})\n"
+        "    and ic.data_clustering_ordinal > 0",
+    )
+
+
+def warehouse_cluster_instruction(document) -> dict:
+    """What clusters a Warehouse table in place: a comparison and a swap.
+
+    ``differs`` reads whether the table's clustering columns are other than
+    the declared ones, in order, compared as the Warehouse's own collation
+    compares column names. ``swap`` is :func:`warehouse_cluster_swap`, which
+    makes the same comparison again before it writes.
+    """
+
+    from ..declaration.clustering import tsql_cluster_columns
+    from ..declaration.tsql_ddl import _quote_multipart
+
+    columns, source = _installed_clustering(_quote_multipart(document.qualified))
+    return {
+        "schema": document.object_id.schema,
+        "table": document.object_id.object,
+        "cluster_by": list(document.cluster_by),
+        "differs": (
+            f"select case when coalesce({columns}, N'')\n"
+            f"        <> {_tsql_literal(tsql_cluster_columns(document.cluster_by))}\n"
+            f"    then 1 else 0 end as differs\n{source};"
+        ),
+        "swap": warehouse_cluster_swap(document),
+    }
+
+
 def warehouse_cluster_swap(document) -> str:
     """A T-SQL script that clusters a Warehouse table as its document declares.
 
@@ -272,28 +318,21 @@ def warehouse_cluster_swap(document) -> str:
         _render_declared_pk,
     )
 
-    def literal(value: str) -> str:
-        return "N'" + value.replace("'", "''") + "'"
-
+    literal = _tsql_literal
     target = _quote_multipart(document.qualified)
     schema = _quote_part(document.object_id.schema)
     copy_name, replaced_name = swap_tables(document)
     copy = f"{schema}.{_quote_part(copy_name)}"
     replaced = f"{schema}.{_quote_part(replaced_name)}"
     key = _render_declared_pk(document, target).strip()
+    columns, source = _installed_clustering(target)
     return f"""/* weaver generated clustering deployment. */
 set nocount on;
 
 declare @weaver_clustered nvarchar(max);
 
-select @weaver_clustered = string_agg(convert(nvarchar(max), quotename(c.name)), N', ')
-        within group (order by ic.data_clustering_ordinal)
-from sys.index_columns as ic
-inner join sys.columns as c
-    on c.[object_id] = ic.[object_id]
-    and c.column_id = ic.column_id
-where ic.[object_id] = object_id({literal(target)})
-    and ic.data_clustering_ordinal > 0;
+select @weaver_clustered = {columns}
+{source};
 
 if coalesce(@weaver_clustered, N'')
     <> {literal(tsql_cluster_columns(document.cluster_by))}

@@ -93,7 +93,8 @@ preview mapping to stdout. The dry-run text is what the planner decided: where i
 classifies an authored object, where prune removes one, and where it clusters
 a Table in place, it emits a `PlannedEffect` (`weaver.build_bundle.effects`),
 and `weaver.build_bundle.preview` only groups them into the shared frame of
-`weaver.dry_run`. Runtime artefacts and the catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
+`weaver.dry_run`. Runtime artefacts and the catalogue emit none. Every
+command's result follows `weaver.dry_run.DryRunText`:
 a dry run's `summary()` and `str()` are its plan, and an executed result's are its
 `repr`.
 Canonical planning records the observed physical types, deferred SQL table shape
@@ -1188,8 +1189,8 @@ Enforceable as the corresponding code lands:
   Explicit minima may be raised by features required by that Table. The direct
   profile verifies the committed protocol, schema and properties before publishing.
 - **A Table's clustering is its `Cluster by` header, recorded in the
-  catalogue and compared with the table where it is deployed.** `Cluster by` is a column set of up to four columns of a Lakehouse
-  or Warehouse Table, comma-separated as `Primary key` is, a Weaver audit
+  catalogue and compared with the table where it is deployed.** `Cluster by`
+  is a column set of up to four columns of a Lakehouse or Warehouse Table, comma-separated as `Primary key` is, a Weaver audit
   column in either spelling among them (`weaver.declaration.clustering`). A
   Table with no header is unclustered, and an empty header is refused. A
   declared Schema refuses a column it lacks, or one of a type the engine does

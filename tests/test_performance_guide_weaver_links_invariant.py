@@ -69,7 +69,7 @@ def test_performance_guide_makes_weaver_visible_before_the_conclusion():
         '<h2 id="performance-measurements">', 1
     )[0]
     assert bookmark_section.index(
-        "Late or backdated source records"
+        "Some of the generated tables use the latest timestamp in the target instead"
     ) < bookmark_section.index(BOOKMARKS)
 
 

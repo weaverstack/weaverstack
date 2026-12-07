@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f7f7f6">
     <title>How Weaver works: build, load and test on Fabric</title>
-    <meta name="description" content="Weaver turns familiar Python, SQL and Power BI files into native Microsoft Fabric items, and keeps deployment, loading and test results in Fabric.">
+    <meta name="description" content="Write tables as SQL queries or Python methods and keep your Power BI files. Weaver deploys, loads, tests and records them in Microsoft Fabric.">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <link rel="canonical" href="https://weaverstack.dev/how-it-works/">
     <meta property="og:type" content="article">
@@ -13,15 +13,15 @@
     <meta property="og:site_name" content="Weaver">
     <meta property="og:locale" content="en_AU">
     <meta property="og:title" content="How Weaver works: build, load and test on Fabric">
-    <meta property="og:description" content="Weaver turns familiar Python, SQL and Power BI files into native Microsoft Fabric items, and keeps deployment, loading and test results in Fabric.">
+    <meta property="og:description" content="Write tables as SQL queries or Python methods and keep your Power BI files. Weaver deploys, loads, tests and records them in Microsoft Fabric.">
     <meta property="og:image" content="https://weaverstack.dev/og.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="How Weaver works: build, load and test on Fabric">
-    <meta name="twitter:description" content="Weaver turns familiar Python, SQL and Power BI files into native Microsoft Fabric items, and keeps deployment, loading and test results in Fabric.">
+    <meta name="twitter:description" content="Write tables as SQL queries or Python methods and keep your Power BI files. Weaver deploys, loads, tests and records them in Microsoft Fabric.">
     <meta name="twitter:image" content="https://weaverstack.dev/og.png">
     <link rel="icon" type="image/png" sizes="128x128" href="../favicon.png">
     <link rel="manifest" href="../site.webmanifest">
-    <link rel="stylesheet" href="../assets/site.css?v=07163cf81a">
+    <link rel="stylesheet" href="../assets/site.css?v=321a72741a">
   <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -29,87 +29,31 @@
 <meta name="twitter:image:alt" content="Weaver logo.">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <style>
-.how-weaver-works .architecture-statement { max-width: 40ch; color: var(--ink); font-size: clamp(21px, 2.2vw, 27px); font-weight: 650; line-height: 1.3; letter-spacing: -.02em; margin: 26px 0 16px; }
-.how-weaver-works .native-examples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; margin: 26px 0; }
-.how-weaver-works .native-example { min-width: 0; }
-.how-weaver-works .native-example h3 { margin: 0 0 10px; }
-.how-weaver-works .native-example > p { min-height: 112px; font-size: 15px; }
-.how-weaver-works .native-example .code { max-width: 100%; }
-.how-weaver-works .native-example code[data-language="tmdl"] { white-space: pre-wrap; }
-.how-weaver-works .native-example .code-bar > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .how-weaver-works .catalogue-section { background: var(--paper-deep); }
-.how-weaver-works .estate-diagram { margin: 28px 0 24px; }
-.how-weaver-works .diagram-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: auto auto auto; gap: 0 12px; align-items: center; }
-.how-weaver-works .diagram-node { border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); padding: 20px 16px; min-width: 0; text-align: center; }
-.how-weaver-works .diagram-node strong { display: block; font-size: 18px; }
-.how-weaver-works .diagram-node > span { display: block; margin-top: 8px; color: var(--ink-soft); font-size: 15px; }
-.how-weaver-works .native-node { grid-column: 1 / 5; grid-row: 1; }
-.how-weaver-works .native-to-build { grid-column: 5; grid-row: 1; }
-.how-weaver-works .build-node { grid-column: 6 / 8; grid-row: 1; border-color: var(--blue); }
-.how-weaver-works .build-to-items { grid-column: 8; grid-row: 1; }
-.how-weaver-works .items-node { grid-column: 9 / 13; grid-row: 1; }
-.how-weaver-works .diagram-arrow { color: var(--blue-dark); font-size: 28px; text-align: center; }
-.how-weaver-works .record-flow { grid-column: 6 / 8; grid-row: 2; }
-.how-weaver-works .estate-flow { grid-column: 9 / 13; grid-row: 2; }
-.how-weaver-works .record-flow, .how-weaver-works .estate-flow { display: grid; justify-items: center; text-align: center; padding: 14px 0; font-size: 13px; color: var(--ink-soft); }
-.how-weaver-works .record-flow span:last-child, .how-weaver-works .estate-flow span:first-child { color: var(--blue-dark); font-size: 28px; line-height: 1.2; }
-.how-weaver-works .catalogue-node { grid-column: 1 / 8; grid-row: 3; min-width: 0; border: 1px solid var(--blue); border-radius: 10px; background: var(--blue-soft); padding: 24px; }
-.how-weaver-works .catalogue-node h3 { margin: 0 0 4px; font-size: 27px; color: var(--blue-dark); }
-.how-weaver-works .catalogue-kind { font-family: var(--mono); font-size: 13px; margin: 0 0 20px; }
-.how-weaver-works .catalogue-information { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.how-weaver-works .catalogue-information h4 { margin: 0 0 8px; font-size: 15px; }
-.how-weaver-works .catalogue-information ul { list-style: none; padding: 0; margin: 0; }
-.how-weaver-works .catalogue-information li { margin: 0 0 4px; font-size: 15px; }
-.how-weaver-works .state-exchange { grid-column: 8; grid-row: 3; text-align: center; color: var(--ink-soft); font-size: 12px; }
-.how-weaver-works .state-exchange > span { display: block; }
-.how-weaver-works .state-exchange > span:nth-child(2) { font-size: 28px; color: var(--blue-dark); line-height: 1.6; }
-.how-weaver-works .operations-node { grid-column: 9 / 13; grid-row: 3; }
-.how-weaver-works .estate-diagram figcaption { max-width: var(--measure); margin-top: 20px; color: var(--ink-soft); font-size: 15px; }
-.how-weaver-works .engineering-capabilities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 28px; margin: 28px 0; }
-.how-weaver-works .engineering-capabilities > div { border-top: 1px solid var(--line-strong); padding-top: 12px; }
-.how-weaver-works .engineering-capabilities dt { font-weight: 650; font-size: 18px; }
-.how-weaver-works .engineering-capabilities dd { margin: 6px 0 0; color: var(--ink-soft); font-size: 15px; }
 .how-weaver-works .operation-sequence { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; list-style: none; padding: 0; margin: 28px 0; }
 .how-weaver-works .operation-sequence li { position: relative; max-width: none; margin: 0; border-top: 2px solid var(--blue); padding-top: 16px; }
 .how-weaver-works .operation-sequence li:not(:last-child)::after { content: '→'; position: absolute; top: 16px; right: 0; color: var(--blue); }
 .how-weaver-works .operation-sequence strong { display: block; color: var(--ink); font-size: clamp(21px, 2.3vw, 29px); letter-spacing: -.02em; }
 .how-weaver-works .operation-sequence span { display: block; max-width: 21ch; font-size: 15px; margin-top: 8px; }
-.how-weaver-works .secondary-operations p { font-size: 15px; margin-bottom: 10px; }
-.how-weaver-works .environment-map { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 760px; gap: 24px; margin: 28px 0; }
-.how-weaver-works .environment-map > div { border-top: 1px solid var(--line-strong); padding-top: 14px; }
-.how-weaver-works .environment-map h3 { margin: 0 0 14px; }
-.how-weaver-works .environment-map code, .how-weaver-works .environment-map strong { display: block; width: fit-content; }
-.how-weaver-works .mapping-arrow { display: block; color: var(--blue-dark); font-size: 24px; margin: 8px 0; }
-@media (max-width: 1000px) {
- .how-weaver-works .native-examples { grid-template-columns: 1fr; }
- .how-weaver-works .native-example > p { min-height: 0; }
- .how-weaver-works .engineering-capabilities { grid-template-columns: repeat(2, minmax(0, 1fr)); }
- .how-weaver-works .diagram-grid { display: flex; flex-direction: column; gap: 12px; }
- .how-weaver-works .diagram-node, .how-weaver-works .catalogue-node { width: 100%; }
- .how-weaver-works .native-node { order: 1; }
- .how-weaver-works .native-to-build { order: 2; font-size: 0; }
- .how-weaver-works .native-to-build::after { content: '↓'; font-size: 28px; }
- .how-weaver-works .build-node { order: 3; }
- .how-weaver-works .build-to-items { order: 4; font-size: 0; }
- .how-weaver-works .build-to-items::after { content: '↓'; font-size: 28px; }
- .how-weaver-works .items-node { order: 5; }
- .how-weaver-works .record-flow { order: 6; }
- .how-weaver-works .record-flow span:first-child::before { content: 'Build: '; }
- .how-weaver-works .catalogue-node { order: 7; }
- .how-weaver-works .state-exchange { order: 8; }
- .how-weaver-works .state-exchange > span:nth-child(2) { font-size: 0; }
- .how-weaver-works .state-exchange > span:nth-child(2)::after { content: '↕'; font-size: 28px; }
- .how-weaver-works .operations-node { order: 9; }
- .how-weaver-works .estate-flow { order: 10; }
-}
 @media (max-width: 600px) {
- .how-weaver-works .engineering-capabilities { grid-template-columns: 1fr; }
  .how-weaver-works .operation-sequence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
  .how-weaver-works .operation-sequence li::after { display: none; }
- .how-weaver-works .catalogue-node { padding: 18px; }
- .how-weaver-works .catalogue-information { grid-template-columns: 1fr; }
- .how-weaver-works .environment-map { grid-template-columns: 1fr; }
 }
+.how-weaver-works .turns-into { margin: 26px 0 0; border-top: 1px solid var(--line); }
+.how-weaver-works .ti-row { display: grid; grid-template-columns: minmax(0, 6fr) 40px minmax(0, 5fr); gap: 20px; align-items: center; padding: 28px 0; border-bottom: 1px solid var(--line); }
+.how-weaver-works .ti-row > * { min-width: 0; }
+.how-weaver-works .ti-label { margin: 0 0 10px; color: var(--blue); font: 700 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.how-weaver-works .ti-write .code { margin: 0; max-width: 100%; }
+.how-weaver-works .ti-write pre { font-size: 13px; line-height: 1.6; }
+.how-weaver-works .ti-arrow { color: var(--blue-dark); font-size: 30px; text-align: center; }
+.how-weaver-works .ti-get p { font-size: 16px; }
+.how-weaver-works .ti-note { max-width: var(--measure); margin-top: 24px; }
+.how-weaver-works .agent-list { max-width: var(--measure); }
+.how-weaver-works .agent-list li { margin: 8px 0; }
+.how-weaver-works .catalogue-shot { margin: 26px 0 18px; }
+.how-weaver-works .catalogue-shot img { display: block; width: 100%; max-width: 960px; height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.how-weaver-works .catalogue-shot figcaption { margin-top: 10px; color: var(--muted); font-size: 14px; }
+@media (max-width: 900px) { .how-weaver-works .ti-row { grid-template-columns: 1fr; gap: 10px; } .how-weaver-works .ti-arrow { transform: rotate(90deg); width: 30px; } }
 </style>
 </head>
   <body>
@@ -137,121 +81,105 @@
     <main id="main" class="how-weaver-works">
 <section class="page-head"><div class="wrap">
 <h1>How Weaver works</h1>
-<p class="lead">Your Warehouse query may depend on a Lakehouse table, and your Power BI model may need both. Write that work in familiar Python, SQL and Power BI files; Weaver deploys it and uses the dependencies to order your loads.</p>
-<p class="architecture-statement">You define the data work. Weaver handles deployment, loading routines and the record of what ran.</p>
+<p class="lead">Weaver is designed to be easy to use. It is also built from the ground up for AI agents to steer.</p>
+<p>You write each table as a SQL query or a Python method, and keep your Power BI files as they are. One command deploys them to Microsoft Fabric and another loads the data. Weaver writes the loading code, works out the order and records each run.</p>
 </div></section>
-<section class="section" id="dependencies"><div class="wrap">
-<h2>Write code you already know</h2>
-<div class="native-examples"><div class="native-example"><h3>T-SQL</h3><p>Write an ordinary SQL query. Add a comment that tells Weaver the table name, key and columns.</p><div class="code"><div class="code-bar"><span>Warehouse/Curated/Parcel.Event.sql</span></div><pre><code data-language="sql"><span class="c-dim">/*</span><span class="c-dim">
-Table ID: Parcel.Event
-Description: Parcel events.
-Lineage: Example input.
-Primary key: parcel_id
-Schema:
-  parcel_id: varchar(20)
-</span><span class="c-dim">*/</span>
-<span class="c-key">select</span> <span class="c-str">'P-1001'</span> <span class="c-key">as</span> parcel_id;</code></pre></div></div>
-<div class="native-example"><h3>Python</h3><p>Write a Python class with a read() method. Describe the table in the file and return a Spark DataFrame.</p><div class="code"><div class="code-bar"><span>Tables/Parcel__Event.py</span></div><pre><code data-language="python"><span class="c-str">"""Table ID: Parcel.Event
-Description: Parcel events.
-Lineage: Example input.
-Schema:
-  parcel_id: string
+
+<section class="section" id="what-you-write"><div class="wrap">
+<h2>How Weaver translates your code into Fabric objects</h2>
+<div class="turns-into">
+<div class="ti-row">
+<div class="ti-write"><p class="ti-label">You write a T-SQL query</p>
+<div class="code"><div class="code-bar"><span>Parcel.StatusEvent.sql</span></div><pre><code><span class="c-dim">/*
+Table ID: Parcel.StatusEvent
+Primary key: Parcel ID, Event sequence
+Schema: …
+*/</span>
+<span class="c-key">select</span> [Parcel ID], [Event sequence],
+       [Status], [Depot]
+<span class="c-key">from</span> …</code></pre></div></div>
+<div class="ti-arrow" aria-hidden="true">→</div>
+<div class="ti-get"><p class="ti-label">Weaver adds</p>
+<p>A Warehouse table and the procedure that loads it. The procedure stages your query's rows, compares them with the table by primary key, and applies the inserts, updates and deletes.</p>
+<p>The tables your query references tell Weaver what it depends on.</p></div>
+</div>
+<div class="ti-row">
+<div class="ti-write"><p class="ti-label">You write a Python class</p>
+<div class="code"><div class="code-bar"><span>Parcel__Event.py</span></div><pre><code><span class="c-str">"""Table ID: Parcel.Event
+Primary key: Parcel ID, Event sequence
 """</span>
-<span class="c-key">from</span> weaver <span class="c-key">import</span> Table
+<span class="c-key">from</span> Files.Parcel__Events <span class="c-key">import</span> Parcel__Events
 
 <span class="c-key">class</span> <span class="c-fn">Parcel__Event</span>(Table):
     <span class="c-key">def</span> <span class="c-fn">read</span>(self):
-        <span class="c-key">return</span> self.spark.createDataFrame(
-            [(<span class="c-str">"</span><span class="c-str">P-1001</span><span class="c-str">"</span>,)], <span class="c-str">"</span><span class="c-str">parcel_id string</span><span class="c-str">"</span>
-        )</code></pre></div></div>
-<div class="native-example"><h3>TMDL</h3><p>Add a standard TMDL annotation to apply modelling rules. Weaver leaves your original Power BI files unchanged.</p><div class="code"><div class="code-bar"><span>Parcel.tmdl</span></div><pre><code data-language="tmdl"><span class="c-key">model</span> Model
-    <span class="c-key">annotation</span> <span class="c-str">'Weaver.AutoHideForeignKeys'</span> = <span class="c-key">true</span></code></pre></div></div>
+        <span class="c-key">return</span> self.spark.read.csv(…)</code></pre></div></div>
+<div class="ti-arrow" aria-hidden="true">→</div>
+<div class="ti-get"><p class="ti-label">Weaver adds</p>
+<p>A Delta table in the Lakehouse, loaded by Spark in the same way as the Warehouse table.</p>
+<p>The import tells Weaver that this table reads the <code>Parcel.Events</code> folder, so the folder loads first. Spark SQL files work the same way, with their dependencies listed in the header.</p></div>
 </div>
-<p class="architecture-statement">Each file tells Weaver what it represents and what rules to follow.</p>
-<p>File paths and naming conventions supply the rest of the structure.</p>
-<p><a class="text-link" href="https://docs.weaverstack.dev/reference/weaver-documents/overview/">How to write a Weaver project →</a></p>
+<div class="ti-row">
+<div class="ti-write"><p class="ti-label">You keep your Power BI files</p>
+<div class="code"><div class="code-bar"><span>PowerBI/Parcel/</span></div><pre><code>Parcel.SemanticModel/   <span class="c-dim">← native TMDL</span>
+Parcel.Report/          <span class="c-dim">← native PBIR</span>
+Parcel.tmdl             <span class="c-dim">← optional rules</span>
+tests/                  <span class="c-dim">← DAX tests</span></code></pre></div></div>
+<div class="ti-arrow" aria-hidden="true">→</div>
+<div class="ti-get"><p class="ti-label">Weaver adds</p>
+<p>Deployment of the semantic model and Report, with your shared rules applied and the Report connected to the model.</p>
+<p>Load refreshes the model after the selected tables it reads, and Test runs its DAX tests.</p></div>
+</div>
+</div>
+<p class="ti-note">Every table gets the same loading code, whichever language fills it: staging, comparison by primary key, inserts, updates and deletes, rejected rows with their reason, limits on unexpectedly large changes, a bookmark for incremental loads, and row counts for each run. <a class="text-link" href="/features/#data-engineering">Data engineering features →</a></p>
 </div></section>
-<section class="section catalogue-section"><div class="wrap">
-<h2 id="catalogue-title">The catalogue</h2>
-<p class="lede">When a load fails, you need to know which definition ran, what finished and which consumers need attention. Weaver records those answers in its Catalogue: ordinary tables under the <code>_</code> schema of a Fabric Warehouse. You can query them directly or explore them in the included Power BI Catalogue Dashboard, with no separate monitoring service to operate.</p>
-<figure class="estate-diagram" aria-labelledby="catalogue-title" aria-describedby="diagram-summary">
-<div class="diagram-grid">
-<div class="diagram-node native-node"><strong>Native definitions</strong><span>Python · SQL · TMDL</span></div>
-<div class="diagram-arrow native-to-build" aria-hidden="true">→</div>
-<div class="diagram-node build-node"><strong>Build</strong></div>
-<div class="diagram-arrow build-to-items" aria-hidden="true">→</div>
-<div class="diagram-node items-node"><strong>Installed Fabric estate</strong><span>Lakehouses · Warehouses<br>Semantic Models · Reports</span></div>
-<div class="record-flow"><span>Records definitions<br>and installed bindings</span><span aria-hidden="true">↓</span></div>
-<div class="estate-flow"><span aria-hidden="true">↑</span><span>Operate on the<br>installed estate</span></div>
-<div class="catalogue-node">
-<h3>Catalogue</h3><p class="catalogue-kind">Fabric Warehouse</p>
-<div class="catalogue-information">
-<div><h4>Installed definitions</h4><ul><li>Definitions</li><li>Signatures</li><li>Dependencies</li><li>Metadata &amp; bindings</li></ul></div>
-<div><h4>Operational evidence</h4><ul><li>Bookmarks</li><li>Logs</li><li>Statistics</li><li>Test results</li></ul></div>
-</div>
-</div>
-<div class="state-exchange"><span>Read state</span><span aria-hidden="true">⇄</span><span>Load / Test<br>results</span></div>
-<div class="diagram-node operations-node"><strong>Load · Test · Health</strong><span>Use the recorded estate</span></div>
-</div>
-<figcaption id="diagram-summary">Build deploys your Fabric items. Load and Test run the work and record the results. Health shows what needs attention.</figcaption>
-</figure>
-<p>Build records your installed definitions and bindings here. Load and Test use that installed state and add their results; Health reads it to assess what is current, stale, failed or blocked. You can investigate a run without reconstructing it from console output.</p>
-<p><a class="text-link" href="https://docs.weaverstack.dev/reference/catalogue-tour/">Inside the Catalogue →</a></p>
-<p class="small">The diagram shows how Weaver keeps track of a Fabric project. <a href="https://docs.weaverstack.dev/reference/power-bi/requirements-and-compatibility/">Standalone Power BI deployment</a> can also work without a Catalogue.</p>
-</div></section>
+
 <section class="section"><div class="wrap">
-<h2>Turn your source logic into repeatable loads</h2>
-<p>You write the query or Python method that supplies the data. Weaver builds the surrounding loading routines, then runs the installed work using the recorded dependency graph.</p>
-<dl class="engineering-capabilities">
-<div><dt>Order work across engines</dt><dd>When your Warehouse reads a Lakehouse table, Weaver orders the selected loads and waits for the required SQL endpoint refresh before running the reader.</dd></div>
-<div><dt>Apply incremental changes</dt><dd>You choose the new, changed and deleted records each source supplies. Weaver stages and applies those changes, using bookmarks to track each consumer's progress.</dd></div>
-<div><dt>Run independent work together</dt><dd>Your unrelated loads can run at the same time within configured concurrency limits, while consumers wait for their dependencies.</dd></div>
-<div><dt>Keep failures actionable</dt><dd>Load records completed and failed work. Choose fault-tolerant loading when you want independent branches to continue after a failure.</dd></div>
-<div><dt>Check the result you expect</dt><dd>Define Tests that compare expected and actual rows, or Assumptions that find rows breaking a rule. Use SQL for stored data and DAX for model calculations.</dd></div>
-<div><dt>Reuse modelling rules</dt><dd>Apply shared rules and model-specific TMDL overlays during Build, so you can maintain conventions across models while keeping your original Power BI files unchanged.</dd></div>
-</dl>
-<p>Weaver infers dependencies from Python imports and supported T-SQL references; declare dependencies explicitly for Spark SQL. Select the producers and consumers you want to run: dependencies order that selection rather than automatically loading every upstream item.</p>
-<p>When another team owns a producer, each team can keep its own workspace and catalogue. Supply the participating catalogues to coordinate selected Load and Test work across their recorded connections. Build stays within one workspace; shared execution does not require a shared deployment.</p>
-</div></section>
-<section class="section"><div class="wrap">
-<h2>One set of commands</h2>
-<p>You use the same lifecycle commands for Lakehouse, Warehouse and semantic-model work. Weaver chooses the execution path for each item: Spark for Lakehouse work, T-SQL for Warehouse work and Power BI APIs for model deployment and refresh. You select what to operate on instead of writing a separate orchestration script for each engine.</p>
+<h2>Run it with four commands</h2>
+<p>The same commands work for Lakehouse, Warehouse and Power BI items.</p>
 <ol class="operation-sequence">
-<li><strong>Build</strong><span>Deploy definitions and loading code from your project files.</span></li>
-<li><strong>Load</strong><span>Run installed data work and refresh selected models.</span></li>
-<li><strong>Test</strong><span>Run installed validations against the results.</span></li>
-<li><strong>Health</strong><span>Read recorded state to see what needs attention.</span></li>
+<li><strong>Build</strong><span>Deploy your files as Fabric objects and loading code.</span></li>
+<li><strong>Load</strong><span>Load data and refresh models.</span></li>
+<li><strong>Test</strong><span>Run your Tests and Assumptions.</span></li>
+<li><strong>Health</strong><span>See what needs attention.</span></li>
 </ol>
-<p>For example, after <a href="/get-started/">setting up your project</a> with an existing Warehouse target named <code>Curated</code>, you can preview a change, deploy it, load the data and check the result:</p>
-<div class="code plain"><div class="code-bar"><span>From your configured project folder</span></div><pre><code data-language="bash">weaver build --item Warehouse/Curated --dry-run
-weaver build --item Warehouse/Curated
-weaver load Warehouse/Curated
-weaver test Warehouse/Curated
+<div class="code plain"><div class="code-bar"><span>From your project folder</span></div><pre><code data-language="bash">weaver build
+weaver load
+weaver test
 weaver health</code></pre></div>
-<p>Use the same sequence for a Lakehouse or semantic model. Build your Lakehouse and Warehouse sources first, then build models and Reports in a separate call. Load refreshes the models; Build deploys Reports and connects them to their models. Reports use their model's data, so they have no separate Load or Test step.</p>
-<p>When you edit a query or validation, Build installs that change for the next Load or Test. Read Health afterwards to see which deployments, loads or validations still need attention. The <a href="https://docs.weaverstack.dev/estate/development-cycle/">development guide</a> walks through an actual change and its results.</p>
-<div class="secondary-operations">
-<p><a href="https://docs.weaverstack.dev/reference/operation-behaviour/mirror/"><strong>Mirror</strong></a>: develop against existing data without copying everything.</p>
-<p><a href="https://docs.weaverstack.dev/reference/operation-behaviour/wipe/"><strong>Wipe</strong></a> empties the selected data destinations, including unmanaged contents inside them. Review its target and catalogue reset scope before running it.</p>
-</div>
-<p><a class="text-link" href="https://docs.weaverstack.dev/getting-started/how-weaver-works/">Operations and their boundaries →</a></p>
+<p>Load runs everything in dependency order, Lakehouse and Warehouse together, and refreshes the Lakehouse SQL endpoint before a Warehouse table reads from it. Unrelated tables load at the same time.</p>
+<p>Run the commands from your desktop or a Fabric Notebook. A workspace configuration file decides whether they deploy to development or production. <a class="text-link" href="https://docs.weaverstack.dev/getting-started/how-weaver-works/">Commands and what they change →</a></p>
 </div></section>
+
 <section class="section"><div class="wrap">
-<h2>Use the same code in development and production</h2>
-<div class="environment-map" role="group" aria-label="The same logical Warehouse mapped to two physical destinations">
-<div><h3>Development</h3><code>Warehouse/Curated</code><span class="mapping-arrow" aria-hidden="true">↓</span><strong>Curated_Dev</strong></div>
-<div><h3>Production</h3><code>Warehouse/Curated</code><span class="mapping-arrow" aria-hidden="true">↓</span><strong>Curated</strong></div>
-</div>
-<p class="architecture-statement">Same files. Different workspaces.</p>
-<p>Keep <code>Warehouse/Curated</code> in your source files and map it to <code>Curated_Dev</code> in development or <code>Curated</code> in production. Run Build with the appropriate workspace configuration to deploy and record those bindings. Your data logic stays the same while you choose where it runs. Set up the model's data connections for each environment through the relevant Fabric setup.</p>
-<p>Run Weaver from desktop Python, inside a Fabric Notebook, or both.</p>
-<p><a class="text-link" href="https://docs.weaverstack.dev/estate/environments/">Work across environments →</a></p>
+<h2>Built for AI agents</h2>
+<p>A Weaver project is a folder of plain Python, SQL, TMDL and YAML files, so an agent edits it with its ordinary tools. Each step of a change is a command the agent can run and read:</p>
+<ul class="agent-list">
+<li><code>weaver check</code> validates the files without contacting Fabric, so it can run after every edit.</li>
+<li><code>--dry-run</code> shows what Build or Load would change before anything changes.</li>
+<li><code>--json</code> returns one JSON result, and <code>--non-interactive</code> stops with a message instead of waiting for input.</li>
+<li><code>weaver health --json</code> reports what failed or is out of date.</li>
+</ul>
+<div class="code plain"><div class="code-bar"><span>An agent's loop in its development workspace</span></div><pre><code data-language="bash">weaver check --json
+weaver build --dry-run --json --non-interactive
+weaver build --json --non-interactive
+weaver load --stale --json --non-interactive
+weaver test --stale --json --non-interactive
+weaver health --json --non-interactive</code></pre></div>
+<p><a class="text-link" href="https://docs.weaverstack.dev/reference/ai-agents/">Using Weaver with AI agents →</a></p>
 </div></section>
-<section class="section" style="background: var(--paper-deep);"><div class="wrap">
-<h2>Start with one part of your Fabric work</h2>
-<p class="architecture-statement">Bring a Warehouse query, a Python load or an existing Power BI project.</p>
-<p>Deploy it, run its data work and inspect the result. Add related items when you need the same deployment and run controls across more of your project.</p>
-<div class="actions"><a class="button blue" href="/get-started/">Get started →</a><a class="button ghost" href="/features/#scale">Built for scale →</a></div>
+
+<section class="section catalogue-section"><div class="wrap">
+<h2>The catalogue</h2>
+<p class="lede">At the centre of Weaver is a transparent catalogue. It records what is deployed, what depends on what, and what happened each time something was loaded or tested.</p>
+<p>The catalogue is a set of ordinary tables in a Fabric Warehouse. Query it with SQL, or open the included Power BI Dashboard. Health reads it to tell you what needs attention, and an agent can read it too.</p>
+<figure class="catalogue-shot"><img src="/assets/images/catalogue-dashboard/items.webp" width="1440" height="900" loading="lazy" alt="Catalogue Dashboard: installed items with their objects, load state and Health."><figcaption>The Items page of the Catalogue Dashboard.</figcaption></figure>
+<p><a class="text-link" href="/features/#visibility">Operational visibility →</a></p>
+</div></section>
+
+<section class="section"><div class="wrap">
+<h2>Start with one Fabric item</h2>
+<p>Bring a Warehouse query, a Python load or an existing Power BI project. Deploy it, load it and check the result, then add more items when you need them.</p>
+<div class="actions"><a class="button blue" href="/get-started/">Get started →</a><a class="button ghost" href="/features/">See all features →</a></div>
 </div></section>
 </main>
 

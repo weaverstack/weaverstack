@@ -181,7 +181,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <p>Several thousand objects cannot run sequentially, but unlimited concurrency creates contention. The scheduler therefore used <a href="https://docs.weaverstack.dev/estate/concurrency/">separate resource limits for Spark and each Warehouse</a> while releasing nodes as soon as their dependencies cleared.</p>
 <h3 id="spark-concurrency">Spark concurrency</h3>
 <p>A separate Spark application per table would spend too much time on startup and executor allocation. The benchmark instead ran up to 24 concurrent Python or Spark SQL operations inside one application.</p>
-<p>Shared execution required isolated temporary objects and safe runtime state, with explicit concurrency limits on top of FAIR scheduling.</p>
+<p>Shared execution required isolated temporary objects and safe runtime state. FAIR scheduling alone did not solve the problem; controlled concurrency did.</p>
 <h3 id="warehouse-concurrency">Warehouse concurrency</h3>
 <p>Warehouse procedures ran through independent SQL connections, with up to 12 concurrent procedures per Warehouse. These lanes did not consume Spark slots.</p>
 <p>Separate limits allowed Lakehouse and Warehouse branches to progress together without treating every operation as equivalent.</p>
@@ -234,7 +234,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <p>These layers are not interchangeable: capacity-unit seconds are not CPU time, and Spark efficiency does not describe Warehouse execution.</p>
 <h3 id="telemetry-findings">3.2 Telemetry findings</h3>
 <p>The campaign retained seven Spark applications, 325,924 Query Insights records across five Warehouses, 396 capacity samples and 64,100 capacity-operation events. No Spark application exceeded capacity; Spark core efficiency ranged from 89.5% to 95.3%; every Warehouse request record succeeded.</p>
-<p>The capacity-wide 30-second overview samples averaged 18.3% utilisation and peaked at 26.9%, with no overage or throttling delay — so F64 capacity was not the bottleneck.</p>
+<p>The capacity-wide 30-second overview samples averaged 18.3% utilisation and peaked at 26.9%, with no overage and no throttling delay in the capacity-operation records. F64 saturation therefore does not explain the incremental duration.</p>
 <p>Spark was efficient while active. The remaining time was more consistent with session overhead, dependency waiting, data movement and coordination than with inefficient Spark computation. This is also visible in the operation mix: 42,405 of the 43,657 capacity-operation events associated with the seven campaign items were OneLake operations.</p>
 <figure class="telemetry-chart" aria-labelledby="telemetry-chart-title">
 <strong id="telemetry-chart-title">What the telemetry showed</strong>

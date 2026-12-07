@@ -77,11 +77,11 @@
 <section class="page-head"><div class="wrap">
 <h1>What Weaver does in Microsoft Fabric</h1>
 <p class="lead">Your team writes Python, SQL and native Power BI files. Weaver deploys that work to Fabric, runs data loads in dependency order, executes your tests and records the results. Work from your editor or a Fabric notebook.</p>
-<nav class="feature-jumps" aria-label="Feature sections"><a href="#start-simple">Native development</a><a href="#data-engineering">Data engineering</a><a href="#power-bi">Power BI</a><a href="#visibility">Operational visibility</a><a href="#development">Development and production</a><a href="#scale">Enterprise scale</a></nav>
+<nav class="feature-jumps" aria-label="Feature sections"><a href="#start-simple">Native development</a><a href="#data-engineering">Data engineering</a><a href="#power-bi">Power BI</a><a href="#visibility">Operational visibility</a><a href="#development">Development and production</a><a href="#scale">Teams and scale</a></nav>
 </div></section>
 <section class="section feature-group" id="start-simple" data-feature-group="1"><div class="wrap"><h2>Native Python, SQL and Power BI</h2>
 <div class="feature-list">
-<div class="feature-row" data-feature="python-spark"><h3><a href="https://docs.weaverstack.dev/lakehouse/spark-sql/">Python and Spark SQL, together</a></h3><p>Use Python and Spark SQL together to load files and create Lakehouse tables. Weaver runs the steps in the right order.</p></div>
+<div class="feature-row" data-feature="python-spark"><h3><a href="https://docs.weaverstack.dev/lakehouse/spark-sql/">Python and Spark SQL, together</a></h3><p>Load files and create Lakehouse tables with Python and Spark SQL. Weaver runs the steps in the right order.</p></div>
 <div class="feature-row" data-feature="tsql"><h3><a href="https://docs.weaverstack.dev/warehouse/first-project/">Ordinary T-SQL</a></h3><p>Keep ordinary SELECTs, without a proprietary modelling language or macros.</p></div>
 <div class="feature-row" data-feature="native-powerbi"><h3><a href="https://docs.weaverstack.dev/semantic-models/native-tmdl/">Keep using Power BI files</a></h3><p>Apply modelling standards, run unit tests and deploy Reports using standard Power BI project files (PBIP and TMDL).</p></div>
 <div class="feature-row" data-feature="portable"><h3><a href="https://docs.weaverstack.dev/estate/automation-and-deployment/portable-execution/">Work in Fabric or your own editor</a></h3><p>Write code in VS Code or another editor on Windows, macOS or Linux, or work entirely in Fabric Notebooks. Deploy native Power BI models and Reports without Power BI Desktop.</p></div>
@@ -90,7 +90,7 @@
 </div>
 <p class="group-docs"><a href="https://docs.weaverstack.dev/lakehouse/python/">First Python pipeline</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/weaver-documents/overview/">Native document reference</a></p></div></section>
 <section class="section feature-group" id="data-engineering" data-feature-group="2"><div class="wrap"><h2>Data engineering</h2>
-<p class="group-lead">Your Warehouse query reads a Lakehouse table, and your model reads the Warehouse. Define those sources and dependencies once; Weaver generates the loading routines and runs the selected steps in order without extra pipeline glue.</p>
+<p class="group-lead">Your Warehouse query reads a Lakehouse table, and your model reads the Warehouse. Define those sources and dependencies; Weaver creates the loading routines and runs the selected steps in order, without another pipeline to hold them together.</p>
 <figure class="feature-spotlight dag-spotlight" data-spotlight="cross-engine-dag" aria-labelledby="dag-title">
 <h3 id="dag-title">One dependency graph across Python, SQL and Power BI</h3>
 <div class="project-diagram-scroll" tabindex="0" role="region" aria-label="Different Fabric objects in one dependency graph; scroll horizontally on narrow screens">
@@ -174,8 +174,8 @@
 <div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/warehouse/incremental/">Pick up where each table left off</a></h3><p>You supply inserts, updates and explicit deletes. Weaver applies them and tracks each table or folder's progress separately, even when several read the same source.</p></div>
 <div class="feature-row" data-feature="data-tests"><h3><a href="https://docs.weaverstack.dev/warehouse/tests/">Test data and calculations</a></h3><p>Compare actual and expected results or find invalid rows using Python, SQL and DAX.</p></div>
 <div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Data-quality safeguards</a></h3><p>Quarantine rejected rows and stop unexpectedly large updates or deletes before they reach your tables.</p></div>
-<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Run a table, a branch or an item</a></h3><p>Preview what will run before executing. Load a whole item in order, or target one object along with its upstream or downstream dependencies.</p></div>
-<div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Keep a failed step from stopping unrelated work</a></h3><p>Choose fault-tolerant loading to let independent branches continue after a failure. Completed changes remain in place; inspect the failed step before retrying it.</p></div>
+<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Run a table, a branch or an item</a></h3><p>Preview what will run before executing. Load a whole item in order, or name one object and add its upstream or downstream work explicitly.</p></div>
+<div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Keep a failed step from stopping the whole run</a></h3><p>With fault-tolerant loading, the run continues after a failure, and readers of a failed load use the data it left in place. Completed changes stay applied; fix the failed step and rerun it.</p></div>
 <div class="feature-row" data-feature="stale"><h3><a href="https://docs.weaverstack.dev/estate/recovery/#rerun-failed-or-stale-load-work">Catch up after a source changes</a></h3><p>Use <code>load --stale</code> to rerun loads that need attention, then <code>test --stale</code> for validations that are no longer current. You can recover the affected work without repeating the whole project.</p></div>
 </div>
 <figure class="feature-spotlight warehouse-spotlight" data-spotlight="generated-warehouse" aria-labelledby="select-title">
@@ -203,7 +203,7 @@
     └── Finance.Report/</code></pre>
 <figcaption>Add shared rules and Sales-specific changes without rewriting your Power BI files. Test calculations against expected results and deploy Reports connected to the right model.</figcaption>
 </figure><div class="feature-list">
-<div class="feature-row" data-feature="shared-policy"><h3><a href="https://docs.weaverstack.dev/semantic-models/shared-policy/">Organisation-wide modelling standards</a></h3><p>Apply shared native TMDL policy across Semantic Models instead of repeating formats and conventions.</p></div>
+<div class="feature-row" data-feature="shared-policy"><h3><a href="https://docs.weaverstack.dev/semantic-models/shared-policy/">Organisation-wide modelling standards</a></h3><p>Apply shared TMDL rules across semantic models instead of repeating formats and conventions in each one.</p></div>
 <div class="feature-row" data-feature="builtin-annotations"><h3><a href="https://docs.weaverstack.dev/reference/power-bi/annotations/">Built-in modelling rules</a></h3><p>Automatically hide foreign keys and create measure selectors using standard TMDL annotations.</p></div>
 <div class="feature-row" data-feature="custom-annotations"><h3><a href="https://docs.weaverstack.dev/semantic-models/custom-annotations/">Write your own modelling rules in Python</a></h3><p>Add your own Python rules when you need more than Weaver's built-in modelling options.</p></div>
 <div class="feature-row" data-feature="composition"><h3><a href="https://docs.weaverstack.dev/semantic-models/composition/">Reuse models without copying them</a></h3><p>Start from a shared model and create versions for different audiences without maintaining complete copies.</p></div>
@@ -223,16 +223,16 @@
 <p class="spotlight-docs"><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#the-pages">Try every page in the browser</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#deploy-the-dashboard">Deploy the Catalogue Dashboard</a></p>
 </figure>
 <div class="feature-list">
-<div class="feature-row" data-feature="catalogue"><h3><a href="https://docs.weaverstack.dev/reference/catalogue-tour/">One catalogue in a Fabric Warehouse</a></h3><p>Weaver stores deployed items, dependencies and run results in an ordinary Fabric Warehouse, with no separate monitoring service to run.</p></div>
-<div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">Estate-wide Health checks</a></h3><p>See what is current, stale, waiting, failed or inconsistent across your managed Fabric items.</p></div>
-<div class="feature-row" data-feature="history"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/row-auditing/">Run history and row counts</a></h3><p>Query what ran, how long each step took, rows inserted, updated or deleted, and recorded outcomes.</p></div>
+<div class="feature-row" data-feature="catalogue"><h3><a href="https://docs.weaverstack.dev/reference/catalogue-tour/">See all your work in one place</a></h3><p>Weaver stores deployed items, dependencies and run results in an ordinary Fabric Warehouse, with no separate monitoring service to run.</p></div>
+<div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">See what is up to date or needs attention</a></h3><p>Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items.</p></div>
+<div class="feature-row" data-feature="history"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/row-auditing/">See run history and results</a></h3><p>Query what ran, how long each step took, rows inserted, updated or deleted, and recorded outcomes.</p></div>
 <div class="feature-row" data-feature="dashboard-across"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues">Several teams on one Dashboard</a></h3><p>One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow every page by workspace, item and object in the Filters pane.</p></div>
 <div class="feature-row" data-feature="dashboard-export"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#export-static-pages">Static pages for sharing</a></h3><p>Export a snapshot of the deployed model's data as HTML, from the CLI or a notebook. A downloaded local copy opens without a running Fabric capacity.</p></div>
 </div>
 <p>Deploy the included model and Report with <code>weaver catalogue-dashboard</code>, then adapt the Report or query the catalogue for your own analysis. Direct Lake reads up to ten catalogues; use Import mode and refresh the model for larger sets.</p>
 <p class="group-docs"><a href="https://docs.weaverstack.dev/estate/operate/">Run and inspect your project</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/operation-behaviour/">Operation boundaries</a></p></div></section>
 <section class="section feature-group" id="development" data-feature-group="6"><div class="wrap"><span id="advanced" aria-hidden="true"></span><h2>Development and production</h2>
-<p class="group-lead">Test changes against realistic data before deploying to production. Keep the same project files, point at development targets, preview the deployment, or use Mirror to borrow existing data while changing only the objects you're working on.</p>
+<p class="group-lead">You need to try a change against realistic data before putting it into production. Keep the same project files, choose development destinations, and review the deployment before applying it. With Mirror, you can borrow existing data while changing only the parts you are working on.</p>
 <figure class="feature-spotlight command-spotlight workspace-spotlight" aria-labelledby="workspace-example-title">
 <h3 id="workspace-example-title">One project, deployed to several workspaces</h3>
 <p class="example-intro">Keep one set of Python, SQL and Power BI files. Choose where to deploy by changing the workspace configuration file.</p>
@@ -257,9 +257,9 @@
 <div class="feature-list">
 
 
-<div class="feature-row" data-feature="incremental-build"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/build-selection/">Deploy only what changed</a></h3><p>Rebuild modified source definitions and their affected dependents while leaving unchanged objects in place.</p></div>
-<div class="feature-row" data-feature="build-preview"><h3><a href="https://docs.weaverstack.dev/estate/development-cycle/">Preview deployments with dry-run</a></h3><p>See what will change, where it will go and whether anything will be replaced or deleted before running Build.</p></div>
-<div class="feature-row" data-feature="bundles"><h3><a href="https://docs.weaverstack.dev/estate/automation-and-deployment/build-bundles/">Fixed deployment bundles</a></h3><p>Generate a frozen deployment plan, review it in change control and install it later without replanning.</p></div>
+<div class="feature-row" data-feature="incremental-build"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/build-selection/">Update only what changed</a></h3><p>Update changed source definitions and the work that depends on them, while leaving unchanged parts in place.</p></div>
+<div class="feature-row" data-feature="build-preview"><h3><a href="https://docs.weaverstack.dev/estate/development-cycle/">See changes before applying them</a></h3><p>Preview what will change, where it will go and whether anything will be replaced or deleted.</p></div>
+<div class="feature-row" data-feature="bundles"><h3><a href="https://docs.weaverstack.dev/estate/automation-and-deployment/build-bundles/">Review deployments before applying them</a></h3><p>Prepare a fixed deployment plan, review it and apply it later without changing the plan.</p></div>
 
 <div class="feature-row" data-feature="data-protection"><h3><a href="https://docs.weaverstack.dev/lakehouse/protecting-data/">Protect important data</a></h3><p>Keep irreplaceable sources outside managed targets, and protect owned tables or folders from being dropped and recreated during Build.</p></div>
 </div>
@@ -270,13 +270,13 @@
 <p class="spotlight-docs"><a href="https://docs.weaverstack.dev/estate/mirror/">Develop using Mirror</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/operation-behaviour/mirror/">Scope and reset boundaries</a></p>
 </figure>
 </div></section>
-<section class="section feature-group" id="scale" data-feature-group="7"><div class="wrap"><h2>Enterprise scale</h2>
-<p class="group-lead">Your team can own its project and schedule while still depending on another team's data. Read the relevant catalogues together to trace those dependencies, catch up your own work after an upstream repair, or coordinate a run across selected workspaces — while each team keeps its own deployment and records.</p>
+<section class="section feature-group" id="scale" data-feature-group="7"><div class="wrap"><h2>Teams and scale</h2>
+<p class="group-lead">Your team can own its project and schedule while still depending on another team's data. Read the relevant catalogues together to trace those dependencies, catch up your own work after an upstream repair, or coordinate a run across selected workspaces. Each team keeps its own deployment and records.</p>
 <div class="feature-list">
 <div class="feature-row" data-feature="across-catalogues"><h3><a href="https://docs.weaverstack.dev/estate/across-catalogues/">Connect the work without merging the projects</a></h3><p>Supply the catalogues for the teams involved. Health follows their recorded dependencies; Load and Test coordinate the work you select and write each result to its owning catalogue.</p></div>
 <div class="feature-row" data-feature="concurrency"><h3><a href="https://docs.weaverstack.dev/estate/concurrency/">Run independent branches together</a></h3><p>Set concurrency limits for the run and its resources. Weaver can overlap independent Spark and Warehouse work while keeping dependent steps in order.</p></div>
 <div class="feature-row" data-feature="publication-readiness"><h3><a href="https://docs.weaverstack.dev/estate/connected-items/">Coordinate the hand-off between engines</a></h3><p>When your Warehouse reads a loaded Lakehouse table, Weaver waits for its SQL endpoint refresh. A shortcut reading another team's Warehouse table also waits for the source's OneLake publication.</p></div>
-<div class="feature-row" data-feature="cycles"><h3><a href="https://docs.weaverstack.dev/estate/across-catalogues/#cycles">When teams read each other's results</a></h3><p>If teams read each other's results, Weaver reports the cycle and runs selected objects once in a consistent order. A reader closing the loop uses the producer's available result from an earlier run.</p></div>
+<div class="feature-row" data-feature="cycles"><h3><a href="https://docs.weaverstack.dev/estate/across-catalogues/#cycles">When teams read each other's results</a></h3><p>Weaver reports the cycle and runs selected objects once in a consistent order. A reader closing the loop uses the producer's available result from an earlier run.</p></div>
 </div>
 <p>In the <a href="/guides/organising-microsoft-fabric-workspaces/#results">50-workspace test</a>, a business team found the failed central table behind its stale data in 11 seconds, then reloaded just its two tables after the central repair. The central team used the same records to trace every affected object across 45 workspaces.</p>
 <figure class="feature-spotlight scale-spotlight" data-spotlight="scale" aria-labelledby="scale-title">

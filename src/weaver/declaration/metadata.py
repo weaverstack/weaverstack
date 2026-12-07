@@ -105,6 +105,17 @@ FAULT_TOLERANCE_VALUES = (
 #: module is the load, so there is no separate artefact to decline.
 HAS_LOAD_PROCEDURE = "Has load procedure"
 
+#: Whether a load keeps the row it replaces or removes. False unless declared.
+#:
+#: A tracked table holds every version of a key. The row a key has now is its
+#: current row. A row a load replaced or removed stays as an ended row, its
+#: ``Row delete datetime`` set to that load's instant, so ``Row update
+#: datetime`` to ``Row delete datetime`` is the period it was current. No
+#: column is added, and an untracked table holds current rows only.
+#:
+#: Ended rows are transient: a reload and a rebuild drop them with the rest.
+TRACK_CHANGES = "Track changes"
+
 #: Deliberately not zero. A load that has never been run against a populated
 #: table has nothing to compare with, and a first load inserts everything, so
 #: the defaults protect an established table without standing in the way of one
@@ -164,6 +175,7 @@ _KIND_KEYS = {
         "Comparison exclusions",
         "Incremental",
         HAS_LOAD_PROCEDURE,
+        TRACK_CHANGES,
         DELETE_THRESHOLD,
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
@@ -505,6 +517,10 @@ class WeaverDocument:
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
+    #: Whether a load keeps the row it replaces or removes, ended; see
+    #: :data:`TRACK_CHANGES`. Every load and Build site reads this and never
+    #: the header's text.
+    tracked: bool = False
     prohibit_rebuild: bool = False
     static: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
@@ -771,6 +787,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
     fault_tolerance = _parse_fault_tolerance(loaded)
+    tracked = _parse_flag_with_default(loaded, TRACK_CHANGES, default=False)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -848,6 +865,17 @@ def parse_document(text: str, *, language: str) -> SesDocument:
                 "table, because the authored module is its load. Declare the "
                 "table in SQL or Spark SQL."
             )
+        if tracked and not primary_key:
+            raise MetadataError(
+                f"{TRACK_CHANGES}: true requires a Primary key, which says which "
+                f"row a load replaces. Declare Primary key or remove {TRACK_CHANGES}"
+            )
+        if tracked and not has_load_procedure:
+            raise MetadataError(
+                f"{TRACK_CHANGES}: true is not supported with {HAS_LOAD_PROCEDURE}: "
+                "false, because Weaver's load is what keeps the rows it replaces. "
+                f"Remove {TRACK_CHANGES}, or let Weaver load the table"
+            )
     schema = _apply_column_details(
         declared_columns, column_notes, primary_key, declared_not_null
     )
@@ -879,6 +907,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         reject_threshold=reject_threshold,
         fault_tolerance=fault_tolerance,
         has_load_procedure=has_load_procedure,
+        tracked=tracked,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
         raw=dict(loaded),

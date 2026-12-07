@@ -755,6 +755,34 @@ class LoadBench:
         shape = ", ".join(f"{c.spark} AS {c.name}" for c in COLUMNS)
         return f"(SELECT {shape} FROM ({values}))"
 
+    def stored(self, engine: str, tables) -> dict:
+        """Files and bytes of each Table's current Delta version, by Table.
+
+        Read in Spark, a Warehouse Table where its Warehouse publishes it in
+        OneLake. What could not be read is returned as ``error``, because the
+        figures explain a run and are no part of what it must do.
+        """
+
+        def named(table: str) -> str:
+            if engine == LAKEHOUSE:
+                return self.target(engine, table)
+            return (
+                f"delta.`abfss://{self.workspace_name}@onelake.dfs.fabric.microsoft.com"
+                f"/{self.names[WAREHOUSE]}.Warehouse/Tables/{SCHEMA}/{table}`"
+            )
+
+        body = "_stored = {}\n"
+        for table in tables:
+            body += (
+                f"_detail = spark.sql({'DESCRIBE DETAIL ' + named(table)!r}).collect()[0]\n"
+                f"_stored[{table!r}] = "
+                "{'files': _detail['numFiles'], 'bytes': _detail['sizeInBytes']}\n"
+            )
+        try:
+            return self.spark(body + "emit(_stored)\n")
+        except Exception as exc:  # noqa: BLE001 - evidence, never a run's failure
+            return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
     def update_column(self, engine: str) -> str:
         from weaver.declaration.metadata import AUDIT_UPDATE
 
@@ -855,9 +883,15 @@ class ScenarioRun:
     timings: dict[str, LoadTiming] = field(default_factory=dict)
     #: What each scenario's verification found wrong, empty when exact.
     findings: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    #: How each very large target is stored after its loads; see
+    #: :meth:`LoadBench.stored`.
+    stored: dict = field(default_factory=dict)
 
     def describe(self) -> str:
-        return "\n".join(t.describe() for t in self.timings.values())
+        lines = [t.describe() for t in self.timings.values()]
+        if self.stored:
+            lines.append(f"stored: {self.stored}")
+        return "\n".join(lines)
 
 
 def _expect(run: ScenarioRun, scenario: str, timing: LoadTiming, **counts) -> None:
@@ -1049,6 +1083,7 @@ def run_huge(bench: LoadBench, engine: str, run: ScenarioRun) -> None:
         _change(bench, engine, run, kept, rows, before[kept])
     for kept in reversed(targets):
         _undo(bench, engine, run, kept, rows, before[kept])
+    run.stored = bench.stored(engine, [kept.table for kept in targets])
 
 
 def _seeded(
@@ -1262,6 +1297,8 @@ def record(run: ScenarioRun, context: dict) -> None:
         for scenario, timing in run.timings.items():
             line = {"at": at, **context, **timing.to_mapping()}
             line["findings"] = run.findings.get(scenario, [])
+            if timing.table in run.stored:
+                line["stored"] = run.stored[timing.table]
             results.write(json.dumps(line, default=str) + "\n")
 
 

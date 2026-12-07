@@ -11,9 +11,9 @@ Dependencies:
 Primary key: CustomerId
 
 Notes: |
-  The retire feed the Warehouse reads. A T-SQL incremental load claims what to
-  retire from a source rather than from its own target, so the claim has to be
-  materialised somewhere it can read.
+  What the retirement events say, as a table the assumption over
+  CUR.Transaction can read. The Warehouse does not retire from it:
+  SERVE.Customer takes what to retire from the rows CUR.Customer ended.
 
 Schema:
   CustomerId: integer

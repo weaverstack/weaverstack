@@ -6,16 +6,22 @@ that differs only in that header, loaded from one landed source.
 
 .. code-block:: text
 
-    Lakehouse   Sales.Tracked   Python, a full load, tracked
-                Sales.Twin      the same, untracked
-                Sales.Current   reads Sales.Tracked's current rows
-    Warehouse   Sales.Tracked   T-SQL, incremental by its bookmark, tracked
-                Sales.Twin      the same, untracked
+    Lakehouse   Sales.Tracked     Python, a full load, tracked
+                Sales.Twin        the same, untracked
+                Sales.Window      Python, incremental, claiming the keys its
+                                  source withdrew, with a unique key, tracked
+                Sales.WindowTwin  the same, untracked
+                Sales.Current     reads Sales.Tracked's current rows
+    Warehouse   Sales.Tracked     T-SQL, incremental by its bookmark, claiming
+                                  deletes, with a unique key, tracked
+                Sales.Twin        the same, untracked
 
     1  Build, Load                 one row a key
     2  Load a change, a removal    the replaced and the removed row stay, ended
        and a new key
-    3  Load the removed key again  it takes the load's instant
+    3  Load the removed key again  it takes the load's instant; the load is
+       and a key taking an amount  not refused where the amount is a unique
+       only an ended row holds     key, because an ended row holds none
     4  Load, unchanged             nothing is written
     5  Load a removal too large    refused, and nothing is written
     6  Reload                      the ended rows go; the bookmark starts again
@@ -38,15 +44,22 @@ HOUSE = "Warehouse/Reporting"
 SOURCE = "OrderSource"
 TRACKED = "Tracked"
 TWIN = "Twin"
+WINDOW = "Window"
+WINDOW_TWIN = "WindowTwin"
 READER = "Current"
 PAIR = (TRACKED, TWIN)
+WINDOW_PAIR = (WINDOW, WINDOW_TWIN)
+
+#: The incremental pairs declare it. An incremental load is refused where a
+#: row it writes takes a value another key's row holds.
+UNIQUE_KEYS = "Unique keys:\n  - Amount\n\n"
 
 #: The delete datetime of a current row, as both engines' evidence spells it.
 LIVE = "9999-12-31 23:59:59.999999"
 
 #: A load removing more than this share of a table's current rows is refused.
 #: Step 5 removes 7 of 31 current rows, 22.6%, and is refused. Counted against
-#: every row a tracked table holds by then, 33, it would be 21.2% and pass.
+#: every row a tracked table holds by then, 34, it would be 20.6% and pass.
 DELETE_LIMIT = 22
 STABILITY_ROWS = 10
 
@@ -55,6 +68,9 @@ STEPS = ("1", "2", "3", "4", "5", "6")
 # --- the source at each step ----------------------------------------------------------
 
 CHANGED, REMOVED, ADDED = 2, 3, 31
+#: At step 3 this key takes the amount ``CHANGED`` gave up at step 2, which
+#: by then only an ended row holds.
+RETAKES = 4
 REFUSED = tuple(range(20, 27))
 
 
@@ -65,7 +81,11 @@ def _states():
     second = {key: value for key, value in first.items() if key != REMOVED}
     second[CHANGED] = [first[CHANGED][0], 999]
     second[ADDED] = ["R1", ADDED * 10]
-    third = {**second, REMOVED: first[REMOVED]}
+    third = {
+        **second,
+        REMOVED: first[REMOVED],
+        RETAKES: [first[RETAKES][0], first[CHANGED][1]],
+    }
     fifth = {key: value for key, value in third.items() if key not in REFUSED}
     return {"1": first, "2": second, "3": third, "4": third, "5": fifth, "6": fifth}
 
@@ -77,14 +97,14 @@ STATES = _states()
 COUNTS = {
     "1": [30, 0, 0],
     "2": [1, 1, 1],
-    "3": [1, 0, 0],
+    "3": [1, 1, 0],
     "4": [0, 0, 0],
     "5": None,
     "6": [24, 0, 0],
 }
 
 #: The ended rows the tracked Table holds after each step.
-ENDED = {"1": 0, "2": 2, "3": 2, "4": 2, "5": 2, "6": 0}
+ENDED = {"1": 0, "2": 2, "3": 3, "4": 3, "5": 3, "6": 0}
 
 
 def _rows(state):
@@ -132,6 +152,41 @@ class {SCHEMA}__{name}(Table):
 '''
 
 
+def _lake_window(name, tracked):
+    return f'''"""
+Table ID: {SCHEMA}.{name}
+
+Description: Orders, loaded as a window with the keys the source withdrew.
+
+Lineage: The landed orders in dbo.
+
+Dependencies: []
+
+Primary key: OrderId
+
+{UNIQUE_KEYS}Identity: OrderKey
+
+Incremental: true
+
+{_headers(tracked)}
+Schema:
+  OrderId: bigint
+  Region: string
+  Amount: bigint
+"""
+
+from weaver import Table
+
+
+class {SCHEMA}__{name}(Table):
+    def read(self):
+        source = self.spark.table(self.lakehouse.qualify("dbo", "{SOURCE}"))
+        keys = self.primary_key_columns()
+        held = self.dataframe(is_current=True).select(*keys)
+        return source, held.subtract(source.select(*keys))
+'''
+
+
 def _lake_reader():
     return f'''"""
 Table ID: {SCHEMA}.{READER}
@@ -173,7 +228,7 @@ Dependencies:
 
 Primary key: OrderId
 
-Identity: OrderKey
+{UNIQUE_KEYS}Identity: OrderKey
 
 Incremental: true
 
@@ -207,7 +262,7 @@ select cast(OrderId as int) as OrderId
 
 
 def write_project(root) -> None:
-    """Write both items: a tracked Table and its twin on each engine."""
+    """Write both items: each tracked Table beside its twin."""
 
     lake = Path(root) / "Lakehouse" / LAKE.split("/")[1]
     house = Path(root) / "Warehouse" / HOUSE.split("/")[1]
@@ -217,6 +272,10 @@ def write_project(root) -> None:
         house / "schemas" / f"{SCHEMA}.yml": schema,
         lake / "Tables" / f"{SCHEMA}__{TRACKED}.py": _lake_table(TRACKED, True),
         lake / "Tables" / f"{SCHEMA}__{TWIN}.py": _lake_table(TWIN, False),
+        lake / "Tables" / f"{SCHEMA}__{WINDOW}.py": _lake_window(WINDOW, True),
+        lake / "Tables" / f"{SCHEMA}__{WINDOW_TWIN}.py": _lake_window(
+            WINDOW_TWIN, False
+        ),
         lake / "Tables" / f"{SCHEMA}__{READER}.py": _lake_reader(),
         house / f"{SCHEMA}.{TRACKED}.sql": _house_table(TRACKED, True),
         house / f"{SCHEMA}.{TWIN}.sql": _house_table(TWIN, False),
@@ -309,7 +368,7 @@ def lake_evidence(spark, workspace_name, lakehouse):
         return f"date_format({column}, 'yyyy-MM-dd HH:mm:ss.SSSSSS')"
 
     tables = {}
-    for name in PAIR:
+    for name in (*PAIR, *WINDOW_PAIR):
         detail = spark.sql(f"DESCRIBE DETAIL {named(name)}").collect()[0].asDict()
         history = spark.sql(f"DESCRIBE HISTORY {named(name)}").collect()
         rows = spark.sql(
@@ -573,12 +632,14 @@ def _counted(node):
 
 def assert_journey(seen):
     steps = seen["steps"]
-    engines = (
-        (LAKE, "lake", "Lakehouse", "row_delete_datetime"),
-        (HOUSE, "house", "Warehouse", "Row delete datetime"),
+    pairs = (
+        (LAKE, "lake", "Lakehouse", "row_delete_datetime", PAIR),
+        (LAKE, "lake", "Lakehouse", "row_delete_datetime", WINDOW_PAIR),
+        (HOUSE, "house", "Warehouse", "Row delete datetime", PAIR),
     )
 
-    for item, engine, item_type, delete_datetime in engines:
+    for item, engine, item_type, delete_datetime, names in pairs:
+        kept, twinned = names
 
         def table(step, name, engine=engine):
             return steps[step][engine]["tables"][name]
@@ -587,9 +648,9 @@ def assert_journey(seen):
             return steps[step]["catalogue"]["state"][f"{item_type}/{name}"]
 
         for step in STEPS:
-            tracked, twin = table(step, TRACKED), table(step, TWIN)
+            tracked, twin = table(step, kept), table(step, twinned)
             expected = _rows(STATES[step if step != "5" else "4"])
-            where = (seen["position"], engine, step)
+            where = (seen["position"], engine, kept, step)
 
             # The tracked Table's current rows are the twin's rows, and the
             # source's; its other rows are ended; the twin holds none.
@@ -599,7 +660,7 @@ def assert_journey(seen):
             assert_row_model(tracked["rows"], ended=ENDED[step])
 
             # Each load counts keys: the tracked Table's counts are its twin's.
-            for name in PAIR:
+            for name in names:
                 node = _node(steps[step]["loaded"], item, name)
                 recorded = state(step, name)
                 if COUNTS[step] is None:
@@ -615,16 +676,16 @@ def assert_journey(seen):
 
         # 1. Declared as tracked, keyed and clustered for it; the twin is neither.
         dictionary = steps["1"]["catalogue"]["dictionary"]
-        assert dictionary[f"{item_type}/{TRACKED}"] == [delete_datetime, True]
-        assert dictionary[f"{item_type}/{TWIN}"] == [None, None]
-        assert table("1", TRACKED)["clustering"] == [delete_datetime]
-        assert table("1", TWIN)["clustering"] == []
-        first = table("1", TRACKED)["rows"]
+        assert dictionary[f"{item_type}/{kept}"] == [delete_datetime, True]
+        assert dictionary[f"{item_type}/{twinned}"] == [None, None]
+        assert table("1", kept)["clustering"] == [delete_datetime]
+        assert table("1", twinned)["clustering"] == []
+        first = table("1", kept)["rows"]
         assert len(first) == 30 and len({row[5] for row in first}) == 1
 
         # 2. One instant ends the replaced and the removed row and begins the
         # new ones. The changed key keeps its insert datetime.
-        second = table("2", TRACKED)["rows"]
+        second = table("2", kept)["rows"]
         before, after = _of(second, CHANGED)
         (gone,) = _of(second, REMOVED)
         (added,) = _of(second, ADDED)
@@ -638,20 +699,31 @@ def assert_journey(seen):
 
         # 3. The key that returns begins again at the load's instant, behind
         # the row that ended.
-        third = table("3", TRACKED)["rows"]
+        third = table("3", kept)["rows"]
         ended, returned = _of(third, REMOVED)
         assert ended == gone
         assert returned[4] == returned[5] > ended[6] and returned[6] == LIVE
         assert returned[:3] == [REMOVED, *STATES["3"][REMOVED]]
         assert returned[3] != ended[3]
+        # The same load gives another key the amount that only an ended row
+        # still holds. Where the amount is a unique key, the load is not
+        # refused: the ended row holds nothing.
+        gave_up, took = _of(third, RETAKES)
+        amount = STATES["3"][RETAKES][1]
+        assert [gave_up[2], took[2]] == [RETAKES * 10, amount]
+        assert gave_up[6] == took[5] == returned[5] and took[6] == LIVE
+        assert took[4] == gave_up[4] == first[0][5]
+        assert [row for row in third if row[2] == amount and row is not took] == [
+            before
+        ]
 
         # 4. An unchanged load writes nothing, and moves the bookmark.
         # 5. A refused load writes nothing, and leaves the bookmark.
         # The tracked Table is compared whole: its rows, with every datetime
         # and identity value, and on a Lakehouse its commits.
-        assert table("4", TRACKED) == table("3", TRACKED), engine
-        assert table("5", TRACKED) == table("4", TRACKED), engine
-        for name in PAIR:
+        assert table("4", kept) == table("3", kept), engine
+        assert table("5", kept) == table("4", kept), engine
+        for name in names:
             assert table("4", name)["rows"] == table("3", name)["rows"], (engine, name)
             assert table("5", name)["rows"] == table("4", name)["rows"], (engine, name)
             assert state("4", name)["bookmark"] > state("3", name)["bookmark"]
@@ -659,10 +731,10 @@ def assert_journey(seen):
 
         # 6. The reload leaves one row a key, all from its own instant, and no
         # ended row. Its bookmark is the reload's.
-        last = table("6", TRACKED)["rows"]
+        last = table("6", kept)["rows"]
         assert len(last) == 24 and {row[6] for row in last} == {LIVE}
         assert len({row[5] for row in last}) == 1 and last[0][5] > returned[5]
-        for name in PAIR:
+        for name in names:
             assert state("6", name)["bookmark"] > state("5", name)["bookmark"]
 
     lake = {step: steps[step]["lake"] for step in STEPS}
@@ -670,10 +742,12 @@ def assert_journey(seen):
         # A reader of the current rows holds what the twin holds.
         assert lake[step]["reader"] == _rows(STATES[step if step != "5" else "4"])
     # A Lakehouse load that ends and opens rows is one commit.
-    for earlier, later in (("1", "2"), ("2", "3")):
-        before = lake[earlier]["tables"][TRACKED]["operations"]
-        added = lake[later]["tables"][TRACKED]["operations"][len(before) :]
-        assert added[0] == "MERGE" and set(added[1:]) <= {"OPTIMIZE"}, added
+    for name in (TRACKED, WINDOW):
+        for earlier, later in (("1", "2"), ("2", "3")):
+            before = lake[earlier]["tables"][name]["operations"]
+            added = lake[later]["tables"][name]["operations"][len(before) :]
+            assert added[0] == "MERGE", (name, added)
+            assert set(added[1:]) <= {"OPTIMIZE"}, (name, added)
 
     # The Warehouse key is the primary key with the update datetime, which
     # tells one key's rows apart.

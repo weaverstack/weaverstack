@@ -16,6 +16,7 @@ from weaver.declaration import parse_item_repository
 from weaver.declaration.model import LAKEHOUSE, WAREHOUSE
 from weaver.declaration.source import read_source_document
 from weaver.etl import runtime_artefacts
+from weaver.runtime.load_contract import LoadContract
 from weaver.store import Location
 
 LIVE = journey.LIVE
@@ -64,27 +65,41 @@ def test_broken_versions_are_refused(rows, ended):
 
 @weaver_test()
 @pytest.mark.parametrize(
-    "item_type, filename, written",
+    "item_type, filename, written, names, incremental",
     [
-        (LAKEHOUSE, "{schema}__{name}.py", journey._lake_table),
-        (WAREHOUSE, "{schema}.{name}.sql", journey._house_table),
+        (LAKEHOUSE, "{schema}__{name}.py", journey._lake_table, journey.PAIR, False),
+        (
+            LAKEHOUSE,
+            "{schema}__{name}.py",
+            journey._lake_window,
+            journey.WINDOW_PAIR,
+            True,
+        ),
+        (WAREHOUSE, "{schema}.{name}.sql", journey._house_table, journey.PAIR, True),
     ],
 )
-def test_the_twins_differ_by_the_header_alone(item_type, filename, written):
+def test_the_twins_differ_by_the_header_alone(
+    item_type, filename, written, names, incremental
+):
     def read(name, tracked):
         text = written(name, tracked)
         named = filename.format(schema=journey.SCHEMA, name=name)
         return text, read_source_document(named, text.encode(), item_type).document
 
-    tracked_text, tracked = read(journey.TRACKED, True)
-    twin_text, twin = read(journey.TWIN, False)
+    kept, twinned = names
+    tracked_text, tracked = read(kept, True)
+    twin_text, twin = read(twinned, False)
     assert tracked.tracked and not twin.tracked
     assert (
-        tracked_text.replace("Track changes: true\n\n", "").replace(
-            journey.TRACKED, journey.TWIN
-        )
+        tracked_text.replace("Track changes: true\n\n", "").replace(kept, twinned)
         == twin_text
     )
+    # An incremental pair declares a unique key, so its load looks for the
+    # key's holder in the target.
+    for document in (tracked, twin):
+        contract = LoadContract.from_document(document)
+        assert contract.checks_merge_uniqueness is incremental
+        assert contract.unique_keys == ((("Amount",),) if incremental else ())
 
 
 @weaver_test()
@@ -92,7 +107,7 @@ def test_every_table_of_the_project_renders_its_load(tmp_path):
     journey.write_project(tmp_path)
     repository = parse_item_repository(Location(str(tmp_path)))
     loads = [a for a in runtime_artefacts(repository) if a.role == "load"]
-    assert len(loads) == 5
+    assert len(loads) == 7
 
 
 @weaver_test()
@@ -102,3 +117,27 @@ def test_the_refused_step_turns_on_which_rows_are_counted():
     removed = len(journey.REFUSED)
     assert removed * 100 / current > journey.DELETE_LIMIT > removed * 100 / held
     assert current >= journey.STABILITY_ROWS
+
+
+@weaver_test()
+def test_the_third_load_gives_a_key_an_amount_only_an_ended_row_holds():
+    """Without the current-row filter this is a merge conflict.
+
+    An incremental load is refused where a row it writes takes a unique key
+    that another key's row holds and is not giving up. The amount was given up
+    by another key one load earlier, so a tracked table holds it in an ended
+    row alone, and that key is no part of the third load.
+    """
+
+    second, third = journey.STATES["2"], journey.STATES["3"]
+    amount = third[journey.RETAKES][1]
+    assert amount == journey.STATES["1"][journey.CHANGED][1]
+    assert amount not in [held[1] for held in second.values()]
+    assert [key for key, held in third.items() if held[1] == amount] == [
+        journey.RETAKES
+    ]
+    assert third[journey.CHANGED] == second[journey.CHANGED]
+    # Every amount stays unique among the rows a load proposes.
+    for state in journey.STATES.values():
+        amounts = [held[1] for held in state.values()]
+        assert len(set(amounts)) == len(amounts)

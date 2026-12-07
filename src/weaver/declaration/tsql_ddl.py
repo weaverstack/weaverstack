@@ -11,7 +11,7 @@ import yaml
 from ..errors import DiscoveryError
 from .clustering import CLUSTER_BY, tsql_cluster_clause
 from .columns import metadata_column_references
-from .metadata import SesDocument
+from .metadata import AUDIT_UPDATE, SesDocument
 from .sql_shaping import (
     insert_select_into,
     insert_where_one_eq_zero,
@@ -165,7 +165,7 @@ def _render_inferred_create(
         identity_column_sql=_render_identity_union(identity),
         signature_column_sql=_render_signature_union(document.signature_column),
         first_ordinal="0" if identity else "1",
-        primary_key_columns_cte=_render_primary_key_cte(document.primary_key),
+        primary_key_columns_cte=_render_primary_key_cte(key_columns(document)),
         not_null_columns_cte=_render_name_only_cte(document.not_null),
         type_case=_render_type_case(mapping),
         target_table_literal=_sql_literal(target),
@@ -347,10 +347,23 @@ def _render_declared_columns_cte(document: SesDocument) -> str:
     )
 
 
+def key_columns(document: SesDocument) -> tuple[str, ...]:
+    """The columns of a Warehouse table's key constraint.
+
+    A tracked table holds a key's ended rows beside its current row, so the
+    declared primary key identifies a row only with the instant the row was
+    written.
+    """
+
+    if document.tracked and document.primary_key:
+        return (*document.primary_key, AUDIT_UPDATE)
+    return tuple(document.primary_key)
+
+
 def _render_declared_pk(document: SesDocument, target: str) -> str:
     if not document.primary_key:
         return ""
-    columns = ", ".join(_quote_part(name) for name in document.primary_key)
+    columns = ", ".join(_quote_part(name) for name in key_columns(document))
     constraint = _pk_constraint_name(document.qualified)
     return (
         f"\nalter table {target} add constraint {constraint} "

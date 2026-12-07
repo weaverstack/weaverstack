@@ -202,7 +202,7 @@ def _render_cluster_type_validation(
             "    select column_name\n"
             "    from (values\n"
             f"{values}\n"
-            "    ) as clustered(column_name)"
+            "    ) as declared_cluster(column_name)"
         ),
         type_case=_render_type_case(mapping),
         cluster_by_literal=_sql_literal(CLUSTER_BY),

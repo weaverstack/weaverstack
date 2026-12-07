@@ -87,6 +87,8 @@ STRICT_OBJECT = "LoadStrict"
 #: here declares 100, because its claims are about what a tolerated reject
 #: leaves.
 ABORT_OBJECT = "LoadAbort"
+#: The same table declared ``Track changes: true``.
+TRACKED_OBJECT = "LoadTracked"
 
 
 def _source(
@@ -95,8 +97,10 @@ def _source(
     static: bool = False,
     strict: bool = False,
     aborting: bool = False,
+    tracked: bool = False,
 ) -> str:
     static_line = "\nStatic: true\n" if static else ""
+    static_line += "\nTrack changes: true\n" if tracked else ""
     threshold_line = "" if aborting else "\nReject percentage threshold: 100\n"
     # Low enough that removing one row of two breaches, so a refusal needs no
     # large fixture to provoke.
@@ -153,6 +157,14 @@ class Estate:
 ITEM = WeaverItemId(*PROCEDURE_ITEM)
 
 
+def _document(object_name: str, **options):
+    return read_source_document(
+        f"{SCHEMA}.{object_name}.sql",
+        _source(object_name, **options).encode("utf-8"),
+        WAREHOUSE,
+    )
+
+
 def _install(
     executor,
     object_name: str,
@@ -163,13 +175,10 @@ def _install(
     static: bool,
     strict: bool = False,
     aborting: bool = False,
+    tracked: bool = False,
 ) -> Estate:
-    document = read_source_document(
-        f"{SCHEMA}.{object_name}.sql",
-        _source(object_name, static=static, strict=strict, aborting=aborting).encode(
-            "utf-8"
-        ),
-        WAREHOUSE,
+    document = _document(
+        object_name, static=static, strict=strict, aborting=aborting, tracked=tracked
     )
     prepare_hand_installed(
         executor,
@@ -288,6 +297,24 @@ def strict_estate(
         STRICT_OBJECT,
         static=False,
         strict=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def tracked_estate(
+    clean_disposable_warehouse, fabric_workspace, fabric_initialise_catalogue
+):
+    """The same table declared ``Track changes: true``, under a name of its own."""
+
+    yield from _module_estate(
+        _install,
+        _drop,
+        clean_disposable_warehouse,
+        fabric_workspace,
+        fabric_initialise_catalogue,
+        TRACKED_OBJECT,
+        static=False,
+        tracked=True,
     )
 
 
@@ -2048,3 +2075,127 @@ def test_a_refused_load_establishes_no_bookmark(strict_estate):
     assert refused.is_refusal
     assert refused.bookmark_datetime is None
     assert _bookmark(estate) == clean
+
+
+# --- a tracked table's write is one transaction ---------------------------------
+
+#: Thrown inside the write, after both statements that end rows and before
+#: the insert. Written as it stands in the installer's literal.
+MADE_TO_FAIL = "made to fail after both end statements"
+AFTER_BOTH_ENDS = "set @weaver_rows_deleted = @@rowcount;"
+
+TRACKED_SEED = CLEAN + [("c3", "Three")]
+#: c2 changed, c3 removed, c4 new.
+TRACKED_CHANGED = [("c1", "One"), ("c2", "Changed"), ("c4", "Four")]
+#: c1 changed, c4 removed, c5 new: both end statements have a row to end.
+TRACKED_AGAIN = [("c1", "Renamed"), ("c2", "Changed"), ("c5", "Five")]
+
+
+def _tracked_rows(estate: Estate) -> str:
+    return (
+        "select [Customer key], [Customer id], [Customer name], [Row signature], "
+        "[Row insert datetime], [Row update datetime], [Row delete datetime] "
+        f"from [{SCHEMA}].[{estate.object_name}] "
+        "order by [Customer id], [Row update datetime]"
+    )
+
+
+def _failing_installer(estate: Estate) -> str:
+    """The table's own installer, its procedure throwing between the ends and
+    the insert."""
+
+    installer = (
+        _document(estate.object_name, static=False, tracked=True)
+        .create_load(item=ITEM)
+        .payload.decode("utf-8")
+    )
+    assert installer.count(AFTER_BOTH_ENDS) == 1
+    return installer.replace(
+        AFTER_BOTH_ENDS,
+        f"{AFTER_BOTH_ENDS}\n\n        throw 50001, ''{MADE_TO_FAIL}'', 1;",
+    )
+
+
+def _tracked_rollback_run(estate):
+    from weaver.sql.errors import SqlError
+
+    _reset(estate, TRACKED_SEED)
+    _standalone(estate)
+    _source_rows(estate, TRACKED_CHANGED)
+    _standalone(estate)
+    before = _read(
+        estate, "statistics", "status", "bookmark", rows=_tracked_rows(estate)
+    )
+
+    genuine = (
+        _document(estate.object_name, static=False, tracked=True)
+        .create_load(item=ITEM)
+        .payload.decode("utf-8")
+    )
+    estate.executor.execute_script(_failing_installer(estate))
+    try:
+        _source_rows(estate, TRACKED_AGAIN)
+        with pytest.raises((SqlError, Exception)) as raised:
+            _standalone(estate)
+        after = _read(
+            estate,
+            "statistics",
+            "status",
+            "log",
+            "bookmark",
+            rows=_tracked_rows(estate),
+        )
+    finally:
+        estate.executor.execute_script(genuine)
+    # The procedure as generated, over the same proposal.
+    _standalone(estate)
+    restored = _read(estate, "statistics", "status", rows=_tracked_rows(estate))
+    return SimpleNamespace(
+        before=before, raised=str(raised.value), after=after, restored=restored
+    )
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_a_tracked_write_that_fails_after_ending_rows_leaves_the_table_as_it_was(
+    tracked_estate,
+):
+    """Both statements that end rows ran, and the transaction took them back.
+
+    The procedure is the generated one with a ``throw`` placed before its
+    insert. ``_.Load`` catches what the procedure throws again after its
+    rollback, records it and raises it.
+    """
+
+    ran = _tracked_rollback_run(tracked_estate)
+    before, after, restored = ran.before, ran.after, ran.restored
+
+    # The ordinary tracked load, as the starting state: c2 and c3 each left an
+    # ended row, and the statistics count keys.
+    live = [row for row in before["rows"] if row["Row delete datetime"].year == 9999]
+    ended = [row for row in before["rows"] if row["Row delete datetime"].year != 9999]
+    assert [(r["Customer id"], r["Customer name"]) for r in live] == TRACKED_CHANGED
+    assert [(r["Customer id"], r["Customer name"]) for r in ended] == [
+        ("c2", "Two"),
+        ("c3", "Three"),
+    ]
+    assert len({row["Customer key"] for row in before["rows"]}) == 5
+    changed = before["statistics"][-1]
+    assert (changed["inserted"], changed["updated"], changed["deleted"]) == (1, 1, 1)
+
+    # The failure reached the caller and the record as it was thrown.
+    assert MADE_TO_FAIL in ran.raised
+    assert after["log"][-1]["result"] == "Error"
+    assert MADE_TO_FAIL in str(after["log"][-1]["message"])
+    assert after["status"]["result"] == "Error"
+    # Nothing it ended stayed ended, nothing was inserted, and no bookmark moved.
+    assert after["rows"] == before["rows"]
+    assert after["bookmark"] == before["bookmark"]
+
+    # The same proposal through the generated procedure: c1 and c4 are ended,
+    # and c1 and c5 have new rows.
+    live = [row for row in restored["rows"] if row["Row delete datetime"].year == 9999]
+    assert [(r["Customer id"], r["Customer name"]) for r in live] == TRACKED_AGAIN
+    assert len(restored["rows"]) == len(before["rows"]) + 2
+    written = restored["statistics"][-1]
+    assert (written["inserted"], written["updated"], written["deleted"]) == (1, 1, 1)
+    assert restored["status"]["result"] == "Succeeded"

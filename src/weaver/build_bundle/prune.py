@@ -62,6 +62,7 @@ from .effects import (
     AREA_WITH_SOME_SHORTCUTS,
     DATA_LOST,
     DEFINITION_ONLY,
+    SCHEMA_WITH_SOME_SHORTCUTS,
     SCHEMA_WITH_TABLES,
     SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
@@ -738,6 +739,9 @@ def render_lakehouse_inventory_prune(
 
     A schema nothing declares is dropped with ``CASCADE``, taking its tables
     and views with it, so ``effects`` lists each of them as well as the schema.
+    A Files schema nothing declares is one recursive delete. Neither reaches
+    through a shortcut: a table or Folder that is one goes as a shortcut, and
+    its source keeps the data.
     """
 
     actions: list[InstallAction] = []
@@ -862,29 +866,31 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(SCHEMA_KIND, schema, actions[-1].id))
-            # ``DROP SCHEMA ... CASCADE`` takes what the schema holds.
-            inside = {
-                kind: [
-                    name
-                    for name in names
-                    if name.split(".", 1)[0].casefold() == schema.casefold()
-                ]
-                for kind, names in (
-                    ("table", inventory.tables),
-                    ("view", inventory.views),
+            # ``DROP SCHEMA ... CASCADE`` takes what the schema holds, and a
+            # table shortcut in it goes as a shortcut: its source keeps the data.
+            tables = _within(schema, inventory.tables)
+            views = _within(schema, inventory.views)
+            pointers = [n for n in tables if _holds(inventory.shortcut_tables, n)]
+            for name in tables:
+                _pruned(
+                    effects,
+                    target,
+                    "table",
+                    name,
+                    _lost_unless(name, inventory.shortcut_tables),
                 )
-            }
-            for name in inside["table"]:
-                _pruned(effects, target, "table", name, DATA_LOST)
-            for name in inside["view"]:
+            for name in views:
                 _pruned(effects, target, "view", name, DEFINITION_ONLY)
-            detail = (
-                SCHEMA_WITH_TABLES
-                if inside["table"]
-                else SCHEMA_WITH_VIEWS
-                if inside["view"]
-                else DEFINITION_ONLY
-            )
+            if pointers and len(pointers) == len(tables):
+                detail = WITH_SHORTCUTS
+            elif pointers:
+                detail = SCHEMA_WITH_SOME_SHORTCUTS
+            elif tables:
+                detail = SCHEMA_WITH_TABLES
+            elif views:
+                detail = SCHEMA_WITH_VIEWS
+            else:
+                detail = DEFINITION_ONLY
             _pruned(effects, target, "schema", schema, detail)
     return tuple(actions), tuple(changes)
 

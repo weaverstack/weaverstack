@@ -28,7 +28,9 @@ from weaver.build_bundle.effects import (
     LAST_STAGING,
     MODEL_DATA,
     REBUILT,
+    SCHEMA_WITH_SOME_SHORTCUTS,
     SCHEMA_WITH_TABLES,
+    SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
     WITH_SHORTCUTS,
     PlannedEffect,
@@ -260,6 +262,78 @@ def test_a_pruned_shortcut_keeps_its_source_data():
     pruned = apply_to(inventory, changes)
     assert pruned.tables == pruned.shortcut_tables == ()
     assert pruned.folders == pruned.shortcut_folders == ()
+
+
+#: An unmanaged schema, by what its tables are: what the dry run says about the
+#: schema, and each table with what it loses.
+TABLE_SCHEMA_CASES = {
+    "empty": ((), (), (), DEFINITION_ONLY),
+    "views only": ((), (), ("Old.Recent",), SCHEMA_WITH_VIEWS),
+    "owned tables": (("Old.Orders", "Old.Lines"), (), (), SCHEMA_WITH_TABLES),
+    "table shortcuts only": (
+        ("Old.Orders", "Old.Lines"),
+        ("Old.Orders", "Old.Lines"),
+        (),
+        WITH_SHORTCUTS,
+    ),
+    "table shortcuts and a view": (
+        ("Old.Orders",),
+        ("Old.Orders",),
+        ("Old.Recent",),
+        WITH_SHORTCUTS,
+    ),
+    "mixed": (
+        ("Old.Orders", "Old.Lines"),
+        ("Old.Orders",),
+        ("Old.Recent",),
+        SCHEMA_WITH_SOME_SHORTCUTS,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(TABLE_SCHEMA_CASES))
+@weaver_test()
+def test_a_schema_dropped_with_cascade_says_which_tables_lose_data(case):
+    """``DROP SCHEMA ... CASCADE`` removes a table shortcut, not its source."""
+
+    tables, shortcuts, views, detail = TABLE_SCHEMA_CASES[case]
+    target = bound_target(id="sales")
+    effects = []
+    actions, _changes = render_lakehouse_inventory_prune(
+        target,
+        replace(
+            target_inventory(
+                target_id="sales",
+                schemas=("DWG", "Old"),
+                tables=("DWG.Customer", *tables),
+                views=views,
+            ),
+            shortcut_tables=shortcuts,
+        ),
+        _Managed(
+            schemas=frozenset({"dwg"}),
+            folder_schemas=frozenset(),
+            folders=frozenset(),
+            tables=frozenset({"dwg.customer"}),
+            views=frozenset(),
+            declared_objects=frozenset({"dwg.customer"}),
+        ),
+        {},
+        effects=effects,
+    )
+
+    assert [a.kind for a in actions] == ["prune_schema"]
+    expected = {(PRUNED, "schema", detail): ["Old"]}
+    for name in tables:
+        label = SHORTCUT_ONLY if name in shortcuts else DATA_LOST
+        expected.setdefault((PRUNED, "table", label), []).append(name)
+    if views:
+        expected[(PRUNED, "view", DEFINITION_ONLY)] = list(views)
+    assert grouped(effects, "sales") == {k: sorted(v) for k, v in expected.items()}
+    output = text([replace(e, target_id="sales") for e in effects])
+    assert f"    1 schema, {detail}\n      Old\n" in output
+    if shortcuts and len(shortcuts) == len(tables):
+        assert "data lost" not in output
 
 
 #: An unmanaged Files schema, by what its Folders are: what the dry run says

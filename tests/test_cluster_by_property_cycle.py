@@ -44,8 +44,19 @@ OTHER = "Region"
 # --- the estate ------------------------------------------------------------------
 
 
-def lake_table(name, *, cluster_by="", protected=False, edited=False, widened=False):
-    header = f"Cluster by: {cluster_by}\n" if cluster_by else ""
+def lake_table(
+    name,
+    *,
+    cluster_by=None,
+    protected=False,
+    edited=False,
+    widened=False,
+    tracked=False,
+):
+    """``cluster_by`` of ``None`` writes no header, and of ``""`` an empty one."""
+
+    header = "" if cluster_by is None else f"Cluster by: {cluster_by}\n"
+    header += "Track changes: true\n" if tracked else ""
     guard = "Prohibit rebuild: true\n" if protected else ""
     extra = "  Amount: double\n" if widened else ""
     return f'''"""
@@ -68,9 +79,16 @@ class Sales__{name}(Table):
 
 
 def warehouse_table(
-    name, *, cluster_by="", protected=False, edited=False, widened=False
+    name,
+    *,
+    cluster_by=None,
+    protected=False,
+    edited=False,
+    widened=False,
+    tracked=False,
 ):
-    header = f"Cluster by: {cluster_by}\n\n" if cluster_by else ""
+    header = "" if cluster_by is None else f"Cluster by: {cluster_by}\n\n"
+    header += "Track changes: true\n\n" if tracked else ""
     guard = "Prohibit rebuild: true\n\n" if protected else ""
     extra = ", cast(null as int) as Amount" if widened else ""
     return f"""/*
@@ -377,6 +395,81 @@ def test_clustering_is_changed_and_removed_in_place_too(life, engine):
     in_place(removed, table, [])
     assert life.clustering(table.identity) is None
     untouched(life, before, table)
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_emptied_header_removes_clustering_in_place_as_a_removed_one_does(
+    life, engine
+):
+    table = ORDER[engine]
+    life.edit(table.path, table.write(cluster_by=CLUSTERED))
+    assert life.build().result.succeeded
+    before = held(life, table)
+
+    life.edit(table.path, table.write(cluster_by=""))
+    emptied = life.build()
+
+    assert [action.id for action in work(emptied)] == [
+        f"cluster-{table.slug}",
+        f"record-clustering-{table.slug}",
+    ]
+    in_place(emptied, table, [])
+    assert life.clustering(table.identity) is None
+    untouched(life, before, table)
+    # Absent and empty say the same of an untracked Table: nothing more to do.
+    life.edit(table.path, table.write())
+    assert not work(life.build())
+
+
+#: A tracked Table's delete datetime, as each engine spells it.
+DELETE_DATETIME = {LAKE: "row_delete_datetime", WAREHOUSE: "Row delete datetime"}
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_tracked_table_is_created_clustered_by_its_delete_datetime(life, engine):
+    new = Table(engine, "Fresh")
+    life.edit(new.path, new.write(tracked=True))
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert created_clustered(step, new) == DELETE_DATETIME[engine]
+    assert not cluster_actions(step)
+    assert life.clustering(new.identity) == DELETE_DATETIME[engine]
+    assert not work(life.build())
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("stated, clustered", [("", None), (OTHER, OTHER)])
+def test_a_stated_header_replaces_a_tracked_tables_default(
+    life, engine, stated, clustered
+):
+    new = Table(engine, "Fresh")
+    life.edit(new.path, new.write(tracked=True, cluster_by=stated))
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert created_clustered(step, new) == clustered
+    assert life.clustering(new.identity) == clustered
+    assert not work(life.build())
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_tracked_tables_default_is_deployed_in_place_when_its_header_goes(
+    life, engine
+):
+    new = Table(engine, "Fresh")
+    life.edit(new.path, new.write(tracked=True, cluster_by=""))
+    assert life.build().result.succeeded
+    assert life.clustering(new.identity) is None
+
+    life.edit(new.path, new.write(tracked=True))
+    step = life.build()
+
+    in_place(step, new, [DELETE_DATETIME[engine]])
+    assert not step.selection.selected_for_build
+    assert life.clustering(new.identity) == DELETE_DATETIME[engine]
 
 
 @weaver_test()

@@ -100,6 +100,25 @@ def test_the_creation_payload_carries_the_physical_clustering_columns():
 
 
 @weaver_test()
+@pytest.mark.parametrize(
+    "stated, clustered",
+    [
+        ("", ["row_delete_datetime"]),
+        ("Cluster by:\n", []),
+        ("Cluster by: Region\n", ["Region"]),
+    ],
+)
+def test_a_tracked_tables_payload_is_clustered_by_its_delete_datetime_by_default(
+    stated, clustered
+):
+    source = _source("Track changes: true\n" + stated)
+    payload = json.loads(
+        source.create_ddl(destination=FabricSparkTarget("Demo", "Sales")).content
+    )
+    assert payload["cluster_by"] == clustered
+
+
+@weaver_test()
 @pytest.mark.parametrize("direct", [False, True])
 def test_a_lakehouse_table_is_clustered_once_either_route_has_created_it(direct):
     statements, created = [], []

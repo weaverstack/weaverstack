@@ -64,6 +64,23 @@ def test_an_inferred_warehouse_table_is_created_clustered():
 
 
 @weaver_test()
+def test_a_tracked_warehouse_table_is_created_clustered_by_its_delete_datetime():
+    tracked = "Track changes: true\n"
+    declared = _source(tracked).create_ddl().content
+    assert ") with (cluster by ([Row delete datetime]));" in declared
+    inferred = _source(tracked, schema="").create_ddl().content
+    assert "+ char(10) + N') with (cluster by ([Row delete datetime]));'" in inferred
+    # Weaver's own column needs no check against the query.
+    assert "@weaver_cluster_error" not in inferred
+
+    for schema in (SCHEMA, ""):
+        emptied = _source(tracked + "Cluster by:\n", schema=schema)
+        assert "cluster by" not in emptied.create_ddl().content
+        stated = _source(tracked + "Cluster by: Region\n", schema=schema)
+        assert "with (cluster by ([Region]))" in stated.create_ddl().content
+
+
+@weaver_test()
 def test_an_inferred_unclustered_warehouse_table_has_no_clustering_check():
     script = _source(schema="").create_ddl().content
     assert "+ char(10) + N');'" in script

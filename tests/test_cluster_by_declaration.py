@@ -39,7 +39,54 @@ def test_a_table_names_the_columns_it_is_clustered_by(language):
 @pytest.mark.parametrize("language", [SQL, SPARK_SQL, PYTHON])
 def test_a_table_with_no_header_is_not_clustered(language):
     document = _document(language=language)
+    assert not document.declares_cluster_by
     assert document.declared_cluster_by == () and document.cluster_by == ()
+
+
+@weaver_test()
+@pytest.mark.parametrize("language", [SQL, SPARK_SQL, PYTHON])
+@pytest.mark.parametrize(
+    "written", ["Cluster by:\n", "Cluster by: \n", 'Cluster by: ""\n']
+)
+def test_an_empty_header_says_the_table_is_not_clustered(language, written):
+    document = _document(written, language=language)
+    assert document.declares_cluster_by
+    assert document.declared_cluster_by == () and document.cluster_by == ()
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "language, delete_datetime",
+    [
+        (SQL, "Row delete datetime"),
+        (SPARK_SQL, "row_delete_datetime"),
+        (PYTHON, "row_delete_datetime"),
+    ],
+)
+def test_a_tracked_table_is_clustered_by_its_delete_datetime_unless_it_says_otherwise(
+    language, delete_datetime
+):
+    tracked = "Track changes: true\n"
+    default = _document(tracked, language=language)
+    assert not default.declares_cluster_by
+    assert default.cluster_by == (delete_datetime,)
+    # The default is a Weaver column, so no built column is looked for.
+    assert not [
+        reference
+        for reference in metadata_column_references(default)
+        if reference[0] == "Cluster by"
+    ]
+
+    stated = _document(tracked + "Cluster by: OrderDate\n", language=language)
+    assert stated.cluster_by == ("OrderDate",)
+    both = _document(
+        tracked + "Cluster by: OrderId, Row delete datetime\n", language=language
+    )
+    assert both.cluster_by == ("OrderId", delete_datetime)
+    empty = _document(tracked + "Cluster by:\n", language=language)
+    assert empty.declares_cluster_by and empty.cluster_by == ()
+    # Switched off, the header brings no default.
+    assert _document("Track changes: false\n", language=language).cluster_by == ()
 
 
 @weaver_test()
@@ -75,7 +122,6 @@ def test_the_identity_column_may_be_named():
         ("[]", "must be comma-separated text, not a YAML list"),
         ("OrderDate, OrderDate", "must not repeat columns"),
         ("OrderDate,", "must not contain empty column names"),
-        ("", "names no column"),
         ("true", "must be comma-separated text"),
         ("OrderId, OrderDate, Region, A, B", "names 5 columns"),
         ("Missing", "not in Schema: Missing"),

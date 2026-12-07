@@ -1191,9 +1191,14 @@ Enforceable as the corresponding code lands:
 - **A Table's clustering is its `Cluster by` header, recorded in the
   catalogue and compared with the table where it is deployed.** `Cluster by`
   is a column set of up to four columns of a Lakehouse or Warehouse Table, comma-separated as `Primary key` is, a Weaver audit
-  column in either spelling among them (`weaver.declaration.clustering`). A
-  Table with no header is unclustered, and an empty header is refused. A
-  declared Schema refuses a column it lacks, or one of a type the engine does
+  column in either spelling among them (`weaver.declaration.clustering`). An
+  empty header, `Cluster by:`, says the Table is not clustered. With no header
+  a Table is not clustered either, unless it declares `Track changes: true`,
+  when it is clustered by its delete datetime: the default is the header's
+  value (`WeaverDocument.cluster_by`), so everything below reads one value.
+  Absent and empty are told apart when the document is parsed
+  (`declares_cluster_by`), and the header's line is outside the signature in
+  both forms. A declared Schema refuses a column it lacks, or one of a type the engine does
   not cluster, when the document is parsed; an inferred one refuses in the
   creation action, before the table exists. A Warehouse table is created
   `with (cluster by (…))`. A Lakehouse Table is clustered by `ALTER TABLE …

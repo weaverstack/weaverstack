@@ -157,6 +157,18 @@ def test_a_document_signs_as_it_does_without_its_header(case, written):
 
 
 @weaver_test()
+@pytest.mark.parametrize("written", ["Cluster by:\n", "Cluster by:   \n"])
+@pytest.mark.parametrize("case", DOCUMENTS)
+def test_an_empty_header_is_left_out_of_the_signature_too(case, written):
+    plain = _read(case)
+    emptied = _read(case, written)
+    assert emptied.document.declares_cluster_by
+    assert emptied.document.cluster_by == ()
+    assert emptied.source_hash == plain.source_hash
+    assert emptied.physical_signature == plain.physical_signature
+
+
+@weaver_test()
 @pytest.mark.parametrize("case", DOCUMENTS)
 def test_the_header_may_stand_anywhere_in_the_block(case):
     item_type, _name, filename, template = DOCUMENTS[case]

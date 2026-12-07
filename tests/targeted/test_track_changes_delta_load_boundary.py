@@ -65,11 +65,10 @@ def test_an_incremental_load_classifies_against_the_current_rows():
         "t.`row_insert_datetime` AS `__weaver_current_insert` "
         f"FROM {CURRENT} AS t\n    LEFT SEMI JOIN weaver_proposed AS p"
     ) in changes
-    # Carried out of the narrowed target, so a key with no current row has none.
-    assert "q.`row_signature`, t.`__weaver_current_insert`\n" in changes.replace(
-        "t.`row_insert_datetime` AS `__weaver_current_insert`\nFROM",
-        "t.`__weaver_current_insert`\nFROM",
-    )
+    # The narrowed target names the carried column once, and the outer query
+    # reads it by that name: a key with no current row has none.
+    assert "q.`row_signature`, t.`__weaver_current_insert`\nFROM" in changes
+    assert changes.count("t.`row_insert_datetime`") == 1
 
 
 @weaver_test()

@@ -830,12 +830,15 @@ def _incremental_changes(names, contract: LoadContract, columns) -> str:
     stored = delta_signature_name()
     key = contract.primary_key
     missing = f"t.`{key[0]}` IS NULL"
+    # The narrowed target names the carried column, and the outer query reads
+    # it by that name.
     carried = _current_insert("t") if contract.tracked else ""
+    kept = f", t.`{CURRENT_INSERT_COLUMN}`" if contract.tracked else ""
     return (
         f"SELECT\n"
         f"  CASE WHEN {missing} THEN '{INSERT_OP}' ELSE '{UPDATE_OP}' END "
         f"AS `{OPERATION_COLUMN}`,\n"
-        f"  {qualified('q', columns)}, q.`{stored}`{carried}\n"
+        f"  {qualified('q', columns)}, q.`{stored}`{kept}\n"
         f"FROM weaver_proposed AS q\n"
         f"LEFT JOIN (\n"
         f"    SELECT {qualified('t', key)}, t.`{stored}`{carried} "

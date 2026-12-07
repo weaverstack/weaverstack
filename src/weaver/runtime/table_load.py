@@ -16,6 +16,7 @@ from .delta_sql import (
     blank_key_predicate,
     delta_audit_names,
     delta_signature_name,
+    is_current,
     key_join,
     live_delete_literal,
     moves_off,
@@ -805,10 +806,7 @@ def _compared(names, contract: LoadContract) -> str:
 
     if not contract.tracked:
         return names["target"]
-    return (
-        f"(SELECT * FROM {names['target']} "
-        f"WHERE `{delta_audit_names()[2]}` = {live_delete_literal()})"
-    )
+    return f"(SELECT * FROM {names['target']} WHERE {is_current()})"
 
 
 def _current_insert(alias: str) -> str:

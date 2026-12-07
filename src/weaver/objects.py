@@ -597,15 +597,26 @@ class Table(WeaverObject):
 
         return tuple(self._document().primary_key)
 
-    def dataframe(self, row_audit_columns: bool = False) -> Any:
+    def dataframe(
+        self, row_audit_columns: bool = False, is_current: bool = False
+    ) -> Any:
         """Read this table from its resolved Lakehouse's Delta path.
 
         Returns the business columns. ``row_audit_columns`` appends the three
         row audit datetimes after them. The row signature is Weaver's load
         bookkeeping and is never returned.
+
+        A table declared ``Track changes: true`` keeps the rows its loads
+        replaced and removed, and every one of them is returned unless
+        ``is_current`` asks for the current rows only. Any other table holds
+        current rows alone, so ``is_current`` returns them all.
         """
 
         frame = self._physical_dataframe()
+        if is_current:
+            from .runtime.delta_sql import is_current as current_rows
+
+            frame = frame.where(current_rows())
         # Quoted here rather than in columns(), which reports the names the
         # author wrote. Spark splits an unquoted dotted identifier, so a
         # declared `A.B` would resolve as field B of a column A.

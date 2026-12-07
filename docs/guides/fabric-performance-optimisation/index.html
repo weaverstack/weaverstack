@@ -206,7 +206,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <p>Bookmarks are persistent cursors recording how far each load has processed its sources, so the next run starts from a known point instead of scanning target tables or run history.</p>
 <p>Using the maximum timestamp in a target table as that cursor is fragile. It cannot describe several upstream sources, filtered changes may never reach the target, and calculating the maximum can scan a large table.</p>
 <p>The benchmark stores one bookmark per loadable object. It records the instant immediately before the last clean load began and advances only after success. Changes that arrive during a load remain eligible next time.</p>
-<p>The source query decides which rows count as changed, by comparing its own change timestamp or sequence with the bookmark. Some generated transformations use a target Epoch maximum instead, so the benchmark contains both patterns.</p>
+<p>Late or backdated source records are read when the source's own change timestamp or sequence places them after the bookmark. Some generated transformations use a target Epoch maximum instead, so the benchmark contains both patterns.</p>
 <p><a href="https://docs.weaverstack.dev/reference/incremental-loading/#bookmark">Learn more about bookmarks in Weaver</a>.</p>
 <h2 id="performance-measurements">3. Performance measurements</h2>
 <p>End-to-end wall time is the headline metric. Row counts, execution outcomes and node-duration distributions provide the correctness and tail checks.</p>

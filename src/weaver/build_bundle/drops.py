@@ -208,8 +208,8 @@ def _lakehouse_drop_action(
     if installed_role == ROLE_SHORTCUT:
         return _drop_shortcut_action(identity, payloads)
     installed_kind = _installed_kind(identity, installed_type)
-    # Borrowed tables and folders are shortcuts, regardless of Registry role. A
-    # Spark drop would reach producer data; a borrowed view is a local wrapper.
+    # Borrowed tables and folders are shortcuts, regardless of Registry role, so
+    # they come off through the shortcut API; a borrowed view is a local wrapper.
     if borrowed and installed_kind in (TABLE, FOLDER):
         return _drop_shortcut_action(identity, payloads)
     action_slug = _slug(identity)

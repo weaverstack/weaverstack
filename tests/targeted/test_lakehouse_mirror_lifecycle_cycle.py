@@ -227,7 +227,7 @@ def test_an_unchanged_build_over_a_mirrored_lakehouse_plans_nothing(tmp_path):
 
 @weaver_test()
 def test_a_borrowed_table_comes_off_as_a_shortcut(tmp_path):
-    """A Spark drop would reach the storage the source owns."""
+    """It comes off through the shortcut API rather than as a Spark drop."""
 
     _reconciled, bundle = _selective(tmp_path)
     dropped = [

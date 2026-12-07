@@ -293,8 +293,7 @@ def test_a_destination_already_installed_as_a_shortcut_is_not_dropped(estate):
 
     Materialising a shortcut replaces the pointer that is there, so a destination
     already installed as one is never dropped first. A build that dropped it
-    would destroy a working pointer for nothing, and on a folder shortcut the
-    removal would reach the item it points at.
+    would destroy a working pointer for nothing.
     """
 
     kinds = kinds_of(planned(estate, registered=as_a_shortcut(estate)))
@@ -355,8 +354,8 @@ def test_a_pointer_standing_where_a_document_is_declared_is_unpicked(tmp_path):
 
     Proof: the catalogue records the installed role as shortcut, so the drop is a
     shortcut removal through the workspace API rather than a Spark `DROP TABLE`.
-    A OneLake shortcut is a read-write window into the item it points at, so the
-    ordinary drop would reach that item's data.
+    The API is the clean way to remove a shortcut. A `DROP TABLE` would also
+    remove only the shortcut and leave the item it points at as it was.
     """
 
     repository = single_document_repository(

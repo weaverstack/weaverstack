@@ -1,8 +1,10 @@
 """Create, remove and await frozen OneLake shortcut addresses.
 
 Bound sources resolve through another build target; direct sources carry the
-workspace, item and path frozen during generation. Actions use the shortcut API
-because deleting a shortcut through storage or Spark could reach source data.
+workspace, item and path frozen during generation. Actions remove a shortcut
+through the shortcut API, the clean way to remove one. Deleting its path through
+storage, or dropping a table shortcut in Spark, would also remove only the
+shortcut; only deleting something inside a shortcut reaches its source.
 
 Creation finishes when Fabric has accepted every definition. Readiness is a
 separate action, because metadata can appear before a consumer surface can read

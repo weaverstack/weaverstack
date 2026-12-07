@@ -38,9 +38,11 @@ DROP_FOLDER = "drop_folder"
 DROP_TABLE = "drop_table"
 DROP_VIEW = "drop_view"
 #: The drop for an identity the previous build installed as a Lakehouse pointer.
-#: A OneLake shortcut is a read-write window into the item it points at, so it
-#: comes off through the shortcut API; a ``DROP TABLE`` or a directory removal
-#: would reach that item's data.
+#: It comes off through the shortcut API, the clean way to remove one. OneLake
+#: does not cascade a delete into a shortcut's target: deleting the shortcut's
+#: path or a directory above it, or a ``DROP TABLE`` on a table shortcut, also
+#: removes only the shortcut. Deleting a file or folder *inside* a shortcut
+#: deletes it in the item the shortcut points at.
 DROP_SHORTCUT = "drop_shortcut"
 
 #: Prior Registry claims determine runtime artefact removals.

@@ -8,7 +8,9 @@ The invariant these tests hold, which blocks a release:
 It needs Fabric, because it is a claim about OneLake rather than about Weaver's
 decisions. A shortcut is a read-write window into the item it points at: writing
 beneath one lands in that item, and so does deleting. Removing the shortcut root
-is safe, and these tests hold Weaver to touching only that.
+is safe, whether through the shortcut API, by deleting its path or a directory
+above it, or by dropping a table shortcut in Spark, and these tests hold Weaver
+to touching only that.
 
 The source is read directly in the external workspace afterwards rather than
 through the local shortcut, because a removed shortcut reports an absent source
@@ -175,10 +177,11 @@ def test_removing_a_shortcut_leaves_the_source_alone(probe):
 
 @weaver_test(remote=True, resources={"rest", "onelake"})
 def test_a_wipe_removes_the_shortcut_and_not_what_it_points_at(probe):
-    """Why :mod:`weaver.physical_wipe` removes shortcuts through the workspace.
+    """:mod:`weaver.physical_wipe` removes shortcuts through the workspace.
 
-    A recursive delete that went through one would reach the producer's data, so
-    the pointers are taken away before storage is swept.
+    The pointers are taken away before storage is swept. The sweep deletes whole
+    entries of each area, which would remove only a shortcut beneath them, and
+    the source is read afterwards to show it is as it was.
     """
 
     from weaver.physical_wipe import wipe_delta_target, wipe_folder_target

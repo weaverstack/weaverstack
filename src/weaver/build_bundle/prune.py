@@ -358,7 +358,8 @@ def read_lakehouse_inventory(
     enumerate_shortcuts = getattr(resolver, "onelake_shortcuts", None)
     shortcuts = tuple(enumerate_shortcuts(lakehouse)) if enumerate_shortcuts else ()
     # OneLake exposes a schema shortcut's source objects beneath the local root.
-    # Exclude them: pruning through the shortcut would delete producer data.
+    # Exclude them: they are inside the shortcut, and deleting one there deletes
+    # it in the producer.
     shortcut_schemas = {
         shortcut.name.casefold()
         for shortcut in shortcuts

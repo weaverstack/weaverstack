@@ -16,8 +16,11 @@ compare something declared, before any work:
 - The declared shape of a Table altered with its data kept, whose document
   changed. Its primary key, Not null list and identity column, recorded in
   ``_.TableDictionary``, are compared while planning
-  (:func:`refuse_shape_changes`). Its declared columns are compared with what
-  is installed in a check that runs before everything else in the plan,
+  (:func:`refuse_shape_changes`). So is whether it tracks changes, in both
+  directions: a tracked Table's kept data holds ended rows, which an
+  untracked load would compare with, and an untracked Warehouse table's key
+  is not a tracked one's. Its declared columns are compared with what is
+  installed in a check that runs before everything else in the plan,
   decertification included (:func:`verify_stage`); for a mirror, what is
   installed is the source the copy would bring in. Every other action waits on
   it, so a refused check leaves the estate, the catalogue and every
@@ -45,7 +48,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..declaration.metadata import FOLDER, TABLE
+from ..declaration.metadata import FOLDER, TABLE, TRACK_CHANGES
 from ..errors import BuildError
 from .dependencies import PREPARED
 from .documents import _slug
@@ -75,6 +78,9 @@ _DICTIONARY_SHAPE = (
     ("identity_column", "identity column"),
 )
 
+#: The recorded flag for whether a Table tracks changes: true, or null.
+_TRACK_CHANGES = "track_changes"
+
 
 def kept_by(repository, identity, directives) -> str:
     """What keeps ``identity``'s data, as a person reads it."""
@@ -95,7 +101,8 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
     changed. Each is installed as a Table or Folder, so its document must
     still declare one. Only a Table has a shape. Its primary key, Not null
     list and identity column, recorded in ``_.TableDictionary``, must be
-    unchanged. A Table the catalogue holds no record of is not checked here.
+    unchanged, and it must track changes exactly where the record says it
+    does. A Table the catalogue holds no record of is not checked here.
     """
 
     from ..catalogue.claims import catalogue_columns
@@ -142,6 +149,11 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
             for column, described in _DICTIONARY_SHAPE
             if (current.get(column) or None) != (desired.get(column) or None)
         ]
+        tracked, tracks = (bool(row.get(_TRACK_CHANGES)) for row in (current, desired))
+        if tracked != tracks:
+            differences.append(
+                f"{TRACK_CHANGES} {str(tracked).lower()} becomes {str(tracks).lower()}"
+            )
         if differences:
             refused.append(
                 f"  {identity}, {kept_by(repository, identity, directives)}: "

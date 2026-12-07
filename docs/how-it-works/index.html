@@ -21,7 +21,7 @@
     <meta name="twitter:image" content="https://weaverstack.dev/og.png">
     <link rel="icon" type="image/png" sizes="128x128" href="../favicon.png">
     <link rel="manifest" href="../site.webmanifest">
-    <link rel="stylesheet" href="../assets/site.css?v=07163cf81a">
+    <link rel="stylesheet" href="../assets/site.css?v=c18cefd99d">
   <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -65,10 +65,10 @@
 .how-weaver-works .state-exchange > span:nth-child(2) { font-size: 28px; color: var(--blue-dark); line-height: 1.6; }
 .how-weaver-works .operations-node { grid-column: 9 / 13; grid-row: 3; }
 .how-weaver-works .estate-diagram figcaption { max-width: var(--measure); margin-top: 20px; color: var(--ink-soft); font-size: 15px; }
-.how-weaver-works .engineering-capabilities { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 28px; margin: 28px 0; }
-.how-weaver-works .engineering-capabilities > div { border-top: 1px solid var(--line-strong); padding-top: 12px; }
-.how-weaver-works .engineering-capabilities dt { font-weight: 650; font-size: 18px; }
-.how-weaver-works .engineering-capabilities dd { margin: 6px 0 0; color: var(--ink-soft); font-size: 15px; }
+.how-weaver-works .engineering-capabilities { margin: 24px 0 28px; border-bottom: 1px solid var(--line); }
+.how-weaver-works .engineering-capabilities > div { display: grid; grid-template-columns: minmax(210px, 270px) minmax(0, 1fr); gap: 8px 32px; align-items: baseline; border-top: 1px solid var(--line); padding: 14px 0; }
+.how-weaver-works .engineering-capabilities dt { font-weight: 650; font-size: 16px; line-height: 1.4; }
+.how-weaver-works .engineering-capabilities dd { margin: 0; max-width: 68ch; color: var(--ink-soft); font-size: 15.5px; line-height: 1.6; }
 .how-weaver-works .operation-sequence { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; list-style: none; padding: 0; margin: 28px 0; }
 .how-weaver-works .operation-sequence li { position: relative; max-width: none; margin: 0; border-top: 2px solid var(--blue); padding-top: 16px; }
 .how-weaver-works .operation-sequence li:not(:last-child)::after { content: '→'; position: absolute; top: 16px; right: 0; color: var(--blue); }
@@ -83,7 +83,6 @@
 @media (max-width: 1000px) {
  .how-weaver-works .native-examples { grid-template-columns: 1fr; }
  .how-weaver-works .native-example > p { min-height: 0; }
- .how-weaver-works .engineering-capabilities { grid-template-columns: repeat(2, minmax(0, 1fr)); }
  .how-weaver-works .diagram-grid { display: flex; flex-direction: column; gap: 12px; }
  .how-weaver-works .diagram-node, .how-weaver-works .catalogue-node { width: 100%; }
  .how-weaver-works .native-node { order: 1; }
@@ -102,8 +101,10 @@
  .how-weaver-works .operations-node { order: 9; }
  .how-weaver-works .estate-flow { order: 10; }
 }
+@media (max-width: 720px) {
+ .how-weaver-works .engineering-capabilities > div { grid-template-columns: 1fr; gap: 6px; }
+}
 @media (max-width: 600px) {
- .how-weaver-works .engineering-capabilities { grid-template-columns: 1fr; }
  .how-weaver-works .operation-sequence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
  .how-weaver-works .operation-sequence li::after { display: none; }
  .how-weaver-works .catalogue-node { padding: 18px; }
@@ -203,12 +204,12 @@ Schema:
 <h2>Turn your source logic into repeatable loads</h2>
 <p>You write the SQL query or Python method that supplies the rows. Weaver builds the loading code and runs it in dependency order.</p>
 <dl class="engineering-capabilities">
-<div><dt>Order work across engines</dt><dd>When your Warehouse reads a Lakehouse table, Weaver orders the selected loads and waits for the required SQL endpoint refresh before running the reader.</dd></div>
-<div><dt>Apply incremental changes</dt><dd>You choose the new, changed and deleted records each source supplies. Weaver stages and applies those changes, using bookmarks to track each consumer's progress.</dd></div>
-<div><dt>Run independent work together</dt><dd>Your unrelated loads can run at the same time within configured concurrency limits, while consumers wait for their dependencies.</dd></div>
-<div><dt>Keep going after a failure</dt><dd>Load records what completed and what failed. With fault-tolerant loading, the rest of the run continues, and readers of a failed load use the data it left in place.</dd></div>
-<div><dt>Check the result you expect</dt><dd>Define Tests that compare expected and actual rows, or Assumptions that find rows breaking a rule. Use SQL for stored data and DAX for model calculations.</dd></div>
-<div><dt>Reuse modelling rules</dt><dd>Apply shared rules and model-specific TMDL overlays during Build, so you can maintain conventions across models while keeping your original Power BI files unchanged.</dd></div>
+<div><dt>Cross-engine ordering</dt><dd>When your Warehouse reads a Lakehouse table, Weaver orders the selected loads and waits for the required SQL endpoint refresh before running the reader.</dd></div>
+<div><dt>Incremental loading and bookmarks</dt><dd>You choose the new, changed and deleted records each source supplies. Weaver stages and applies those changes, using bookmarks to track each consumer's progress.</dd></div>
+<div><dt>Concurrent execution</dt><dd>Your unrelated loads can run at the same time within configured concurrency limits, while consumers wait for their dependencies.</dd></div>
+<div><dt>Fault-tolerant loads</dt><dd>Load records what completed and what failed. With fault-tolerant loading, the rest of the run continues, and readers of a failed load use the data it left in place.</dd></div>
+<div><dt>Tests and Assumptions</dt><dd>Define Tests that compare expected and actual rows, or Assumptions that find rows breaking a rule. Use SQL for stored data and DAX for model calculations.</dd></div>
+<div><dt>TMDL policies and overlays</dt><dd>Apply shared rules and model-specific TMDL overlays during Build, so you can maintain conventions across models while keeping your original Power BI files unchanged.</dd></div>
 </dl>
 <p>Weaver infers dependencies from Python imports and supported T-SQL references; declare dependencies explicitly for Spark SQL. Dependencies order the items you select rather than automatically pulling in unselected upstream items.</p>
 <p>When another team owns an upstream source, each team keeps its own workspace and catalogue. Pass those catalogues to Load or Test to coordinate runs across workspaces while each team still deploys its own project independently.</p>

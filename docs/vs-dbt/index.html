@@ -27,7 +27,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="128x128" href="../favicon.png">
     <link rel="manifest" href="../site.webmanifest">
-    <link rel="stylesheet" href="../assets/site.css?v=07163cf81a">
+    <link rel="stylesheet" href="../assets/site.css?v=c18cefd99d">
     <link rel="stylesheet" href="migration-guide.css">
   </head>
   <body>
@@ -66,29 +66,29 @@
         <div class="wrap">
           <h2>When your work extends beyond SQL models</h2>
           <p>If your main task is transforming SQL tables with dbt, you may already have the workflow you need. Microsoft Fabric is broader than SQL transformation, though: you may also need to load source data with Python, connect Lakehouse and Warehouse tables, and deploy and refresh native Power BI models. Weaver brings that work into the same project and workflow.</p>
-          <div class="cards two">
-            <div class="card">
-              <h3>One project from source data to Power BI</h3>
+          <div class="capability-index">
+            <div class="capability-row">
+              <h3>One project across engines</h3>
               <p>When your report depends on both a Python load and a Warehouse query, put those definitions and your native Power BI files in one project. Weaver records their dependencies and orders the selected data work, including the SQL endpoint readiness steps between engines.</p>
             </div>
-            <div class="card">
+            <div class="capability-row">
               <h3>Ordinary SQL, without dependency macros</h3>
               <p>Write an ordinary Warehouse SELECT and declare the table's columns and key in its comment. You choose which source changes to supply; Weaver creates the table and loading routines around your query, handling staging, key-based updates and recorded row changes, and infers dependencies from supported T-SQL references.</p>
             </div>
-            <div class="card">
-              <h3>Build and load are separate steps</h3>
+            <div class="capability-row">
+              <h3>Separate Build and Load</h3>
               <p>Use <code>weaver build --dry-run</code> to inspect a deployment, then Build to install definitions and loading code. Run Load when you want to process data, keeping schema and code deployments separate from table loads.</p>
             </div>
-            <div class="card">
-              <h3>Develop with the data already there</h3>
+            <div class="capability-row">
+              <h3>Borrowed development data (Mirror)</h3>
               <p>Use Mirror to borrow existing Warehouse and Lakehouse data through views and OneLake shortcuts. You can develop local changes to the parts you own without first copying every table into development.</p>
             </div>
-            <div class="card">
-              <h3>Investigate the work behind a report</h3>
+            <div class="capability-row">
+              <h3>Warehouse catalogue and dashboard</h3>
               <p>Use dbt's job results and lineage to investigate your dbt models. With Weaver, you can also query deployment, load and test history for managed Lakehouse, Warehouse and semantic-model work in Fabric Warehouse tables, or explore it in the included Power BI dashboard. <a href="#catalogue-dashboard">See how to investigate a run →</a></p>
             </div>
-            <div class="card">
-              <h3>Deploy native Power BI models and Reports</h3>
+            <div class="capability-row">
+              <h3>Native Power BI deployment and tests</h3>
               <p>Keep authoring in PBIP and TMDL. Use Weaver to apply shared or model-specific rules, deploy models and associated Reports, and unit test DAX measures against independent SQL results. Build deploys definitions; Load refreshes the selected models after their selected sources.</p>
             </div>
           </div>
@@ -439,13 +439,13 @@ weaver health</code></pre>
           <p>Start with a Warehouse query, a Lakehouse table or an existing Power BI model. Try Weaver on one part of your Fabric work, then add more when it's useful.</p>
           <div class="cards two">
             <a class="card" href="/get-started/">
-              <h3>Build something small</h3>
-              <p>Choose a Lakehouse, Warehouse or Power BI starting point and see Weaver at work.</p>
+              <h3>Start with one item</h3>
+              <p>Choose a Lakehouse, Warehouse or Power BI starting point and run the parcel or sales example.</p>
               <span class="go">Get started <span class="arrow" aria-hidden="true">→</span></span>
             </a>
             <a class="card" href="/features/">
-              <h3>Explore what else it can do</h3>
-              <p>See change tracking, testing, environments, recovery, native Power BI and more.</p>
+              <h3>Full feature list</h3>
+              <p>Bookmarks, tests, workspace configuration, recovery, native Power BI and multi-catalogue runs.</p>
               <span class="go">Explore features <span class="arrow" aria-hidden="true">→</span></span>
             </a>
           </div>

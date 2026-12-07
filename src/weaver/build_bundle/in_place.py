@@ -249,20 +249,19 @@ def warehouse_shape_check(source) -> str:
     """A T-SQL script that fails when the document declares another shape.
 
     It creates the table the document declares in Weaver's ``_`` schema
-    (:func:`scratch_table`), compares the two in ``sys.columns`` and drops it
-    again. It reads no source: only the declared columns are compared.
+    (:func:`scratch_table`), clustered as declared, compares the two in
+    ``sys.columns`` and drops it again. It reads no source: only the declared
+    columns are compared.
     """
 
-    from ..declaration.tsql_ddl import _quote_multipart, _render_declared_definitions
+    from ..declaration.tsql_ddl import _quote_multipart, declared_create_statement
     from ..etl import ETL_SCHEMA
 
     document = source.document
     scratch = scratch_table(document)
     quoted_scratch = _quote_multipart(scratch)
     quoted_target = _quote_multipart(document.qualified)
-    create = (
-        f"create table {quoted_scratch} (\n{_render_declared_definitions(document)}\n);"
-    )
+    create = declared_create_statement(document, quoted_scratch)
 
     def literal(value: str) -> str:
         return "N'" + value.replace("'", "''") + "'"

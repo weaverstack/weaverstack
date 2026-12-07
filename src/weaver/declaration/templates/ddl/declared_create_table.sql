@@ -58,7 +58,5 @@ begin
     throw 51005, @weaver_column_error, 1;
 end;
 
-create table $target_table (
-$declared_column_definitions
-);
+$create_table_sql
 $pk_alter_sql

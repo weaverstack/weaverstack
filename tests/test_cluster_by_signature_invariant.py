@@ -268,5 +268,6 @@ def test_a_python_table_deploys_its_module_under_its_document_signature(tmp_path
     ]
     source = repository.source_documents[module.origin]
     assert module.source_signature == source.source_hash
-    # The deployed bytes are the authored file, header included.
-    assert HEADER.encode() in module.installed_bytes
+    # The deployed bytes are the authored file, header included, with the
+    # line endings it was written with.
+    assert HEADER.rstrip("\n").encode() in module.installed_bytes

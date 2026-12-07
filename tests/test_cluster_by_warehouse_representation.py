@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle.in_place import scratch_table, warehouse_shape_check
@@ -32,16 +31,15 @@ def _source(extra="", *, schema=SCHEMA):
 
 @weaver_test()
 def test_a_declared_warehouse_table_is_created_clustered():
-    script = _source("Cluster by: [OrderDate, Region]\n").create_ddl().content
+    script = _source("Cluster by: OrderDate, Region\n").create_ddl().content
     assert ") with (cluster by ([OrderDate], [Region]));" in script
     # The key constraint follows the create, as before.
     assert script.index("with (cluster by") < script.index("add constraint [PK_Order]")
 
 
 @weaver_test()
-@pytest.mark.parametrize("header", ["", "Cluster by: []\n"])
-def test_an_unclustered_warehouse_table_is_created_as_before(header):
-    script = _source(header).create_ddl().content
+def test_an_unclustered_warehouse_table_is_created_as_before():
+    script = _source("").create_ddl().content
     assert "cluster by" not in script
     assert "[Row signature] varbinary(32) not null\n);" in script
 
@@ -49,7 +47,7 @@ def test_an_unclustered_warehouse_table_is_created_as_before(header):
 @weaver_test()
 def test_an_inferred_warehouse_table_is_created_clustered():
     script = (
-        _source("Cluster by: [OrderDate, Row delete datetime]\n", schema="")
+        _source("Cluster by: OrderDate, Row delete datetime\n", schema="")
         .create_ddl()
         .content
     )
@@ -76,7 +74,7 @@ def test_an_inferred_unclustered_warehouse_table_has_no_clustering_check():
 def test_the_shape_check_creates_its_scratch_table_from_the_same_statement():
     """A statement Fabric refuses fails the check, before any other action."""
 
-    source = _source("Cluster by: [OrderDate, Region]\n")
+    source = _source("Cluster by: OrderDate, Region\n")
     script = warehouse_shape_check(source)
     scratch = "[_].[" + scratch_table(source.document).removeprefix("_.") + "]"
     created = source.create_ddl().content

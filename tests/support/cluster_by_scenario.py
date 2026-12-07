@@ -34,7 +34,7 @@ def lake_document(name, cluster_by=None, *, columns=None, protocol=""):
     from weaver.declaration.source import read_source_document
 
     columns = columns or LAKE_COLUMNS
-    header = "" if cluster_by is None else f"Cluster by: [{', '.join(cluster_by)}]\n"
+    header = f"Cluster by: {', '.join(cluster_by)}\n" if cluster_by else ""
     schema = "".join(f"  {column}: {type_}\n" for column, type_ in columns.items())
     select = ", ".join(
         f"CAST(NULL AS {type_.upper()}) AS {column}"
@@ -377,7 +377,7 @@ def warehouse_document(
     from weaver.declaration.model import WAREHOUSE
     from weaver.declaration.source import read_source_document
 
-    header = "" if cluster_by is None else f"Cluster by: [{', '.join(cluster_by)}]\n"
+    header = f"Cluster by: {', '.join(cluster_by)}\n" if cluster_by else ""
     schema = (
         "Schema:\n  OrderId: int\n  OrderDate: date\n  Region: varchar(20)\n"
         if declared

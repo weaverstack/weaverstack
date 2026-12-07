@@ -1148,9 +1148,10 @@ Enforceable as the corresponding code lands:
   Explicit minima may be raised by features required by that Table. The direct
   profile verifies the committed protocol, schema and properties before publishing.
 - **A Table's clustering is its `Cluster by` header, and is read from the
-  table.** `Cluster by` is a YAML list of up to four columns of a Lakehouse or
-  Warehouse Table, a Weaver audit column in either spelling among them
-  (`weaver.declaration.clustering`). Absent and empty both mean unclustered. A
+  table.** `Cluster by` is a column set of up to four columns of a Lakehouse
+  or Warehouse Table, comma-separated as `Primary key` is, a Weaver audit
+  column in either spelling among them (`weaver.declaration.clustering`). A
+  Table with no header is unclustered, and an empty header is refused. A
   declared Schema refuses a column it lacks, or one of a type the engine does
   not cluster, when the document is parsed; an inferred one refuses in the
   creation action, before the table exists. A Warehouse table is created

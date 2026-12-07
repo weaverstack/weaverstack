@@ -146,7 +146,7 @@ def test_the_action_names_its_table_and_clustering_and_creates_nothing():
     source = read_source_document(
         "Sales.Order.sql",
         b"/*\nTable ID: Sales.Order\nDescription: Orders.\nLineage: A file.\n"
-        b"Dependencies: []\nCluster by: [Region, Row delete datetime]\n"
+        b"Dependencies: []\nCluster by: Region, Row delete datetime\n"
         b"Schema:\n  OrderId: bigint\n  Region: string\n*/\n"
         b"SELECT CAST(1 AS BIGINT) AS OrderId, CAST(NULL AS STRING) AS Region;\n",
         LAKEHOUSE,
@@ -211,7 +211,7 @@ def _warehouse(header, *, name="Order", key="Primary key: OrderId\n"):
 
 @weaver_test()
 def test_the_warehouse_script_reads_the_clustering_and_swaps_on_a_difference():
-    document = _warehouse("Cluster by: [Order Date, OrderId]\n")
+    document = _warehouse("Cluster by: Order Date, OrderId\n")
     script = warehouse_cluster_swap(document)
     copy, replaced = swap_tables(document)
     # The comparison is the table's own, in clustering order.
@@ -242,9 +242,8 @@ def test_the_warehouse_script_reads_the_clustering_and_swaps_on_a_difference():
 
 
 @weaver_test()
-@pytest.mark.parametrize("header", ["", "Cluster by: []\n"])
-def test_removing_warehouse_clustering_is_the_same_copy_without_a_clause(header):
-    document = _warehouse(header)
+def test_removing_warehouse_clustering_is_the_same_copy_without_a_clause():
+    document = _warehouse("")
     script = warehouse_cluster_swap(document)
     copy, _replaced = swap_tables(document)
     assert "<> N''\nbegin" in script
@@ -254,7 +253,7 @@ def test_removing_warehouse_clustering_is_the_same_copy_without_a_clause(header)
 
 @weaver_test()
 def test_a_table_with_no_key_has_no_constraint_to_add_again():
-    script = warehouse_cluster_swap(_warehouse("Cluster by: [OrderId]\n", key=""))
+    script = warehouse_cluster_swap(_warehouse("Cluster by: OrderId\n", key=""))
     assert "add constraint" not in script
     assert "drop table" in script and "commit transaction;" in script
 

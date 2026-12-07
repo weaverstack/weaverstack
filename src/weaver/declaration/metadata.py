@@ -510,9 +510,9 @@ class WeaverDocument:
     raw: dict[str, Any] = field(default_factory=dict)
     declared_delta_min_reader_version: int | None = None
     declared_delta_min_writer_version: int | None = None
-    #: The ``Cluster by`` header as written: ``None`` when absent, and empty
-    #: for ``Cluster by: []``. See :attr:`cluster_by`.
-    declared_cluster_by: tuple[str, ...] | None = None
+    #: The ``Cluster by`` header as written, empty when absent. See
+    #: :attr:`cluster_by`.
+    declared_cluster_by: tuple[str, ...] = ()
     #: A DAX Test's expected side: a logical Warehouse or Lakehouse and the
     #: query run there.
     expected_source: str | None = None
@@ -536,14 +536,14 @@ class WeaverDocument:
     def cluster_by(self) -> tuple[str, ...]:
         """The table's clustering columns, by their physical names.
 
-        Empty for an unclustered table, which an absent header and
-        ``Cluster by: []`` both declare. A Weaver column is named in either
-        spelling and resolves to the one this table's engine stores.
+        Empty for an unclustered table, which has no header. A Weaver column
+        is named in either spelling and resolves to the one this table's
+        engine stores.
         """
 
         return tuple(
             _managed_column_name(name, self.language) or name
-            for name in self.declared_cluster_by or ()
+            for name in self.declared_cluster_by
         )
 
     @property
@@ -815,7 +815,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         notes=column_notes,
     )
     _validate_cluster_by(
-        cluster_by or (),
+        cluster_by,
         language=language,
         declared_columns=declared_columns,
         identity=identity,
@@ -1466,32 +1466,24 @@ def _parse_delta_minimum(raw: dict[str, Any], key: str, *, maximum: int) -> int 
     return value
 
 
-def _parse_cluster_by(raw: dict[str, Any]) -> tuple[str, ...] | None:
-    """Up to four columns to cluster by; ``None`` when the header is absent."""
+def _parse_cluster_by(raw: dict[str, Any]) -> tuple[str, ...]:
+    """Up to four columns to cluster by; empty when the header is absent."""
 
     if CLUSTER_BY not in raw:
-        return None
-    value = raw[CLUSTER_BY]
-    if not isinstance(value, list):
+        return ()
+    columns = _parse_column_set(raw[CLUSTER_BY], CLUSTER_BY)
+    if not columns:
         raise MetadataError(
-            f"{CLUSTER_BY} must be a YAML list of up to {MAX_CLUSTER_COLUMNS} "
-            f"columns, such as\n{CLUSTER_BY}: [Order date, Region]\n"
-            f"Write {CLUSTER_BY}: [] for a table that is not clustered."
+            f"{CLUSTER_BY} names no column. Name up to {MAX_CLUSTER_COLUMNS} "
+            "columns, or remove the header for a table that is not clustered"
         )
-    columns: list[str] = []
-    for entry in value:
-        if not isinstance(entry, str) or not entry.strip():
-            raise MetadataError(f"{CLUSTER_BY} entries must be non-empty column names")
-        columns.append(entry.strip())
-    if len(set(columns)) != len(columns):
-        raise MetadataError(f"{CLUSTER_BY} must not repeat columns")
     if len(columns) > MAX_CLUSTER_COLUMNS:
         raise MetadataError(
             f"{CLUSTER_BY} names {len(columns)} columns, and a table is "
             f"clustered by at most {MAX_CLUSTER_COLUMNS}. Keep the "
             f"{MAX_CLUSTER_COLUMNS} that queries and loads filter on most."
         )
-    return tuple(columns)
+    return columns
 
 
 def _validate_cluster_by(

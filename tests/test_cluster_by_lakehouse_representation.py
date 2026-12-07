@@ -91,7 +91,7 @@ def _create(source, context):
 
 @weaver_test()
 def test_the_creation_payload_carries_the_physical_clustering_columns():
-    source = _source("Cluster by: [OrderDate, Row delete datetime]\n")
+    source = _source("Cluster by: OrderDate, Row delete datetime\n")
     payload = json.loads(
         source.create_ddl(destination=FabricSparkTarget("Demo", "Sales")).content
     )
@@ -104,7 +104,7 @@ def test_the_creation_payload_carries_the_physical_clustering_columns():
 def test_a_lakehouse_table_is_clustered_once_either_route_has_created_it(direct):
     statements, created = [], []
     details = _create(
-        _source("Cluster by: [OrderDate, Region]\n"),
+        _source("Cluster by: OrderDate, Region\n"),
         _context(statements, direct=direct, created=created),
     )
     table = "`Demo`.`Sales`.`Sales`.`Order`"
@@ -125,7 +125,7 @@ def test_an_unclustered_lakehouse_table_is_created_as_before(direct):
 @weaver_test()
 def test_an_inferred_column_delta_cannot_cluster_is_refused_before_creation():
     statements, created = [], []
-    source = _source("Cluster by: [Flag]\n", schema="")
+    source = _source("Cluster by: Flag\n", schema="")
     with pytest.raises(InstallError) as refused:
         _create(source, _context(statements, direct=True, created=created))
     assert "a Lakehouse cannot cluster by its type, boolean" in str(refused.value)
@@ -135,7 +135,7 @@ def test_an_inferred_column_delta_cannot_cluster_is_refused_before_creation():
 @weaver_test()
 def test_an_inferred_column_the_query_does_not_return_is_refused():
     statements, created = [], []
-    source = _source("Cluster by: [Missing]\n", schema="")
+    source = _source("Cluster by: Missing\n", schema="")
     with pytest.raises(BuildError, match="Cluster by"):
         _create(source, _context(statements, direct=True, created=created))
     assert created == []

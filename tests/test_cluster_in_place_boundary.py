@@ -412,8 +412,20 @@ def test_the_table_it_replaced_is_not_taken_for_the_one_published(
 
 
 @weaver_test()
-def test_a_table_onelake_never_held_is_not_waited_for(tmp_path, monkeypatch):
-    warehouse = _Warehouse(tmp_path, published=None, publish=None)
+def test_a_table_onelake_did_not_hold_yet_is_waited_for_too(tmp_path, monkeypatch):
+    """OneLake publishes a new Warehouse table some tens of seconds after it
+    is made."""
+
+    warehouse = _Warehouse(tmp_path, published=None, publish=3)
+    outcome, waits = _cluster(warehouse, monkeypatch)
+    assert len(warehouse.scripts) == 1 and waits == 2
+    assert outcome["published_after_seconds"] > 0
+
+
+@weaver_test()
+def test_a_warehouse_with_no_onelake_address_is_not_waited_for(tmp_path, monkeypatch):
+    warehouse = _Warehouse(tmp_path)
+    warehouse.external_root = None
     outcome, waits = _cluster(warehouse, monkeypatch)
     assert len(warehouse.scripts) == 1 and waits == 0
     assert outcome["clustering_changed"]

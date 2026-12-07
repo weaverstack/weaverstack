@@ -7,9 +7,11 @@ publishes the new one some tens of seconds later, with a new table ID. Nothing
 else in a Build waits for that, so this action does. It ends once the first
 commit of a Delta table other than the one it replaced is in OneLake, and a
 Load or a shortcut that reads the table straight after the Build finds it.
+A table made too recently for OneLake to hold it yet is waited for the same
+way.
 
 The comparison is one TDS read, and a table already clustered as declared
-ends there. A table OneLake did not hold before the swap is not waited for.
+ends there.
 """
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ class ClusterWarehouseTableExecutor:
             "clustering_changed": True,
             "swapped_after_seconds": state["swapped_after_seconds"],
         }
-        if state["replaced"] is None:
+        if log is None:
             return details
         elapsed = time.monotonic() - state["started"]
         published = _published(context.store, log)

@@ -20,7 +20,7 @@
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=c18cefd99d">
+<link rel="stylesheet" href="/assets/site.css?v=321a72741a">
 <style>
 .features-showcase .dag-spotlight {
   --pv-paper: var(--paper); --pv-band: var(--white); --pv-surface: var(--white);
@@ -86,7 +86,7 @@
 <div class="feature-row" data-feature="native-powerbi"><h3><a href="https://docs.weaverstack.dev/semantic-models/native-tmdl/">Native PBIP and TMDL</a></h3><p>Apply modelling standards, run unit tests and deploy Reports using standard Power BI project files (PBIP and TMDL).</p></div>
 <div class="feature-row" data-feature="portable"><h3><a href="https://docs.weaverstack.dev/estate/automation-and-deployment/portable-execution/">Desktop and Fabric Notebooks</a></h3><p>Write code in VS Code or another editor on Windows, macOS or Linux, or work entirely in Fabric Notebooks. Deploy native Power BI models and Reports without Power BI Desktop.</p></div>
 <div class="feature-row" data-feature="agents"><h3><a href="https://docs.weaverstack.dev/reference/ai-agents/">CLI and JSON for AI agents</a></h3><p>Get readable terminal output or structured JSON from Check, Build, Load, Test and Health. Give an agent its own development workspace, preview changes and run without prompts.</p></div>
-<div class="feature-row" data-feature="execute"><h3><a href="https://docs.weaverstack.dev/reference/cli/execute/">Ad hoc queries (weaver execute)</a></h3><p>Use <code>weaver execute</code> to run ad hoc T-SQL, Spark SQL, Python or DAX against a Warehouse, Lakehouse or model from the terminal, for inspection or direct data changes.</p></div>
+<div class="feature-row" data-feature="execute"><h3><a href="https://docs.weaverstack.dev/reference/cli/execute/">Ad hoc queries</a></h3><p>Use <code>weaver execute</code> to run ad hoc T-SQL, Spark SQL, Python or DAX against a Warehouse, Lakehouse or model from the terminal, for inspection or direct data changes.</p></div>
 </div>
 <p class="group-docs"><a href="https://docs.weaverstack.dev/lakehouse/python/">First Python pipeline</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/weaver-documents/overview/">Native document reference</a></p></div></section>
 <section class="section feature-group" id="data-engineering" data-feature-group="2"><div class="wrap"><h2>Data engineering</h2>
@@ -171,12 +171,12 @@
 </figure>
 <p>Weaver reads dependencies from Python imports and supported T-SQL references; you declare them explicitly for Spark SQL. Your Python and SQL supply the data, while Weaver handles the surrounding loading routines and records the result.</p>
 <div class="feature-list">
-<div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/warehouse/incremental/">Per-table bookmarks</a></h3><p>You supply inserts, updates and explicit deletes. Weaver applies them and tracks each table or folder's progress separately, even when several read the same source.</p></div>
-<div class="feature-row" data-feature="data-tests"><h3><a href="https://docs.weaverstack.dev/warehouse/tests/">SQL, Python and DAX tests</a></h3><p>Compare actual and expected results or find invalid rows using Python, SQL and DAX.</p></div>
-<div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Reject quarantine and thresholds</a></h3><p>Quarantine rejected rows and stop unexpectedly large updates or deletes before they reach your tables.</p></div>
-<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Targeted selection</a></h3><p>Preview what will run before executing. Load a whole item in order, or name one object and add its upstream or downstream work explicitly.</p></div>
+<div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/warehouse/incremental/">Per-consumer bookmarks</a></h3><p>You supply inserts, updates and explicit deletes. Weaver applies them and tracks each table or folder's progress separately, even when several read the same source.</p></div>
+<div class="feature-row" data-feature="data-tests"><h3><a href="https://docs.weaverstack.dev/warehouse/tests/">SQL, Python and DAX tests</a></h3><p>Compare actual and expected results, or find invalid rows.</p></div>
+<div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Rejected rows and change thresholds</a></h3><p>Quarantine rejected rows and stop unexpectedly large updates or deletes before they reach your tables.</p></div>
+<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Selective runs</a></h3><p>Preview what will run before executing. Load a whole item in order, or name one object and add its upstream or downstream work explicitly.</p></div>
 <div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Fault-tolerant loads</a></h3><p>With fault-tolerant loading, the run continues after a failure, and readers of a failed load use the data it left in place. Completed changes stay applied; fix the failed step and rerun it.</p></div>
-<div class="feature-row" data-feature="stale"><h3><a href="https://docs.weaverstack.dev/estate/recovery/#rerun-failed-or-stale-load-work">Stale reruns (--stale)</a></h3><p>Use <code>load --stale</code> to rerun loads that need attention, then <code>test --stale</code> for validations that are no longer current. You can recover the affected work without repeating the whole project.</p></div>
+<div class="feature-row" data-feature="stale"><h3><a href="https://docs.weaverstack.dev/estate/recovery/#rerun-failed-or-stale-load-work">Stale reruns</a></h3><p>Use <code>load --stale</code> to rerun loads that need attention, then <code>test --stale</code> for validations that are no longer current. You can recover the affected work without repeating the whole project.</p></div>
 </div>
 <figure class="feature-spotlight warehouse-spotlight" data-spotlight="generated-warehouse" aria-labelledby="select-title">
 <h3 id="select-title">From a SELECT to a managed Warehouse Table</h3>
@@ -208,7 +208,7 @@
 <div class="feature-row" data-feature="custom-annotations"><h3><a href="https://docs.weaverstack.dev/semantic-models/custom-annotations/">Custom Python annotations</a></h3><p>Add your own Python rules when you need more than Weaver's built-in modelling options.</p></div>
 <div class="feature-row" data-feature="composition"><h3><a href="https://docs.weaverstack.dev/semantic-models/composition/">Model composition</a></h3><p>Start from a shared model and create versions for different audiences without maintaining complete copies.</p></div>
 <div class="feature-row" data-feature="dax-reconciliation"><h3><a href="https://docs.weaverstack.dev/semantic-models/validation/">DAX unit tests</a></h3><p>Test DAX measures against expected results, including SQL queries over managed Lakehouse or Warehouse sources.</p></div>
-<div class="feature-row" data-feature="report-binding"><h3><a href="https://docs.weaverstack.dev/reports/environments/">Workspace Report binding</a></h3><p>Deploy the same Report to different workspaces. Weaver checks that it connects to the intended Power BI model.</p></div>
+<div class="feature-row" data-feature="report-binding"><h3><a href="https://docs.weaverstack.dev/reports/environments/">Report binding across workspaces</a></h3><p>Deploy the same Report to different workspaces. Weaver checks that it connects to the intended Power BI model.</p></div>
 </div>
 <p class="scope-note">You can also deploy native semantic models and Reports directly to a Power BI service workspace. See the <a href="https://docs.weaverstack.dev/reference/power-bi/requirements-and-compatibility/">Power BI requirements</a> for licences, permissions and supported formats.</p>
 <p class="group-docs"><a href="https://docs.weaverstack.dev/semantic-models/native-tmdl/">Deploy a native model</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/power-bi/">Power BI reference</a></p></div></section>
@@ -226,7 +226,7 @@
 <div class="feature-row" data-feature="catalogue"><h3><a href="https://docs.weaverstack.dev/reference/catalogue-tour/">Warehouse catalogue</a></h3><p>Weaver stores deployed items, dependencies and run results in an ordinary Fabric Warehouse, with no separate monitoring service to run.</p></div>
 <div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">Estate Health</a></h3><p>Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items.</p></div>
 <div class="feature-row" data-feature="history"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/row-auditing/">Run history and row counts</a></h3><p>Query what ran, how long each step took, rows inserted, updated or deleted, and recorded outcomes.</p></div>
-<div class="feature-row" data-feature="dashboard-across"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues">Multi-catalogue dashboard</a></h3><p>One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow every page by workspace, item and object in the Filters pane.</p></div>
+<div class="feature-row" data-feature="dashboard-across"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues">Multi-catalogue Dashboard</a></h3><p>One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow every page by workspace, item and object in the Filters pane.</p></div>
 <div class="feature-row" data-feature="dashboard-export"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#export-static-pages">Static HTML export</a></h3><p>Export a snapshot of the deployed model's data as HTML, from the CLI or a notebook. A downloaded local copy opens without a running Fabric capacity.</p></div>
 </div>
 <p>Deploy the included model and Report with <code>weaver catalogue-dashboard</code>, then adapt the Report or query the catalogue for your own analysis. Direct Lake reads up to ten catalogues; use Import mode and refresh the model for larger sets.</p>

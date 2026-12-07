@@ -484,6 +484,7 @@ table.matrix .note code { padding: 1px 4px; font-size: 12px; }
 }
 @media (max-width: 720px) {
  .features-showcase .feature-row, .capability-row { grid-template-columns: 1fr; gap: 6px; }
+ .features-showcase .feature-row h3, .capability-row h3 { font-size: 17px; }
 }
 @media (max-width: 600px) {
  .features-showcase .dag-engine ol { grid-template-columns: 1fr; gap: 24px; }

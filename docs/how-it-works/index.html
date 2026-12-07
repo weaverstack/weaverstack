@@ -137,8 +137,8 @@
     <main id="main" class="how-weaver-works">
 <section class="page-head"><div class="wrap">
 <h1>How Weaver works</h1>
-<p class="lead">Your Warehouse query may depend on a Lakehouse table, and your Power BI model may need both. Write that work in familiar Python, SQL and Power BI files; Weaver deploys it and uses the dependencies to order your loads.</p>
-<p class="architecture-statement">You define the data work. Weaver handles deployment, loading routines and the record of what ran.</p>
+<p class="lead">Your Warehouse query may depend on a Lakehouse table, and your Power BI model may need both. Write those files in Python, SQL and TMDL; Weaver deploys them and uses their dependencies to order your loads.</p>
+<p class="architecture-statement">You write the transformations and models. Weaver handles deployment, loading routines and operational history.</p>
 </div></section>
 <section class="section" id="dependencies"><div class="wrap">
 <h2>Write code you already know</h2>
@@ -167,8 +167,8 @@ Schema:
 <div class="native-example"><h3>TMDL</h3><p>Add a standard TMDL annotation to apply modelling rules. Weaver leaves your original Power BI files unchanged.</p><div class="code"><div class="code-bar"><span>Parcel.tmdl</span></div><pre><code data-language="tmdl"><span class="c-key">model</span> Model
     <span class="c-key">annotation</span> <span class="c-str">'Weaver.AutoHideForeignKeys'</span> = <span class="c-key">true</span></code></pre></div></div>
 </div>
-<p class="architecture-statement">Each file tells Weaver what it represents and what rules to follow.</p>
-<p>File paths and naming conventions supply the rest of the structure.</p>
+<p class="architecture-statement">Each file declares its metadata alongside the code.</p>
+<p>Folder layout and file names tell Weaver which Fabric item each file belongs to.</p>
 <p><a class="text-link" href="https://docs.weaverstack.dev/reference/weaver-documents/overview/">How to write a Weaver project →</a></p>
 </div></section>
 <section class="section catalogue-section"><div class="wrap">
@@ -201,24 +201,24 @@ Schema:
 </div></section>
 <section class="section"><div class="wrap">
 <h2>Turn your source logic into repeatable loads</h2>
-<p>You write the query or Python method that supplies the data. Weaver builds the surrounding loading routines, then runs the installed work using the recorded dependency graph.</p>
+<p>You write the SQL query or Python method that supplies the rows. Weaver builds the loading code and runs it in dependency order.</p>
 <dl class="engineering-capabilities">
 <div><dt>Order work across engines</dt><dd>When your Warehouse reads a Lakehouse table, Weaver orders the selected loads and waits for the required SQL endpoint refresh before running the reader.</dd></div>
 <div><dt>Apply incremental changes</dt><dd>You choose the new, changed and deleted records each source supplies. Weaver stages and applies those changes, using bookmarks to track each consumer's progress.</dd></div>
 <div><dt>Run independent work together</dt><dd>Your unrelated loads can run at the same time within configured concurrency limits, while consumers wait for their dependencies.</dd></div>
-<div><dt>Keep failures actionable</dt><dd>Load records completed and failed work. Choose fault-tolerant loading when you want independent branches to continue after a failure.</dd></div>
+<div><dt>Contain failures</dt><dd>Load records what completed and what failed. Choose fault-tolerant loading when you want independent branches to continue after a failure.</dd></div>
 <div><dt>Check the result you expect</dt><dd>Define Tests that compare expected and actual rows, or Assumptions that find rows breaking a rule. Use SQL for stored data and DAX for model calculations.</dd></div>
 <div><dt>Reuse modelling rules</dt><dd>Apply shared rules and model-specific TMDL overlays during Build, so you can maintain conventions across models while keeping your original Power BI files unchanged.</dd></div>
 </dl>
-<p>Weaver infers dependencies from Python imports and supported T-SQL references; declare dependencies explicitly for Spark SQL. Select the producers and consumers you want to run: dependencies order that selection rather than automatically loading every upstream item.</p>
-<p>When another team owns a producer, each team can keep its own workspace and catalogue. Supply the participating catalogues to coordinate selected Load and Test work across their recorded connections. Build stays within one workspace; shared execution does not require a shared deployment.</p>
+<p>Weaver infers dependencies from Python imports and supported T-SQL references; declare dependencies explicitly for Spark SQL. Dependencies order the items you select rather than automatically pulling in unselected upstream items.</p>
+<p>When another team owns an upstream source, each team keeps its own workspace and catalogue. Pass those catalogues to Load or Test to coordinate runs across workspaces while each team still deploys its own project independently.</p>
 </div></section>
 <section class="section"><div class="wrap">
 <h2>One set of commands</h2>
 <p>You use the same lifecycle commands for Lakehouse, Warehouse and semantic-model work. Weaver chooses the execution path for each item: Spark for Lakehouse work, T-SQL for Warehouse work and Power BI APIs for model deployment and refresh. You select what to operate on instead of writing a separate orchestration script for each engine.</p>
 <ol class="operation-sequence">
 <li><strong>Build</strong><span>Deploy definitions and loading code from your project files.</span></li>
-<li><strong>Load</strong><span>Run installed data work and refresh selected models.</span></li>
+<li><strong>Load</strong><span>Run installed loads and refresh selected models.</span></li>
 <li><strong>Test</strong><span>Run installed validations against the results.</span></li>
 <li><strong>Health</strong><span>Read recorded state to see what needs attention.</span></li>
 </ol>
@@ -243,14 +243,14 @@ weaver health</code></pre></div>
 <div><h3>Production</h3><code>Warehouse/Curated</code><span class="mapping-arrow" aria-hidden="true">↓</span><strong>Curated</strong></div>
 </div>
 <p class="architecture-statement">Same files. Different workspaces.</p>
-<p>Keep <code>Warehouse/Curated</code> in your source files and map it to <code>Curated_Dev</code> in development or <code>Curated</code> in production. Run Build with the appropriate workspace configuration to deploy and record those bindings. Your data logic stays the same while you choose where it runs. Set up the model's data connections for each environment through the relevant Fabric setup.</p>
+<p>Keep <code>Warehouse/Curated</code> in your source files and map it to <code>Curated_Dev</code> in development or <code>Curated</code> in production. Run Build with the appropriate workspace configuration to deploy and record those bindings. Your data logic stays the same while you choose where it runs. Configure each environment's semantic-model data connections in Fabric.</p>
 <p>Run Weaver from desktop Python, inside a Fabric Notebook, or both.</p>
 <p><a class="text-link" href="https://docs.weaverstack.dev/estate/environments/">Work across environments →</a></p>
 </div></section>
 <section class="section" style="background: var(--paper-deep);"><div class="wrap">
-<h2>Start with one part of your Fabric work</h2>
+<h2>Start with one Fabric item</h2>
 <p class="architecture-statement">Bring a Warehouse query, a Python load or an existing Power BI project.</p>
-<p>Deploy it, run its data work and inspect the result. Add related items when you need the same deployment and run controls across more of your project.</p>
+<p>Deploy it, run it and check the result. Add more items later when you want them managed together.</p>
 <div class="actions"><a class="button blue" href="/get-started/">Get started →</a><a class="button ghost" href="/features/#scale">Built for scale →</a></div>
 </div></section>
 </main>

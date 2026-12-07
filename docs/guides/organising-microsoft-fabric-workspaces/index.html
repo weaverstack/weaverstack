@@ -133,7 +133,7 @@ table.benchmark td:nth-child(2) { white-space: normal; }
 <h2 id="central-schedulers">3. Why a central scheduler doesn't answer these questions</h2>
 <p>One response is to move every team's loads into a single orchestration, so that the central team's failure stops everything downstream of it. In a large organisation, that is rarely practical. Someone would have to model and maintain the dependencies of dozens of teams whose work changes every week. They would also need access to every team's workspace, and every team's schedule change would become a change to the central orchestration.</p>
 <p>Leaving each team with its own scheduler doesn't answer the questions either. Fifty teams with 50 schedulers each know when their own jobs ran, but none of them can see what happened in the central team's schedule, or whether its sources were ready.</p>
-<p>The missing piece isn't control over when each team runs. It is a shared record of how the teams' work connects, and what happened when each part last ran.</p>
+<p>What is missing is a shared record of how the teams' work connects and what happened when each part last ran, rather than central control over every team's schedule.</p>
 <p><a href="/">Weaver</a> takes a different approach. It lets teams keep their own projects and schedules, but still see how their work connects across workspaces. The following experiment shows how.</p>
 
 <h2 id="experimental-setup">4. The 50-workspace test</h2>
@@ -175,7 +175,7 @@ table.benchmark td:nth-child(2) { white-space: normal; }
 
 <h2 id="conclusion">7. Conclusion</h2>
 <p>Self-service in Fabric rarely follows a central design. Central teams publish trusted data and move on, business teams load on schedules that are good enough on most days, and the connections between them grow one shortcut at a time. A failure in that arrangement raises different questions for the central team and for each business team, and neither a single central scheduler nor 50 separate ones answers them.</p>
-<p>Weaver is a lightweight framework that works the way a Fabric organisation already runs. Each team gets a complete data engineering framework for its own project: builds, incremental loads, tests and an operational record in its own workspace. The same catalogue gives every team a common record that others can read, so visibility is decentralised in the same way as ownership. There is no separate platform or hosted runtime to install, and no central scheduler for every team to stay in step with. Weaver runs from a desktop, or from a Fabric notebook after <code>pip install weaverstack</code>.</p>
+<p>Weaver fits the way a Fabric organisation already runs. Each team gets a complete framework for its own project — builds, incremental loads, tests and an operational record in its own workspace — while the same catalogue gives other teams a shared read-only record, so visibility stays decentralised alongside ownership. There is no separate platform or hosted runtime to install, and no central scheduler for every team to stay in step with. Weaver runs from a desktop, or from a Fabric notebook after <code>pip install weaverstack</code>.</p>
 <p>In the test, the central team traced a failed table to 77 affected objects across 50 workspaces. Team 05 found the same cause in 11 seconds, 13 at 500 workspaces, and reloaded only its two tables. That is how Weaver makes Fabric easier to use, and safer to scale.</p>
 <p>See <a href="/how-it-works/">how Weaver works</a>, then the <a href="https://docs.weaverstack.dev/">documentation</a>.</p>
 </article>

@@ -12,7 +12,7 @@
 <meta property="og:url" content="https://weaverstack.dev/guides/fabric-performance-optimisation/">
 <meta property="og:site_name" content="Weaver">
 <meta property="og:title" content="Microsoft Fabric performance optimisation at 3,000 objects">
-<meta property="og:description" content="A measured F64 guide to high-performance Fabric engineering, parallel execution and incremental loads across Spark and Warehouses.">
+<meta property="og:description" content="Measured F64 results for parallel execution, incremental loads and concurrency across Spark and Warehouses in Microsoft Fabric.">
 <meta property="og:image" content="https://weaverstack.dev/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -21,7 +21,7 @@
 <meta property="og:locale" content="en_AU">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Microsoft Fabric performance optimisation at 3,000 objects">
-<meta name="twitter:description" content="A measured F64 guide to high-performance Fabric engineering, parallel execution and incremental loads across Spark and Warehouses.">
+<meta name="twitter:description" content="Measured F64 results for parallel execution, incremental loads and concurrency across Spark and Warehouses in Microsoft Fabric.">
 <meta name="twitter:image" content="https://weaverstack.dev/og.png">
 <meta name="twitter:image:alt" content="Weaver performance evidence from a 3,000-object Microsoft Fabric estate.">
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -36,7 +36,7 @@
     {
       "@type": "TechArticle",
       "headline": "Microsoft Fabric performance optimisation at 3,000 objects",
-      "description": "A measured F64 guide to high-performance Fabric engineering, parallel execution and incremental loads across Spark and Warehouses.",
+      "description": "Measured F64 results for parallel execution, incremental loads and concurrency across Spark and Warehouses in Microsoft Fabric.",
       "url": "https://weaverstack.dev/guides/fabric-performance-optimisation/",
       "inLanguage": "en-AU",
       "author": {"@type": "Organization", "name": "Weaver contributors"},
@@ -147,7 +147,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 </figure>
 <h2 id="experimental-design">1. Experimental design</h2>
 <h3 id="engineering-requirements">1.1 Engineering requirements</h3>
-<p>The experiment includes the backend work needed for serious data engineering: staging, hashing, change detection, quality thresholds, audit columns, CRUD statistics, bookmarks and execution logging. These capabilities are part of <a href="/features/#data-engineering">Weaver</a>, an open-source data engineering framework for Microsoft Fabric.</p>
+<p>The experiment includes the backend work needed for production data engineering: staging, hashing, change detection, quality thresholds, audit columns, CRUD statistics, bookmarks and execution logging. These capabilities are part of <a href="/features/#data-engineering">Weaver</a>, an open-source data engineering framework for Microsoft Fabric.</p>
 <p>It also tests dependency-aware recovery: a failed branch blocks its dependants without stopping independent work. Five execution paths are exercised:</p>
 <div class="table-scroll"><table class="benchmark"><thead><tr><th scope="col">Fabric object</th><th scope="col">Execution mechanism</th></tr></thead><tbody><tr><td>Lakehouse files</td><td>Python</td></tr><tr><td>Lakehouse Delta tables</td><td>Python and Spark SQL</td></tr><tr><td>Lakehouse Delta views</td><td>Spark SQL</td></tr><tr><td>Warehouse tables</td><td>T-SQL</td></tr><tr><td>Warehouse views</td><td>T-SQL</td></tr></tbody></table></div>
 <p>The benchmark measured one successful representative workload. It did not attempt exhaustive failure injection.</p>
@@ -181,7 +181,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <p>Several thousand objects cannot run sequentially, but unlimited concurrency creates contention. The scheduler therefore used <a href="https://docs.weaverstack.dev/estate/concurrency/">separate resource limits for Spark and each Warehouse</a> while releasing nodes as soon as their dependencies cleared.</p>
 <h3 id="spark-concurrency">Spark concurrency</h3>
 <p>A separate Spark application per table would spend too much time on startup and executor allocation. The benchmark instead ran up to 24 concurrent Python or Spark SQL operations inside one application.</p>
-<p>Shared execution required isolated temporary objects and safe runtime state. FAIR scheduling alone did not solve the problem; controlled concurrency did.</p>
+<p>Shared execution required isolated temporary objects and safe runtime state, with explicit concurrency limits on top of FAIR scheduling.</p>
 <h3 id="warehouse-concurrency">Warehouse concurrency</h3>
 <p>Warehouse procedures ran through independent SQL connections, with up to 12 concurrent procedures per Warehouse. These lanes did not consume Spark slots.</p>
 <p>Separate limits allowed Lakehouse and Warehouse branches to progress together without treating every operation as equivalent.</p>
@@ -203,7 +203,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <p>Fabric still pays fixed costs for an empty operation: Spark submission, Delta metadata access, distributed SQL startup and transactional bookkeeping. Small costs become material when repeated thousands of times.</p>
 <p>The benchmark reduced this path to three things: detect an empty change set with minimal engine work, move non-critical bookkeeping off the critical path, and advance an explicit bookmark after a clean load.</p>
 <h3 id="bookmark-design">Bookmark design</h3>
-<p>Bookmarks are persistent cursors that record how far each load has processed its sources. They are significant because they let the next run start from a known point instead of rediscovering its position by scanning target data or orchestration history.</p>
+<p>Bookmarks are persistent cursors recording how far each load has processed its sources, so the next run starts from a known point instead of scanning target tables or run history.</p>
 <p>Using the maximum timestamp in a target table as that cursor is fragile. It cannot describe several upstream sources, filtered changes may never reach the target, and calculating the maximum can scan a large table.</p>
 <p>The benchmark stores one bookmark per loadable object. It records the instant immediately before the last clean load began and advances only after success. Changes that arrive during a load remain eligible next time.</p>
 <p>Late or backdated source records still need source-specific handling, such as an overlap window or change-data-capture sequence. Some generated transformations use a target Epoch maximum, so the benchmark contains both patterns.</p>
@@ -234,7 +234,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <p>These layers are not interchangeable: capacity-unit seconds are not CPU time, and Spark efficiency does not describe Warehouse execution.</p>
 <h3 id="telemetry-findings">3.2 Telemetry findings</h3>
 <p>The campaign retained seven Spark applications, 325,924 Query Insights records across five Warehouses, 396 capacity samples and 64,100 capacity-operation events. No Spark application exceeded capacity; Spark core efficiency ranged from 89.5% to 95.3%; every Warehouse request record succeeded.</p>
-<p>The capacity-wide 30-second overview samples averaged 18.3% utilisation and peaked at 26.9%. They recorded no overage, while the capacity-operation records reported no throttling delay. The incremental duration was therefore not explained by F64 saturation.</p>
+<p>The capacity-wide 30-second overview samples averaged 18.3% utilisation and peaked at 26.9%, with no overage or throttling delay — so F64 capacity was not the bottleneck.</p>
 <p>Spark was efficient while active. The remaining time was more consistent with session overhead, dependency waiting, data movement and coordination than with inefficient Spark computation. This is also visible in the operation mix: 42,405 of the 43,657 capacity-operation events associated with the seven campaign items were OneLake operations.</p>
 <figure class="telemetry-chart" aria-labelledby="telemetry-chart-title">
 <strong id="telemetry-chart-title">What the telemetry showed</strong>

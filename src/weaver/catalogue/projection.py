@@ -296,6 +296,7 @@ def project_item_catalogue(
                     "primary_key": column_set(source.document.primary_key),
                     "not_null_columns": column_set(source.document.declared_not_null),
                     "identity_column": source.document.identity,
+                    "cluster_by": column_set(source.document.cluster_by),
                     "comparison_columns": _comparison_columns(source.document),
                     "comparison_exclusions": _comparison_exclusions(source.document),
                     **_behaviour(source),

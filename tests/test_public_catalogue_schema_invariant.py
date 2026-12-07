@@ -143,6 +143,7 @@ PUBLIC_SCHEMA: dict[str, tuple[str, ...]] = {
         "Primary key",
         "Not null columns",
         "Identity column",
+        "Cluster by",
         "Comparison columns",
         "Comparison exclusions",
         "Is incremental",

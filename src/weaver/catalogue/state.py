@@ -668,6 +668,7 @@ INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
         SEMANTIC_MODEL_TABLE.name: frozenset({"Table ordinal"}),
         TABLE_DICTIONARY.name: frozenset(
             {
+                "Cluster by",
                 "Comparison exclusions",
                 "Delete percentage threshold",
                 "Update percentage threshold",

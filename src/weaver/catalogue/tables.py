@@ -567,6 +567,14 @@ TABLE_DICTIONARY = CatalogueTable(
             description="Weaver's managed surrogate column, when one is declared.",
         ),
         CatalogueColumn(
+            "cluster_by",
+            sql_type=LIST_TYPE,
+            description=(
+                "The columns the installed table is clustered by, in order. Null "
+                "where it is not clustered."
+            ),
+        ),
+        CatalogueColumn(
             "comparison_columns",
             sql_type=WIDE_LIST_TYPE,
             description=(

@@ -774,6 +774,40 @@ bundle-only Build carries it to install. The dry run says what each Table
 will be clustered by, or that its clustering is removed, that its content is
 kept, and on a Warehouse that the table is copied (`clustering_effects`).
 
+*6. `Track changes` switched on.* A Table altered with its data kept whose
+document now declares `Track changes: true`, and whose `_.TableDictionary`
+row does not record it, starts tracking changes with the rows it holds
+(`in_place.switched_on`): every row of an untracked Table is already a
+current row. `tests/test_track_changes_kept_table_cycle.py` is this table,
+row for row.
+
+| Table | What Build does about `Track changes` |
+|---|---|
+| Kept Lakehouse Table, switched on | altered as table 4 says, and nothing more for the switch: its load module changes, and it has no key constraint |
+| Kept Warehouse Table, switched on | altered as table 4 says, after one `key_table` action gives the table its tracked key |
+| Either, with no `Cluster by` header | clustered by its delete datetime in the same Build, by table 5: the header's value now differs from the record. A stated or an empty header keeps its value |
+| Borrowed mirror, kept and switched on | copied in as table 4 says, then keyed: a Warehouse copy has no key constraint |
+| Kept Table, switched off | refused before any work |
+| Not kept, switched either way | rebuilt as its document declares (tables 1 to 3) |
+| Recorded `Track changes` agrees | nothing planned |
+
+A `key_table` action (`in_place.key_stage`) runs one script
+(`warehouse_key_change`). It reads the table's key constraint and that key's
+columns from `sys.key_constraints` and `sys.index_columns`, and writes nothing
+where they are the declared key, in order. Otherwise one transaction drops the
+constraint, where the table has one, and adds the declared key; a failure
+rolls back to the table as it was. The action requires the plan's preparation,
+so it follows every shape check and the copy that brings a mirror in, and it
+provides the Table's object key, so the Table's load procedure is installed
+after it. It occupies the Warehouse's lane. Unlike clustering it is physical
+work inside the gate: a failed key change publishes nothing, the record stays
+as it was and the next Build plans the key again. The record moves with
+ordinary publication, with no write of its own. The cluster swap of the same
+table settles after publication, so it follows the key change, and adds the
+same key to the copy. The dry run says the Table starts tracking changes with
+its content kept, and names the key a Warehouse table takes
+(`tracking_effects`).
+
 **What a Build records, and when.** A Build records its decisions in its first
 catalogue step, before any physical work, so a failed Build cannot lose them.
 
@@ -807,8 +841,9 @@ catalogue step, before any physical work, so a failed Build cannot lose them.
   check reads its source, the copy that would be brought in. A shape Weaver
   has no record of, and a shape a query infers, are not checked (R6), nor is
   partitioning, which a document cannot declare. `Track changes` is refused
-  switched either way: the two loads compare with different rows of the
-  table, and a tracked Warehouse table has another key.
+  switched off only: a tracked Table's kept data holds ended rows, which an
+  untracked load would compare with. Switched on, it is applied to the kept
+  data (table 6).
 - An object altered with its data kept whose document no longer declares a
   Table or Folder, such as a Table redeclared as a View: it is installed as
   one, so use `rebuild` (`refuse_shape_changes`). A mirror is what its
@@ -936,6 +971,7 @@ schema ─→ table ─→ dependent view          drop consumer ─→ drop pro
 shortcut create ─→ readiness ─→ consumer   source object ─→ shortcut create
 read table mutations ··→ refresh start ─→ refresh await ─→ listed ─→ endpoint readers
 folder ─→ runtime file                     object ─→ Warehouse procedure
+shape check ─→ key change ─→ the table's Warehouse procedure
 every physical success sink ─→ physical gate ─→ catalogue publication ─→ Registry
 ```
 
@@ -1268,8 +1304,14 @@ Enforceable as the corresponding code lands:
   cluster swap adds the key again. `_.TableDictionary.[Track changes]`
   records true, and null otherwise; it is a nullable introduced column, as
   `Cluster by` is. The header is definition, so changing it rebuilds the
-  Table by the ordinary rule, and on a Table whose data is kept the Build is
-  refused (Build selection).
+  Table by the ordinary rule. On a Table whose data is kept, switching it on
+  is applied in place and switching it off is refused (Build selection,
+  table 6). Its untracked rows are current rows as they stand, with the
+  datetimes and identity values they hold, so a Lakehouse Table needs nothing
+  physical and a Warehouse table only its key
+  (`in_place.warehouse_key_change`). The Table keeps its Bookmark and is set
+  to load, and its first tracked load ends and begins only the rows its
+  source changed.
 
   Ended rows are transient. A reload deletes every row before it loads and
   a rebuild drops the table, so each loses them. An incremental consumer
@@ -1279,7 +1321,8 @@ Enforceable as the corresponding code lands:
   borrowed or copied in. `Table.dataframe(is_current=True)` and the shortcut
   reader's `dataframe(is_current=True)` return the current rows, which are
   every row of an untracked table. `tests/support/track_changes_journey.py`
-  holds both engines to this in Fabric, from both positions.
+  holds both engines to this in Fabric, from both positions, and switches
+  each untracked twin on with its data kept.
 - **Semantic models compile without a catalogue.** With no catalogue, Build
   accepts only SemanticModel items, deploys every selected model and verifies
   readback on the model; Load refreshes the named models and records nothing.

@@ -251,7 +251,8 @@ def warehouse_cluster_swap(document) -> str:
     """A T-SQL script that clusters a Warehouse table as its document declares.
 
     It reads the table's clustering columns from ``sys.index_columns`` and
-    does nothing more where they are the declared ones, in order. A Warehouse
+    does nothing more where they are the declared ones, in order, compared as
+    the Warehouse's own collation compares column names. A Warehouse
     has no statement that alters clustering, so otherwise one transaction
     copies the table into a new one, clustered as declared or not at all,
     renames the table away and the copy into its place, drops the table and
@@ -295,7 +296,7 @@ where ic.[object_id] = object_id({literal(target)})
     and ic.data_clustering_ordinal > 0;
 
 if coalesce(@weaver_clustered, N'')
-    <> {literal(tsql_cluster_columns(document.cluster_by))} collate Latin1_General_BIN2
+    <> {literal(tsql_cluster_columns(document.cluster_by))}
 begin
     begin try
         begin transaction;

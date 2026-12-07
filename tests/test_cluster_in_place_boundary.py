@@ -218,7 +218,9 @@ def test_the_warehouse_script_reads_the_clustering_and_swaps_on_a_difference():
     assert "from sys.index_columns as ic" in script
     assert "ic.[object_id] = object_id(N'[Sales].[Order]')" in script
     assert "order by ic.data_clustering_ordinal" in script
-    assert "<> N'[Order Date], [OrderId]' collate Latin1_General_BIN2" in script
+    # No collation is named: the Warehouse's own decides whether names match.
+    assert "<> N'[Order Date], [OrderId]'\nbegin" in script
+    assert "collate" not in script
     # One transaction: copy, rename away, rename in, drop, add the key again.
     steps = [
         "begin transaction;",
@@ -245,7 +247,7 @@ def test_removing_warehouse_clustering_is_the_same_copy_without_a_clause(header)
     document = _warehouse(header)
     script = warehouse_cluster_swap(document)
     copy, _replaced = swap_tables(document)
-    assert "<> N'' collate Latin1_General_BIN2" in script
+    assert "<> N''\nbegin" in script
     assert f"create table [Sales].[{copy}] as\n" in script
     assert "cluster by (" not in script
 

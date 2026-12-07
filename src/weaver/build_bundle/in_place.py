@@ -259,6 +259,42 @@ def key_stage(repository, identities, *, item, target) -> PlannedStage | None:
     )
 
 
+def tracking_effects(repository, identities, *, target_by_item) -> tuple:
+    """What a dry run says of each Table that starts tracking changes."""
+
+    from ..dry_run import UPDATED
+    from .effects import PlannedEffect
+
+    effects = []
+    for identity in sorted(identities, key=str):
+        target = target_by_item[identity.item]
+        document = repository.source_documents[identity].document
+        effects.append(
+            PlannedEffect(
+                target.id,
+                UPDATED,
+                "table",
+                identity.object_id.qualified,
+                tracking_detail(document, warehouse=target.kind == "warehouse"),
+            )
+        )
+    return tuple(effects)
+
+
+def tracking_detail(document, *, warehouse: bool) -> str:
+    """``starts tracking changes; content kept``, as a dry run says it.
+
+    A Warehouse table's key constraint changes with it, and the text names
+    the key it takes.
+    """
+
+    from ..declaration.tsql_ddl import key_columns
+    from .effects import CONTENT_KEPT
+
+    keyed = f", keyed by {', '.join(key_columns(document))}" if warehouse else ""
+    return f"starts tracking changes{keyed}; {CONTENT_KEPT}"
+
+
 def verify_stage(repository, identities, *, item, target) -> PlannedStage | None:
     """The shape checks that run before anything else in the plan.
 

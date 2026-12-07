@@ -262,6 +262,12 @@ def generate_item_build_bundle(
             inventories=inventories,
         )
     )
+    if tracking:
+        from .in_place import tracking_effects
+
+        effects.extend(
+            tracking_effects(repository, tracking, target_by_item=target_by_item)
+        )
 
     # Decertify what this Build drops, including pointers refreshed in place;
     # publication inserts each row again with its date. What it keeps stays

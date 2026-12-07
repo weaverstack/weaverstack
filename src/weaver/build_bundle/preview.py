@@ -368,6 +368,10 @@ def _describe_action(
             consequences.append(
                 "Cluster the table as its document declares, keeping its rows"
             )
+    if action.kind == "key_table":
+        consequences.append(
+            "Give the table the key its document declares, keeping its rows"
+        )
     if action.executor in {"tsql", "spark_sql"} and action.kind in {
         "build_table",
         "build_view",

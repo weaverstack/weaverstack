@@ -610,3 +610,59 @@ def test_a_table_that_is_not_kept_is_rebuilt_as_its_document_now_declares(
     assert life.clustering(table.identity) == clustered
     assert recorded(life, table) == (True if tracked else None)
     assert not work(life.build())
+
+
+# --- what the dry run says ------------------------------------------------------------
+
+
+@weaver_test()
+def test_the_dry_run_says_which_tables_start_tracking_changes(life):
+    from weaver.dry_run import KEPT, UPDATED
+
+    lake, warehouse = GUARDED[LAKE], PLAIN[WAREHOUSE]
+    life.edit(lake.path, lake.write(tracked=True, cluster_by=""))
+    life.edit(warehouse.path, warehouse.write(tracked=True))
+    was = everything(life)
+
+    preview = life.build(dry_run=True, no_rebuild=[warehouse.qualified])
+
+    assert preview.error is None and not preview.calls, preview.error
+    assert everything(life) == was
+    said = sorted(
+        (effect.name, effect.consequence, effect.kind, effect.detail)
+        for effect in preview.result.preview.effects
+    )
+    assert said == [
+        ("Sales.Guard", KEPT, "table", "Prohibit rebuild"),
+        ("Sales.Guard", UPDATED, "table", "starts tracking changes; content kept"),
+        ("Sales.Ledger", KEPT, "table", "content kept, named in --no-rebuild"),
+        (
+            "Sales.Ledger",
+            UPDATED,
+            "table",
+            "copied into a table clustered by Row delete datetime; content kept",
+        ),
+        (
+            "Sales.Ledger",
+            UPDATED,
+            "table",
+            "starts tracking changes, keyed by Id, Row update datetime; content kept",
+        ),
+    ]
+    text = preview.result.summary()
+    assert (
+        "    1 table, starts tracking changes; content kept\n"
+        "      Sales.Guard (changed)\n"
+    ) in text
+    assert (
+        "    1 table, starts tracking changes, keyed by Id, Row update datetime; "
+        "content kept\n      Sales.Ledger (changed)\n"
+    ) in text
+
+    by_id = {a["id"]: a for a in preview.result.preview.to_mapping()["actions"]}
+    key = by_id[f"key-{warehouse.slug}"]
+    assert key["consequences"] == [
+        "Give the table the key its document declares, keeping its rows"
+    ]
+    assert not key["destructive"] and key["classification"] == "update"
+    assert f"key-{lake.slug}" not in by_id

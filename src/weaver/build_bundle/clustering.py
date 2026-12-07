@@ -37,7 +37,7 @@ from ..dry_run import UPDATED
 from .dependencies import PREPARED, action_key
 from .documents import _slug
 from .effects import CONTENT_KEPT, PlannedEffect
-from .in_place import CLUSTER_TABLE
+from .in_place import CLUSTER_TABLE, dictionary_row
 from .models import PUBLISH_CATALOGUE, BuildBatch, InstallAction
 from .payloads import sha256_hex
 from .stages import PROPERTY, PlannedStage
@@ -75,26 +75,10 @@ class ClusteringPlan:
         }
 
 
-def _dictionary_row(catalogue, identity):
-    from ..catalogue.claims import catalogue_columns
-
-    schema, name = catalogue_columns(identity)
-    return next(
-        (
-            row
-            for row in catalogue.rows.get(identity.item, {}).get(
-                TABLE_DICTIONARY.name, ()
-            )
-            if row.get("schema_name") == schema and row.get("object_name") == name
-        ),
-        None,
-    )
-
-
 def recorded_clustering(catalogue, identity) -> str | None:
     """What the catalogue records ``identity`` as clustered by; null is none."""
 
-    row = _dictionary_row(catalogue, identity)
+    row = dictionary_row(catalogue, identity)
     return (None if row is None else row.get(COLUMN)) or None
 
 
@@ -151,7 +135,7 @@ def with_recorded_clustering(desired, current, recorded):
     rows = {item: dict(tables) for item, tables in desired.rows.items()}
     for identity, value in held.items():
         tables = rows.get(identity.item)
-        row = _dictionary_row(desired, identity)
+        row = dictionary_row(desired, identity)
         if tables is None or row is None:
             continue
         tables[TABLE_DICTIONARY.name] = tuple(

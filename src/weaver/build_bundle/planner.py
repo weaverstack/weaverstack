@@ -193,10 +193,13 @@ def generate_item_build_bundle(
     # What is altered with its data kept, and whose document changed, must
     # keep its declared kind and shape.
     checked = set(selection.kept_data) & set(selection.impact.changed)
+    # Those of them that start tracking changes, which their kept rows allow.
+    tracking: set = set()
     if checked:
-        from .in_place import refuse_shape_changes
+        from .in_place import refuse_shape_changes, switched_on
 
         refuse_shape_changes(repository, catalogue, checked, selection.directives)
+        tracking = switched_on(repository, catalogue, checked)
 
     if catalogue_binding is None:
         return _semantic_bundle_without_catalogue(
@@ -347,6 +350,7 @@ def generate_item_build_bundle(
                 preserved=preserved,
                 materialised=materialised,
                 checked=checked,
+                tracking=tracking,
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
@@ -735,6 +739,7 @@ def plan_item_build(
     preserved=(),
     materialised=None,
     checked=(),
+    tracking=(),
 ) -> PlannedItem:
     """Plan one item's ordered physical stages from a selection and inventory.
 
@@ -742,7 +747,8 @@ def plan_item_build(
     by Prohibit rebuild, or ``materialised``, which maps each mirror the Build
     copies in to its ``_.Mirror`` row. ``checked`` are the objects altered
     with their data kept whose documents changed: their declared Table shapes
-    are checked before any other action.
+    are checked before any other action. ``tracking`` are those of them that
+    start tracking changes.
     """
 
     arguments = dict(
@@ -764,6 +770,7 @@ def plan_item_build(
         preserved=set(preserved),
         materialised=dict(materialised or {}),
         checked=set(checked),
+        tracking=set(tracking),
     )
     if item.item_type == SEMANTIC_MODEL:
         from .semantic import semantic_readback_stage, semantic_stage
@@ -841,6 +848,7 @@ def _plan_item(
     preserved,
     materialised,
     checked,
+    tracking,
     shortcut_planner,
     prune_planner,
     drop_planner,
@@ -922,11 +930,14 @@ def _plan_item(
             target=target,
         )
     )
-    from .in_place import verify_stage
+    from .in_place import key_stage, verify_stage
 
     verified = verify_stage(repository, checked, item=item, target=target)
     if verified is not None:
         stages.append(verified)
+    keyed = key_stage(repository, tracking, item=item, target=target)
+    if keyed is not None:
+        stages.append(keyed)
 
     if endpoint_planner is not None:
         refresh = endpoint_planner(stages, item=item, target=target)

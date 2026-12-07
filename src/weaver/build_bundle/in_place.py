@@ -16,10 +16,9 @@ compare something declared, before any work:
 - The declared shape of a Table altered with its data kept, whose document
   changed. Its primary key, Not null list and identity column, recorded in
   ``_.TableDictionary``, are compared while planning
-  (:func:`refuse_shape_changes`). So is whether it tracks changes, in both
-  directions: a tracked Table's kept data holds ended rows, which an
-  untracked load would compare with, and an untracked Warehouse table's key
-  is not a tracked one's. Its declared columns are compared with what is
+  (:func:`refuse_shape_changes`). So is ``Track changes`` switched off: a
+  tracked Table's kept data holds ended rows, which an untracked load would
+  compare with. Its declared columns are compared with what is
   installed in a check that runs before everything else in the plan,
   decertification included (:func:`verify_stage`); for a mirror, what is
   installed is the source the copy would bring in. Every other action waits on
@@ -29,6 +28,13 @@ compare something declared, before any work:
 A shape Weaver has no record of, and a shape a query infers, are not checked:
 whoever keeps the object's data carries the risk, which surfaces at column
 inference or at load.
+
+``Track changes`` switched on is applied to the kept data (:func:`switched_on`),
+because every row of an untracked Table is already a current row. A Lakehouse
+Table needs nothing physical. A Warehouse table's key constraint gains
+``[Row update datetime]`` in a ``key_table`` action of its own
+(:func:`key_stage`), which the Table's load procedure and the Build's
+certification wait on.
 
 A Delta Table's check compares column names, order and types, and the
 declared Delta protocol minima. A document cannot declare partitioning, so
@@ -59,6 +65,8 @@ from .stages import BUILD, PlannedStage
 VERIFY_TABLE = "verify_table"
 #: Deploy a Table's declared clustering with its data kept, where its own differs.
 CLUSTER_TABLE = "cluster_table"
+#: Give a Warehouse table the key its document declares, with its data kept.
+KEY_TABLE = "key_table"
 
 #: Every shape check has passed. Every root of the plan needs it.
 VERIFIED = "in-place:verified"
@@ -81,6 +89,9 @@ _DICTIONARY_SHAPE = (
 #: The recorded flag for whether a Table tracks changes: true, or null.
 _TRACK_CHANGES = "track_changes"
 
+#: Why a kept Table cannot stop tracking changes.
+ENDED_ROWS = "its data holds ended rows, which an untracked load would compare with"
+
 
 def kept_by(repository, identity, directives) -> str:
     """What keeps ``identity``'s data, as a person reads it."""
@@ -93,6 +104,29 @@ def kept_by(repository, identity, directives) -> str:
     return f"named in {directives.label(identity, NO_REBUILD)}"
 
 
+def dictionary_row(catalogue, identity):
+    """The ``_.TableDictionary`` row ``catalogue`` holds for ``identity``."""
+
+    from ..catalogue.claims import catalogue_columns
+    from ..catalogue.tables import TABLE_DICTIONARY
+
+    return _row_of(
+        catalogue.rows.get(identity.item, {}).get(TABLE_DICTIONARY.name, ()),
+        *catalogue_columns(identity),
+    )
+
+
+def _row_of(rows, schema, name):
+    return next(
+        (
+            row
+            for row in rows
+            if row.get("schema_name") == schema and row.get("object_name") == name
+        ),
+        None,
+    )
+
+
 def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
     """Refuse, before any work, a declared kind or Table shape its kept data
     cannot have.
@@ -101,23 +135,14 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
     changed. Each is installed as a Table or Folder, so its document must
     still declare one. Only a Table has a shape. Its primary key, Not null
     list and identity column, recorded in ``_.TableDictionary``, must be
-    unchanged, and it must track changes exactly where the record says it
-    does. A Table the catalogue holds no record of is not checked here.
+    unchanged, and a Table recorded as tracking changes must still declare
+    it: its kept data holds ended rows, which an untracked load would compare
+    with. A Table the catalogue holds no record of is not checked here.
     """
 
     from ..catalogue.claims import catalogue_columns
     from ..catalogue.projection import project_item_catalogue
     from ..catalogue.tables import TABLE_DICTIONARY
-
-    def row_of(rows, schema, name):
-        return next(
-            (
-                row
-                for row in rows
-                if row.get("schema_name") == schema and row.get("object_name") == name
-            ),
-            None,
-        )
 
     refused = []
     for identity in sorted(identities, key=str):
@@ -131,15 +156,12 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
             continue
         if source.kind != TABLE:
             continue
-        key = catalogue_columns(identity)
-        current = row_of(
-            catalogue.rows.get(identity.item, {}).get(TABLE_DICTIONARY.name, ()), *key
-        )
-        desired = row_of(
+        current = dictionary_row(catalogue, identity)
+        desired = _row_of(
             project_item_catalogue(
                 repository, item=identity.item, retained={identity}
             ).rows.get(TABLE_DICTIONARY.name, ()),
-            *key,
+            *catalogue_columns(identity),
         )
         if current is None or desired is None:
             continue
@@ -149,11 +171,8 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
             for column, described in _DICTIONARY_SHAPE
             if (current.get(column) or None) != (desired.get(column) or None)
         ]
-        tracked, tracks = (bool(row.get(_TRACK_CHANGES)) for row in (current, desired))
-        if tracked != tracks:
-            differences.append(
-                f"{TRACK_CHANGES} {str(tracked).lower()} becomes {str(tracks).lower()}"
-            )
+        if current.get(_TRACK_CHANGES) and not desired.get(_TRACK_CHANGES):
+            differences.append(f"{TRACK_CHANGES} true becomes false, and {ENDED_ROWS}")
         if differences:
             refused.append(
                 f"  {identity}, {kept_by(repository, identity, directives)}: "
@@ -166,6 +185,78 @@ def refuse_shape_changes(repository, catalogue, identities, directives) -> None:
             "changes their kind or physical shape and their data would be kept "
             f"under a definition it does not match:\n{lines}\n{REMEDY}."
         )
+
+
+def switched_on(repository, catalogue, identities) -> set:
+    """Those of ``identities`` that start tracking changes with their data kept.
+
+    A Table whose document declares ``Track changes: true`` and whose
+    ``_.TableDictionary`` row does not record it. ``identities`` are altered
+    with their data kept, and their documents changed.
+    """
+
+    found = set()
+    for identity in identities:
+        source = repository.source_documents.get(identity)
+        if getattr(source, "kind", None) != TABLE or not source.document.tracked:
+            continue
+        if not (dictionary_row(catalogue, identity) or {}).get(_TRACK_CHANGES):
+            found.add(identity)
+    return found
+
+
+def key_stage(repository, identities, *, item, target) -> PlannedStage | None:
+    """The key change of each Warehouse table that starts tracking changes.
+
+    One ``key_table`` action per Table among ``identities``
+    (:func:`warehouse_key_change`). Each waits for the plan's preparation,
+    and so for every shape check, and for the copy that brings a mirror in.
+    It provides the Table's object key, so the Table's load procedure, and
+    whatever else reads the table, waits for its key. It is physical work:
+    publication waits on it, so a failed key change certifies nothing and the
+    next Build plans it again. A Lakehouse Table has no key constraint.
+    """
+
+    from .dependencies import object_key
+
+    tables = sorted(
+        (identity for identity in identities if identity.item == item), key=str
+    )
+    if target.kind != "warehouse" or not tables:
+        return None
+    actions, payloads, provides, requires = [], {}, {}, {}
+    for identity in tables:
+        source = repository.source_documents[identity]
+        slug = _slug(identity)
+        content = warehouse_key_change(source.document).encode("utf-8")
+        filename = f"key-{slug}.sql"
+        action = InstallAction(
+            id=f"key-{slug}",
+            kind=KEY_TABLE,
+            resource_node_id=str(identity),
+            executor="tsql",
+            payload=filename,
+            payload_sha256=sha256_hex(content),
+            source_path=getattr(source, "relative_path", None),
+        )
+        actions.append(action)
+        payloads[filename] = content
+        provides[action.id] = (object_key(identity),)
+        requires[action.id] = (PREPARED, object_key(identity))
+    return PlannedStage(
+        phase=BUILD,
+        index=0,
+        slug="key-in-place",
+        description="key tables that start tracking changes",
+        payloads=payloads,
+        batches=(
+            BuildBatch(
+                id=f"key-{_slug(item)}", target_id=target.id, actions=tuple(actions)
+            ),
+        ),
+        provides=provides,
+        requires=requires,
+    )
 
 
 def verify_stage(repository, identities, *, item, target) -> PlannedStage | None:
@@ -356,6 +447,70 @@ begin
         exec sp_rename {literal(target)}, {literal(replaced_name)};
         exec sp_rename {literal(copy)}, {literal(document.object_id.object)};
         drop table {replaced};
+        {key}
+        commit transaction;
+    end try
+    begin catch
+        if @@trancount > 0 rollback transaction;
+        throw;
+    end catch;
+end;
+"""
+
+
+def warehouse_key_change(document) -> str:
+    """A T-SQL script that gives a Warehouse table the key its document declares.
+
+    It reads the table's key constraint and that key's columns from
+    ``sys.key_constraints`` and ``sys.index_columns`` and does nothing more
+    where they are the declared ones, in order, compared as the Warehouse's
+    own collation compares column names. Otherwise one transaction drops the
+    constraint, where the table has one, and adds the declared key. A table
+    copied in from a mirror's source has none. A failure anywhere rolls back
+    to the table as it was.
+    """
+
+    from ..declaration.tsql_ddl import (
+        _quote_multipart,
+        _quote_part,
+        _render_declared_pk,
+        key_columns,
+    )
+
+    literal = _tsql_literal
+    target = _quote_multipart(document.qualified)
+    declared = ", ".join(_quote_part(name) for name in key_columns(document))
+    key = _render_declared_pk(document, target).strip()
+    return f"""/* weaver generated key change. */
+set nocount on;
+
+declare @weaver_constraint sysname;
+declare @weaver_key nvarchar(max);
+declare @weaver_drop nvarchar(max);
+
+select @weaver_constraint = max(k.name),
+    @weaver_key = string_agg(convert(nvarchar(max), quotename(c.name)), N', ')
+        within group (order by ic.key_ordinal)
+from sys.key_constraints as k
+inner join sys.index_columns as ic
+    on ic.[object_id] = k.parent_object_id
+    and ic.index_id = k.unique_index_id
+inner join sys.columns as c
+    on c.[object_id] = ic.[object_id]
+    and c.column_id = ic.column_id
+where k.parent_object_id = object_id({literal(target)})
+    and k.[type] = 'PK';
+
+if coalesce(@weaver_key, N'') <> {literal(declared)}
+begin
+    begin try
+        begin transaction;
+        if @weaver_constraint is not null
+        begin
+            set @weaver_drop = {literal(f"alter table {target} drop constraint ")}
+                + quotename(@weaver_constraint) + N';';
+            exec sys.sp_executesql @weaver_drop;
+        end;
         {key}
         commit transaction;
     end try

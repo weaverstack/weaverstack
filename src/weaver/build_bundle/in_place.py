@@ -438,11 +438,19 @@ def shape_differences(wanted, installed, detail, declared=None) -> list[str]:
                 f"column {index + 1} is {have[0]} {have[1]} and would be "
                 f"{want[0]} {want[1]}"
             )
+    # Delta reports reader version 2 for a table-features protocol whose only
+    # reader feature is column mapping, which it does once a statement such as
+    # ALTER TABLE … CLUSTER BY adds a feature. That is the protocol a declared
+    # reader version 3 asks for.
+    features = int(detail.get("minWriterVersion") or 0) >= 7
     for key in ("minReaderVersion", "minWriterVersion"):
         asked = (declared or {}).get(key)
         have = detail.get(key)
-        if asked is not None and have is not None and int(have) < int(asked):
-            differences.append(f"Delta {key} is {have} and would be {asked}")
+        if asked is None or have is None or int(have) >= int(asked):
+            continue
+        if key == "minReaderVersion" and features and int(have) == 2:
+            continue
+        differences.append(f"Delta {key} is {have} and would be {asked}")
     return differences
 
 

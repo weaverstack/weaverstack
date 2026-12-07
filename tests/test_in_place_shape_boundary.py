@@ -71,6 +71,29 @@ def test_describe_stops_at_the_first_section():
             {"minReaderVersion": None, "minWriterVersion": None},
             [],
         ),
+        # Delta reports a table-features protocol whose only reader feature is
+        # column mapping as reader 2: what ALTER TABLE … CLUSTER BY leaves.
+        (
+            [("Id", "string"), ("Amount", "bigint")],
+            {"minReaderVersion": 2, "minWriterVersion": 7},
+            {"minReaderVersion": 3, "minWriterVersion": 7},
+            [],
+        ),
+        (
+            [("Id", "string"), ("Amount", "bigint")],
+            {"minReaderVersion": 2, "minWriterVersion": 5},
+            {"minReaderVersion": 3, "minWriterVersion": 7},
+            [
+                "Delta minReaderVersion is 2 and would be 3",
+                "Delta minWriterVersion is 5 and would be 7",
+            ],
+        ),
+        (
+            [("Id", "string"), ("Amount", "bigint")],
+            {"minReaderVersion": 1, "minWriterVersion": 7},
+            {"minReaderVersion": 3, "minWriterVersion": 7},
+            ["Delta minReaderVersion is 1 and would be 3"],
+        ),
     ],
     ids=[
         "same",
@@ -81,6 +104,9 @@ def test_describe_stops_at_the_first_section():
         "removed",
         "declared-protocol",
         "default-protocol-only",
+        "feature-protocol-reported-as-reader-2",
+        "legacy-protocol",
+        "feature-protocol-without-column-mapping",
     ],
 )
 def test_a_delta_shape_difference(installed, detail, declared, expected):

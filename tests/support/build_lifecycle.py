@@ -33,6 +33,7 @@ from weaver.catalogue.tables import (
     MIRROR,
     REGISTRY,
     SUCCEEDED,
+    TABLE_DICTIONARY,
     TEST_STATUS,
 )
 from weaver.catalogue.tables import table as catalogue_table
@@ -89,6 +90,8 @@ class Step:
     cli: dict | None = None
     #: The lines the Build reported, as a console prints them.
     reported: list[str] = field(default_factory=list)
+    #: The payload each executed action was handed.
+    payloads: dict[str, bytes | None] = field(default_factory=dict)
 
     @property
     def envelope(self) -> dict:
@@ -306,6 +309,7 @@ class Lifecycle:
 
             def execute(self, action, payload, context):
                 step.calls.append(action.id)
+                step.payloads[action.id] = payload
                 step.instant = context.build_datetime
                 if fail is not None and fail(action.id):
                     raise Failing(f"{action.id} failed")
@@ -471,6 +475,7 @@ class Lifecycle:
                     row["build_datetime"] = step.instant
         if "publish-registry" in succeeded:
             self._publish(step, certification)
+        self._record_clustering(step, succeeded)
         if any(a.startswith("deregister-mirrors") for a in succeeded):
             from .bundles import build_metadata
 
@@ -486,6 +491,32 @@ class Lifecycle:
                         for row in tables[MIRROR.name]
                         if _identity_text(row) not in built
                     ]
+
+    def _record_clustering(self, step: Step, succeeded) -> None:
+        """Each Table's ``Cluster by`` record, where its own write succeeded."""
+
+        declared = step.envelope.get("clustering", {}).get("in_place", {})
+        for _, _, action in step.plan.actions():
+            if not action.id.startswith("record-clustering-"):
+                continue
+            if action.id not in succeeded:
+                continue
+            identity = action.resource_node_id
+            for row in self.table_rows(TABLE_DICTIONARY.name):
+                if _identity_text(row) == identity:
+                    row["cluster_by"] = ", ".join(declared[identity]) or None
+
+    def clustering(self, identity: str) -> str | None:
+        """What ``_.TableDictionary`` records one Table as clustered by."""
+
+        return next(
+            (
+                row.get("cluster_by")
+                for row in self.table_rows(TABLE_DICTIONARY.name)
+                if _identity_text(row) == identity
+            ),
+            None,
+        )
 
     def _registry(self, keep) -> None:
         for tables in self.rows.values():
@@ -512,6 +543,11 @@ class Lifecycle:
         desired = desired_catalogue(
             repository, certifiable_identities(repository, targets), targets
         )
+        # Publication leaves these Tables' clustering as the catalogue holds it.
+        recorded = {
+            identity: self.clustering(identity)
+            for identity in step.envelope.get("clustering", {}).get("recorded", ())
+        }
         published = set(certification.get("publish_after_success", ()))
         removed = set(certification.get("remove_on_publication", ()))
         kept = certification.get("keep_build_datetime", {})
@@ -524,7 +560,12 @@ class Lifecycle:
             for table in PROJECTED_TABLES:
                 if table == REGISTRY:
                     continue
-                current[table.name] = [dict(row) for row in tables.get(table.name, ())]
+                current[table.name] = [
+                    {**row, "cluster_by": recorded[_identity_text(row)]}
+                    if table == TABLE_DICTIONARY and _identity_text(row) in recorded
+                    else dict(row)
+                    for row in tables.get(table.name, ())
+                ]
             for row in tables.get(REGISTRY.name, ()):
                 identity = _identity_text(row)
                 if identity in published:

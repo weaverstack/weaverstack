@@ -367,6 +367,12 @@ def generate_item_build_bundle(
         for identity in selection.date_kept_on_insert
         if identity in catalogue.registered
     }
+    from .clustering import cluster_stages, clustering_effects, plan_clustering
+
+    clustering = plan_clustering(
+        repository, catalogue, selection, documents=selected_documents
+    )
+    effects.extend(clustering_effects(clustering, target_by_item=target_by_item))
     publication = planned_publication(
         repository,
         certifiable_ids,
@@ -377,6 +383,7 @@ def generate_item_build_bundle(
         materialised=set(selection.deregistered),
         kept_dates=kept_dates,
         warn=warn,
+        recorded_clustering=clustering.recorded,
     )
     published = [
         render_runtime_state_reconciliation(
@@ -412,6 +419,15 @@ def generate_item_build_bundle(
             stage.declaring(requires=(previous,), provides=(catalogue_step_key(index),))
         )
         previous = catalogue_step_key(index)
+    stages.extend(
+        cluster_stages(
+            repository,
+            clustering,
+            target_by_item=target_by_item,
+            catalogue_target=catalogue_target,
+            after=None if previous == PHYSICAL_COMPLETE else previous,
+        )
+    )
 
     sequences, payloads, target_changes, required = enumerate_stages(
         narrow_endpoint_refreshes(stages),
@@ -443,10 +459,12 @@ def generate_item_build_bundle(
     table_shapes = {}
     import json
 
+    from .in_place import CLUSTER_TABLE
+
     for stage in stages:
         for batch in stage.batches:
             for action in batch.actions:
-                if action.executor == "spark_table":
+                if action.executor == "spark_table" and action.kind != CLUSTER_TABLE:
                     assert action.payload is not None
                     payload = json.loads(stage.payloads[action.payload])
                     table_shapes[action.id] = {
@@ -492,6 +510,9 @@ def generate_item_build_bundle(
                 ).items()
             },
             "table_shapes": table_shapes,
+            # Only where the Build clusters or carries a record, so a plan
+            # that does neither is the plan it always was.
+            **({"clustering": clustering.to_mapping()} if clustering.recorded else {}),
         },
         protected_scopes=tuple(
             PhysicalScope(source.id, "")

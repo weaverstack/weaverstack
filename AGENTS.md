@@ -748,7 +748,12 @@ reached, so an unchanged View or shortcut there is not recreated.
 each selected, installed Table's header with its recorded clustering, from
 catalogue rows already in memory. It reads nothing from the table, and where
 nothing differs the plan is the one the same documents make without the
-header. `tests/test_cluster_by_property_cycle.py` is this table, row for row.
+header. The header is read as its value (`WeaverDocument.cluster_by`): the
+columns it states, none where it is empty, and with no header the delete
+datetime of a Table that declares `Track changes: true`. So a tracked Table
+is created clustered by its default, a header removed from it deploys the
+default in place, and an emptied one removes its clustering.
+`tests/test_cluster_by_property_cycle.py` is this table, row for row.
 
 | Table | What Build does about `Cluster by` |
 |---|---|
@@ -793,14 +798,17 @@ catalogue step, before any physical work, so a failed Build cannot lose them.
 
 - `rebuild` and `no_rebuild` on the same object.
 - An object altered with its data kept whose document changed, when its
-  **declared** shape changes: a Table's primary key, Not null list or identity
-  column, from `_.TableDictionary` while planning (`refuse_shape_changes`);
+  **declared** shape changes: a Table's primary key, Not null list, identity
+  column or `Track changes`, from `_.TableDictionary` while planning
+  (`refuse_shape_changes`);
   its declared Delta columns, order, types and protocol minima,
   or its Warehouse `sys.columns` against its declared columns, in a check
   every other action waits on (`verify_stage`, `VERIFIED`). For a mirror the
   check reads its source, the copy that would be brought in. A shape Weaver
   has no record of, and a shape a query infers, are not checked (R6), nor is
-  partitioning, which a document cannot declare.
+  partitioning, which a document cannot declare. `Track changes` is refused
+  switched either way: the two loads compare with different rows of the
+  table, and a tracked Warehouse table has another key.
 - An object altered with its data kept whose document no longer declares a
   Table or Folder, such as a Table redeclared as a View: it is installed as
   one, so use `rebuild` (`refuse_shape_changes`). A mirror is what its
@@ -854,6 +862,7 @@ decisions to install. Keep a `no_impact` instruction or build selection in
 force until a Build with it has succeeded. The first load after a comparison change to a kept table
 re-signs every row; where that breaches the update stability gate, run that one load with
 `--ignore-stability-threshold`.
+On a tracked Table that load ends every current row and begins another.
 
 ## Archived Lakehouse installation
 
@@ -1230,6 +1239,47 @@ Enforceable as the corresponding code lands:
   read the table through a shortcut. A mirror's copy is clustered as its
   document declares: the Warehouse CTAS takes the clause, and a Delta copy,
   created from its source's statement, is aligned before its rows arrive.
+- **A tracked Table keeps the rows its loads replace and remove.**
+  `Track changes: true` on a Table with a primary key, on either engine, is
+  one boolean (`WeaverDocument.tracked`, `LoadContract.tracked`) that every
+  load and Build site reads. It is refused without a `Primary key` and with
+  `Has load procedure: false`. A row whose delete datetime is the live
+  instant is a current row; any other is an ended row. Classification is the
+  untracked load's, against the current rows only, so every comparison with
+  the target filters to them: change detection, a delete claim and its
+  narrowing, merge uniqueness and the stability count
+  (`runtime.table_load._compared`; `load/tracked_body.sql`). Only the write
+  differs. At the load's one instant a changed or removed key's current row
+  is ended and a changed or new key's row begins. A changed key's new row
+  carries the insert datetime of the row it replaces; a new key takes the
+  load's instant, a key returning after its removal included. The write is
+  one commit, a single `MERGE` on a Lakehouse (`_apply_tracked_changes`) and
+  one transaction on a Warehouse, made after every gate has settled, so a
+  refused or failed load leaves the table as it was and an unchanged load
+  writes nothing. Statistics count keys: inserted, changed and removed. The
+  stability thresholds judge those counts against the current rows. The
+  tracked load is a body of its own on the Warehouse and a branch of its own
+  on the Lakehouse, and what an untracked Table renders is pinned byte for
+  byte (`tests/test_track_changes_untracked_invariant.py`): a change to the
+  tracked load that moved it would redeploy every installed procedure.
+
+  A tracked Warehouse table's key is its primary key with
+  `[Row update datetime]` (`tsql_ddl.key_columns`), at creation and where a
+  cluster swap adds the key again. `_.TableDictionary.[Track changes]`
+  records true, and null otherwise; it is a nullable introduced column, as
+  `Cluster by` is. The header is definition, so changing it rebuilds the
+  Table by the ordinary rule, and on a Table whose data is kept the Build is
+  refused (Build selection).
+
+  Ended rows are transient. A reload deletes every row before it loads and
+  a rebuild drops the table, so each loses them. An incremental consumer
+  reads what the table wrote and ended since the consumer's own bookmark,
+  and is reloaded with its source. A reader sees every row unless it
+  filters: a raw read, a View, a shortcut, a semantic model, and a mirror,
+  borrowed or copied in. `Table.dataframe(is_current=True)` and the shortcut
+  reader's `dataframe(is_current=True)` return the current rows, which are
+  every row of an untracked table. `tests/support/track_changes_journey.py`
+  holds both engines to this in Fabric, from both positions.
 - **Semantic models compile without a catalogue.** With no catalogue, Build
   accepts only SemanticModel items, deploys every selected model and verifies
   readback on the model; Load refreshes the named models and records nothing.

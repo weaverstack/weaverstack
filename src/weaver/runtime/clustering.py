@@ -1,8 +1,9 @@
 """Make a Lakehouse Table's clustering match its ``_.KeyDictionary`` row.
 
-A load does this before it reads or writes. The catalogue the load runs
-against holds the row; ``DESCRIBE DETAIL`` says what the Table is clustered by
-now. A Table with no ``Cluster by`` row is not read at all.
+A load does this before it reads, and a reload after it empties the Table.
+The catalogue the load runs against holds the row; ``DESCRIBE DETAIL`` says
+what the Table is clustered by now. A Table with no ``Cluster by`` row is not
+read at all.
 """
 
 from __future__ import annotations

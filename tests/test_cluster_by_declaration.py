@@ -108,6 +108,21 @@ def test_a_malformed_header_is_refused_when_the_document_is_parsed(value, messag
 
 
 @weaver_test()
+@pytest.mark.parametrize(
+    "language, value",
+    [
+        (SQL, "Row delete datetime, row_delete_datetime"),
+        (SPARK_SQL, "Row delete datetime, row_delete_datetime"),
+        (SPARK_SQL, "row_delete_datetime, Row_Delete_Datetime"),
+        (SPARK_SQL, "Row signature, row_signature"),
+    ],
+)
+def test_a_weaver_column_named_in_both_spellings_is_a_repeat(language, value):
+    with pytest.raises(MetadataError, match="Cluster by must not repeat columns"):
+        _document(f"Cluster by: {value}\n", language=language)
+
+
+@weaver_test()
 def test_four_columns_are_accepted():
     schema = WAREHOUSE_SCHEMA + "  A: int\n"
     document = _document("Cluster by: OrderId, OrderDate, Region, A\n", schema=schema)
@@ -125,6 +140,9 @@ def test_four_columns_are_accepted():
         (SPARK_SQL, "boolean"),
         (SPARK_SQL, "BINARY"),
         (SPARK_SQL, "variant"),
+        (SPARK_SQL, "array<int>"),
+        (SPARK_SQL, "map<string, int>"),
+        (SPARK_SQL, "struct<code:string>"),
     ],
 )
 def test_a_type_the_engine_cannot_cluster_is_refused(language, type_):
@@ -162,8 +180,9 @@ def test_a_table_with_no_key_has_no_row_signature_to_cluster_by():
         ("datetime2(6)", True, True),
         ("varchar(8000)", True, True),
         ("VARBINARY(max)", True, False),
-        ("array<int>", False, True),
-        ("struct<a:boolean>", False, True),
+        ("array<int>", False, False),
+        ("struct<a:boolean>", False, False),
+        ("Map<string, int>", False, False),
         ("timestamp_ntz", False, True),
         ("Boolean", False, False),
     ],

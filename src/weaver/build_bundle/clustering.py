@@ -29,12 +29,13 @@ def clustering_effects(
 
     ``documents`` are the selected items' documents. A Table the Build creates
     or rebuilds is created clustered, and a mirror that stays borrowed is
-    never loaded, so neither is named. A document with no ``Cluster by``
-    header publishes no row and leaves the Table as it is. A Table with no
-    row yet is taken as not clustered.
+    never loaded, so neither is named. A mirror the Build copies in keeps its
+    data, clustered as its source is, so it is named like a kept Table. A
+    document with no ``Cluster by`` header publishes no row and leaves the
+    Table as it is. A Table with no row yet is taken as not clustered.
     """
 
-    created = set(selection.selected_for_build) - set(selection.kept)
+    created = set(selection.selected_for_build) - set(selection.kept_data)
     borrowed = set(catalogue.mirrors) - set(selection.deregistered)
     effects = []
     for identity in sorted(documents, key=str):

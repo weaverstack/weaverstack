@@ -23,7 +23,9 @@ changes it. Each row below is one row of that rule, on each engine:
                                                  said
     A mirror copied in                           a Warehouse copy is created
                                                  clustered as the catalogue's
-                                                 row says, not the document
+                                                 row says, not the document;
+                                                 the dry run says what its
+                                                 next load will do
     Nothing about clustering differs             no action, nothing said
 
 Every row drives the public ``weaver.build`` over one settled estate, through
@@ -763,6 +765,36 @@ def test_a_lakehouse_mirror_copied_in_carries_no_clustering(life):
     assert life.content(table.target, "tables", table.qualified) == "copied"
     assert published(step, table) == [CLUSTERED]
     assert clustering(life, table) == CLUSTERED
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("declared", [CLUSTERED, OTHER])
+def test_the_dry_run_says_what_a_mirror_copied_in_does_at_its_next_load(
+    life, engine, declared
+):
+    """A copy keeps its data, clustered as its source is, until its next load."""
+
+    from weaver.dry_run import UPDATED
+
+    table = GUARD[engine]
+    mirrored(life, table, source=OTHER)
+    life.edit(table.path, table.write(edited=True, cluster_by=declared))
+
+    preview = life.build(dry_run=True)
+
+    assert preview.error is None and not preview.calls, preview.error
+    next_load = {
+        effect.name: (effect.consequence, effect.kind, effect.detail)
+        for effect in preview.result.preview.effects
+        if "at its next load" in effect.detail
+    }
+    expected = (
+        {table.qualified: (UPDATED, "table", NEXT_LOAD[engine][declared])}
+        if declared != OTHER
+        else {}
+    )
+    assert next_load == expected
 
 
 # --- a bundle ---------------------------------------------------------------------------

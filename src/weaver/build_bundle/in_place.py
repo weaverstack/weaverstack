@@ -28,7 +28,10 @@ compare something declared, before any work:
 The catalogue's own tables that only a Build writes are the exception
 (:func:`reshaped`): their check brings the table to its document, because a
 newer Weaver's column must reach a catalogue that holds every installation's
-rows. That check waits for every check that only compares.
+rows. That check waits for every check that only compares, and the planning
+comparison of key and Not null list does not apply to them. A legacy
+``_.Installation`` is not checked at all: its own upgrade step replaces it
+(:func:`replaced_by_upgrade`).
 
 A shape Weaver has no record of, and a shape a query infers, are not checked:
 whoever keeps the object's data carries the risk, which surfaces at column
@@ -356,6 +359,25 @@ def reshaped(identity) -> bool:
         identity.item == BUILTIN_ITEM
         and identity.object_id.schema == CATALOGUE_SCHEMA
         and identity.object_id.object in {table.name for table in DICTIONARY_TABLES}
+    )
+
+
+def replaced_by_upgrade(identity, catalogue) -> bool:
+    """Whether ``upgrade-catalogue`` replaces this catalogue table itself.
+
+    A legacy ``_.Installation`` is rebuilt with its identity columns by its
+    own upgrade step, which waits for every check, so a check of the table
+    would refuse the very shape that step upgrades.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+    from ..catalogue.tables import CATALOGUE_SCHEMA, INSTALLATION
+
+    return (
+        catalogue.installation_upgrade is not None
+        and identity.item == BUILTIN_ITEM
+        and identity.object_id.schema == CATALOGUE_SCHEMA
+        and identity.object_id.object == INSTALLATION.name
     )
 
 

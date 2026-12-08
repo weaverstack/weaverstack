@@ -196,9 +196,27 @@ def generate_item_build_bundle(
     # Those of them that start tracking changes, which their kept rows allow.
     tracking: set = set()
     if checked:
-        from .in_place import refuse_shape_changes, switched_on
+        from .in_place import (
+            refuse_shape_changes,
+            replaced_by_upgrade,
+            reshaped,
+            switched_on,
+        )
 
-        refuse_shape_changes(repository, catalogue, checked, selection.directives)
+        # The catalogue brings its own tables to their documents: a legacy
+        # ``_.Installation`` in ``upgrade-catalogue``, a table only a Build
+        # writes in its check.
+        checked = {
+            identity
+            for identity in checked
+            if not replaced_by_upgrade(identity, catalogue)
+        }
+        refuse_shape_changes(
+            repository,
+            catalogue,
+            {identity for identity in checked if not reshaped(identity)},
+            selection.directives,
+        )
         tracking = switched_on(repository, catalogue, checked)
 
     if catalogue_binding is None:

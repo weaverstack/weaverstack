@@ -861,7 +861,10 @@ null in each item's rows until that item is next built. `_.Registry`, `_.Install
 runtime tables are compared and never copied: the first two record what is
 installed, and a load or test may be writing the others. A column for one of
 them is its own step in `upgrade-catalogue`, as `_.Installation`'s identity
-columns are. The copy replaces the table's OneLake folder, which OneLake
+columns are, and a table that step replaces is not checked
+(`replaced_by_upgrade`): the check would refuse the shape the step upgrades.
+The planning comparison of key and Not null list is for a user's Table and
+skips the reshaped tables. The copy replaces the table's OneLake folder, which OneLake
 publishes again some 27 s later. A `select *` view over the table reads by
 position until it is rewritten; the Build that reshapes a table rewrites the
 `_` views of the Warehouses it builds, and no later Build does.

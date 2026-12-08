@@ -188,6 +188,9 @@ _ADDED_SINCE = {
     "FolderDictionary": ("Reject percentage threshold", "Fault tolerance"),
 }
 
+#: The identity columns 0.10.0 added to ``_.Installation``.
+_INSTALLATION_IDENTITY = ("Workspace name", "Workspace GUID", "Target item GUID")
+
 
 @pytest.mark.slow
 @weaver_test(remote=True, resources={"rest", "tds"})
@@ -197,9 +200,11 @@ def test_a_build_brings_an_older_catalogues_dictionaries_to_their_documents(
     """Bootstrap, take the newer columns away, build again, read once.
 
     An installation older than this Weaver holds ``_.TableDictionary`` and
-    ``_.FolderDictionary`` without the columns added since, certified under
-    the documents that declared them so. The Build that catches it up copies
-    each table into its declared shape in its check, before anything else:
+    ``_.FolderDictionary`` without the columns added since, and one as old as
+    0.9.0 holds ``_.Installation`` without its identity columns, each
+    certified under the document that declared it so. The Build that catches
+    it up copies each dictionary into its declared shape in its check, before
+    anything else, and replaces ``_.Installation`` in its own upgrade step:
     the columns arrive where the document declares them, a column the
     document no longer declares goes, and every row, its audit values and
     the key constraint stay.
@@ -216,13 +221,14 @@ def test_a_build_brings_an_older_catalogues_dictionaries_to_their_documents(
         "if schema_id(N'_') is null exec('create schema [_]');"
     )
     tables = ", ".join(f"N'{table}'" for table in _ADDED_SINCE)
+    older_tables = f"{tables}, N'Installation'"
 
     def held():
         sets = warehouse.executor.query_result_sets(
             "select object_name(c.[object_id]) as table_name, c.name "
             "from sys.columns as c "
             f"where object_schema_name(c.[object_id]) = N'_' "
-            f"and object_name(c.[object_id]) in ({tables}) "
+            f"and object_name(c.[object_id]) in ({older_tables}) "
             "order by c.[object_id], c.column_id; "
             "select [Item type], [Item name], [Schema name], [Object name], "
             "[Signature], convert(varchar(40), [Row insert datetime], 126) as inserted "
@@ -232,19 +238,35 @@ def test_a_build_brings_an_older_catalogues_dictionaries_to_their_documents(
             "from sys.key_constraints as k "
             f"where object_name(k.parent_object_id) in ({tables}); "
             "select name from sys.tables where schema_name(schema_id) = N'_' "
-            "and (name like N'weaver[_]shape[_]%' or name like N'weaver[_]replaced[_]%');"
+            "and (name like N'weaver[_]shape[_]%' or name like N'weaver[_]replaced[_]%'); "
+            "select * from [_].[Installation];"
         )
         columns: dict[str, list[str]] = {}
         for row in sets[0]:
             columns.setdefault(row["table_name"], []).append(row["name"])
         rows = {tuple(row.values()) for row in sets[1]}
         keys = {(row["table_name"], row["name"]) for row in sets[3]}
-        return columns, rows, int(sets[2][0]["folders"]), keys, list(sets[4])
+        installed = {
+            (row["Item type"], row["Item name"]): {
+                column: row.get(column)
+                for column in ("Target name", *_INSTALLATION_IDENTITY)
+            }
+            for row in sets[5]
+        }
+        return (
+            columns,
+            rows,
+            int(sets[2][0]["folders"]),
+            keys,
+            list(sets[4]),
+            installed,
+        )
 
     first = _built(own_catalogue, estate.path, target)
     assert first.status == "succeeded", _failures(first)
-    declared, rows, folders, keys, _ = held()
+    declared, rows, folders, keys, _, installed = held()
     assert rows
+    assert all(row["Target item GUID"] for row in installed.values())
     assert keys == {(table, f"PK_{table}") for table in _ADDED_SINCE}
 
     # Older than this Weaver: without the columns, and certified under other
@@ -257,14 +279,20 @@ def test_a_build_brings_an_older_catalogues_dictionaries_to_their_documents(
         )
         # And with a column this Weaver no longer declares.
         + "\nalter table [_].[FolderDictionary] add [Retired] varchar(10) null;"
+        # As 0.9.0 left it: ``_.Installation`` before its identity columns.
+        + "".join(
+            f"\nalter table [_].[Installation] drop column [{column}];"
+            for column in _INSTALLATION_IDENTITY
+        )
         + "\nupdate [_].[Registry] set [Signature] = N'older' "
         "where [Item type] = N'Warehouse' and [Item name] = N'_weaver' "
-        f"and [Schema name] = N'_' and [Object name] in ({tables});"
+        f"and [Schema name] = N'_' and [Object name] in ({older_tables});"
     )
     older = held()[0]
     for table, columns in _ADDED_SINCE.items():
         assert not set(columns) & set(older[table])
     assert "Retired" in older["FolderDictionary"]
+    assert not set(_INSTALLATION_IDENTITY) & set(older["Installation"])
 
     second = _built(own_catalogue, estate.path, target)
     assert second.status == "succeeded", _failures(second)
@@ -277,6 +305,9 @@ def test_a_build_brings_an_older_catalogues_dictionaries_to_their_documents(
     assert upgraded[2] == folders
     assert upgraded[3] == keys
     assert upgraded[4] == []
+    # ``_.Installation`` is replaced by its own step, with each target
+    # resolved again to the workspace and item it was installed to.
+    assert upgraded[5] == installed
 
     third = _built(own_catalogue, estate.path, target)
     assert third.status == "succeeded", _failures(third)

@@ -203,6 +203,59 @@ def test_registry_and_installation_are_compared_and_never_copied(life):
 
 
 @weaver_test()
+def test_a_legacy_installation_table_is_upgraded_without_a_check(life, monkeypatch):
+    """A catalogue from before ``_.Installation`` held its identity columns."""
+
+    written_by_an_older_weaver(life, INSTALLATION)
+    rows = [dict(row) for row in life.table_rows(INSTALLATION.name)]
+    identity_columns = {"Workspace name", "Workspace GUID", "Target item GUID"}
+    legacy = {
+        "columns": {
+            column.public_name: "NO" if column.not_null else "YES"
+            for column in INSTALLATION.columns
+            if column.public_name not in identity_columns
+        },
+        "rows": rows,
+        "resolved": rows,
+    }
+    read = life.catalogue
+
+    def older():
+        catalogue = read()
+        catalogue.installation_upgrade = legacy
+        return catalogue
+
+    monkeypatch.setattr(life, "catalogue", older)
+
+    step = life.build()
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    planned = actions(step)
+    # Its own step replaces the table, so no check stands in front of it.
+    assert check(INSTALLATION) not in planned
+    upgrade = step.payloads["upgrade-catalogue"].decode()
+    assert "[_].[Installation_identity_stage]" in upgrade
+
+
+@weaver_test()
+def test_a_dictionarys_changed_key_or_not_null_list_is_not_refused(life):
+    """The planning refusal is for a user's Table; the copy carries these."""
+
+    written_by_an_older_weaver(life, TABLE_DICTIONARY)
+    recorded = next(
+        row
+        for row in life.table_rows(TABLE_DICTIONARY.name)
+        if (row["item_name"], row["object_name"]) == ("_weaver", TABLE_DICTIONARY.name)
+    )
+    recorded["not_null_columns"] = "Retired"
+
+    step = life.build()
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert check(TABLE_DICTIONARY) in actions(step)
+
+
+@weaver_test()
 def test_an_unchanged_catalogue_is_not_checked(life):
     assert not work(life.build())
 

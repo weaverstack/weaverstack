@@ -62,6 +62,27 @@ def test_an_audit_column_is_named_in_either_spelling(language, written, physical
 
 
 @weaver_test()
+@pytest.mark.parametrize(
+    "header, declares, columns",
+    [
+        ("", False, ()),
+        ("Cluster by:\n", True, ()),
+        ("Cluster by: OrderDate\n", True, ("OrderDate",)),
+    ],
+    ids=["no header", "an empty header", "a column"],
+)
+def test_an_empty_header_is_a_statement_and_no_header_is_silence(
+    header, declares, columns
+):
+    """Silence says nothing about an installed table; an empty header says
+    it is not clustered."""
+
+    document = _document(header)
+    assert document.declares_cluster_by is declares
+    assert document.cluster_by == columns
+
+
+@weaver_test()
 def test_the_identity_column_may_be_named():
     document = _document("Identity: OrderKey\nCluster by: OrderKey\n")
     assert document.cluster_by == ("OrderKey",)
@@ -75,7 +96,6 @@ def test_the_identity_column_may_be_named():
         ("[]", "must be comma-separated text, not a YAML list"),
         ("OrderDate, OrderDate", "must not repeat columns"),
         ("OrderDate,", "must not contain empty column names"),
-        ("", "names no column"),
         ("true", "must be comma-separated text"),
         ("OrderId, OrderDate, Region, A, B", "names 5 columns"),
         ("Missing", "not in Schema: Missing"),

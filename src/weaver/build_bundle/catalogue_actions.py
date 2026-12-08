@@ -450,30 +450,22 @@ def planned_publication(
     materialised=(),
     kept_dates=None,
     warn=None,
-    recorded_clustering=(),
 ):
     """Share the catalogue row decisions between rendering and presentation.
 
     ``kept_dates`` maps each dropped object whose change goes no further to
     the build datetime its Registry row is inserted with again.
-    ``recorded_clustering`` are the Tables whose ``Cluster by`` record stays
-    as ``current`` holds it (:mod:`weaver.build_bundle.clustering`).
     """
     from ..catalogue.claims import catalogue_columns
-    from .clustering import with_recorded_clustering
     from .semantic import publication_catalogues
 
-    desired = with_recorded_clustering(
-        desired_catalogue(
-            repository,
-            selected_ids,
-            target_by_item,
-            current=current,
-            materialised=materialised,
-            warn=warn,
-        ),
-        current,
-        recorded_clustering,
+    desired = desired_catalogue(
+        repository,
+        selected_ids,
+        target_by_item,
+        current=current,
+        materialised=materialised,
+        warn=warn,
     )
     current, desired = publication_catalogues(
         current or Catalogue(rows={}), desired, selected_models

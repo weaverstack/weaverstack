@@ -35,7 +35,6 @@ from weaver.catalogue.tables import (
     SEMANTIC_MODEL_TABLE,
     SEMANTIC_MODEL_TEST,
     SEMANTIC_TABLES,
-    TABLE_DICTIONARY,
 )
 from weaver.errors import CatalogueStateError, CommandError, InstallationIdentityError
 
@@ -80,22 +79,19 @@ def test_tables_a_released_catalogue_predates_start_empty():
 
 
 @weaver_test()
-@pytest.mark.parametrize(
-    "table, predated, held",
-    [
-        (SEMANTIC_MODEL_TABLE, "Table ordinal", "Table name"),
-        (TABLE_DICTIONARY, "Cluster by", "Primary key"),
-    ],
-)
-def test_a_nullable_column_the_source_predates_is_left_null(table, predated, held):
+def test_a_nullable_column_the_source_predates_is_left_null():
     tables = _with(
-        current(), table.name, (c for c in current()[table.name] if c != predated)
+        current(),
+        SEMANTIC_MODEL_TABLE.name,
+        (c for c in current()[SEMANTIC_MODEL_TABLE.name] if c != "Table ordinal"),
     )
-    columns = _fork(tables).columns[table.name]
+    columns = _fork(tables).columns[SEMANTIC_MODEL_TABLE.name]
 
-    statement = copy_statement(table, source_catalogue="Weaver", columns=columns)
-    assert f"[{predated}]" not in statement
-    assert f"[{held}]" in statement
+    statement = copy_statement(
+        SEMANTIC_MODEL_TABLE, source_catalogue="Weaver", columns=columns
+    )
+    assert "[Table ordinal]" not in statement
+    assert "[Table name]" in statement
 
 
 @weaver_test()

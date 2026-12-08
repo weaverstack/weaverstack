@@ -143,7 +143,6 @@ PUBLIC_SCHEMA: dict[str, tuple[str, ...]] = {
         "Primary key",
         "Not null columns",
         "Identity column",
-        "Cluster by",
         "Comparison columns",
         "Comparison exclusions",
         "Is incremental",
@@ -614,7 +613,11 @@ def test_edge_kind_vocabulary_is_frozen():
 
 @weaver_test()
 def test_key_type_vocabulary_is_frozen():
-    assert KEY_TYPE_VOCABULARY == {"primary_key": "Primary key", "unique": "Unique"}
+    assert KEY_TYPE_VOCABULARY == {
+        "primary_key": "Primary key",
+        "unique": "Unique",
+        "cluster_by": "Cluster by",
+    }
 
 
 @weaver_test()

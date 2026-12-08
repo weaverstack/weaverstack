@@ -6,7 +6,8 @@ Only describe and create reach Spark; shape inference reads no data rows.
 
 A Table whose document names ``Cluster by`` is clustered by Spark SQL once it
 exists, whichever route created it: neither route writes clustering into the
-Delta log itself.
+Delta log itself. An installed Table is clustered by its load
+(:mod:`weaver.runtime.clustering`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ from typing import Any
 from ...declaration.clustering import (
     clusterable,
     delta_cluster_statements,
-    delta_clustering,
     unclusterable_message,
 )
 from ...declaration.columns import validate_build_columns
@@ -29,7 +29,7 @@ from ...declaration.metadata import (
 )
 from ...delta_protocol import ProtocolOptions
 from ...errors import InstallError
-from ..in_place import CLUSTER_TABLE, VERIFY_TABLE
+from ..in_place import VERIFY_TABLE
 from ..models import InstallAction
 from .base import InstallationContext
 
@@ -38,54 +38,6 @@ _AUDIT_NAMES = {audit_column_name(logical, PYTHON).lower() for logical in AUDIT_
 
 # A keyed load writes this internal column, so inferred output cannot also own it.
 _SIGNATURE_NAME = signature_column_name(PYTHON).lower()
-
-
-def deploy_delta_clustering(run, table: str, cluster_by, *, optimise: bool) -> dict:
-    """Cluster the Delta Table ``table`` as its document declares, where it is not.
-
-    ``run`` executes one Spark SQL statement and returns its rows. One
-    ``DESCRIBE DETAIL`` decides: a Table already clustered by ``cluster_by``,
-    in that order, is left as it is. Otherwise the clustering is set or
-    removed, and with ``optimise`` a newly clustered Table is rewritten into
-    its layout: ``OPTIMIZE``, or ``OPTIMIZE … FULL`` where it was clustered by
-    other columns, which a plain ``OPTIMIZE`` leaves in their old layout.
-    Removing clustering rewrites nothing.
-    """
-
-    from ..in_place import describe_shape
-
-    wanted = tuple(cluster_by)
-    detail = run(f"DESCRIBE DETAIL {table}")
-    current = delta_clustering(dict(detail[0]) if detail else {})
-    if current == wanted:
-        return {"cluster_by": list(wanted), "clustering_changed": False}
-    columns = describe_shape(run(f"DESCRIBE TABLE {table}")) if wanted else []
-    types = dict(columns)
-    missing = [name for name in wanted if name not in types]
-    if missing:
-        raise InstallError(
-            f"{table}: Cluster by names column(s) the table does not have: "
-            f"{', '.join(missing)}. Name its own columns in Cluster by"
-        )
-    for name in wanted:
-        if not clusterable(types[name], warehouse=False):
-            raise InstallError(
-                f"{table}: {unclusterable_message(name, types[name], warehouse=False)}"
-            )
-    for statement in delta_cluster_statements(
-        table, wanted, columns, clustered=bool(current)
-    ):
-        run(statement)
-    optimised = None
-    if optimise and wanted:
-        optimised = "OPTIMIZE FULL" if current else "OPTIMIZE"
-        run(f"OPTIMIZE {table} FULL" if current else f"OPTIMIZE {table}")
-    return {
-        "cluster_by": list(wanted),
-        "clustering_changed": True,
-        "clustered_before": list(current),
-        "optimised": optimised,
-    }
 
 
 class SparkTableExecutor:
@@ -97,8 +49,6 @@ class SparkTableExecutor:
         payload: bytes | None,
         context: InstallationContext,
     ) -> dict[str, Any] | None:
-        if action.kind == CLUSTER_TABLE:
-            return self._cluster_in_place(action, payload, context)
         specification, details = self.prepare(action, payload, context)
         qualified, physical, identity_name, column_mapping, *policy = specification
         if action.kind == VERIFY_TABLE:
@@ -139,33 +89,6 @@ class SparkTableExecutor:
                 exact_case=True,
             )
         return details
-
-    def _cluster_in_place(self, action, payload, context) -> dict[str, Any]:
-        """Deploy the declared clustering to a Table that keeps its data.
-
-        The comparison is made here, against the installed Table, so a Table
-        already clustered as declared costs one read.
-        """
-
-        if payload is None:
-            raise InstallError(f"spark_table action {action.id!r} has no payload")
-        if context.spark_sql_batch is None:
-            raise InstallError(
-                f"spark_table action {action.id!r} cannot read the clustering of "
-                "its table: this context offers no Spark SQL capability"
-            )
-        instruction = json.loads(payload.decode("utf-8"))
-        qualified = instruction["object"]
-
-        def run(statement):
-            return context.spark_sql_batch([statement], exact_case=True)
-
-        return {
-            "object": qualified,
-            **deploy_delta_clustering(
-                run, qualified, instruction["cluster_by"], optimise=True
-            ),
-        }
 
     def prepare(
         self,

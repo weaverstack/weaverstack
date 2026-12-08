@@ -510,9 +510,13 @@ class WeaverDocument:
     raw: dict[str, Any] = field(default_factory=dict)
     declared_delta_min_reader_version: int | None = None
     declared_delta_min_writer_version: int | None = None
-    #: The ``Cluster by`` header as written, empty when absent. See
-    #: :attr:`cluster_by`.
+    #: The ``Cluster by`` header as written. Empty when the header is absent,
+    #: and when it is written with no column. See :attr:`cluster_by`.
     declared_cluster_by: tuple[str, ...] = ()
+    #: True when the document wrote a ``Cluster by`` header at all. An empty
+    #: header says the table is not clustered, where an absent one says
+    #: nothing about an installed table's clustering.
+    declares_cluster_by: bool = False
     #: A DAX Test's expected side: a logical Warehouse or Lakehouse and the
     #: query run there.
     expected_source: str | None = None
@@ -536,9 +540,9 @@ class WeaverDocument:
     def cluster_by(self) -> tuple[str, ...]:
         """The table's clustering columns, by their physical names.
 
-        Empty for an unclustered table, which has no header. A Weaver column
-        is named in either spelling and resolves to the one this table's
-        engine stores.
+        Empty where the header names no column or is absent: a table Build
+        creates is then not clustered. A Weaver column is named in either
+        spelling and resolves to the one this table's engine stores.
         """
 
         return tuple(
@@ -889,6 +893,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
             loaded, "Delta minWriterVersion", maximum=7
         ),
         declared_cluster_by=cluster_by,
+        declares_cluster_by=CLUSTER_BY in loaded,
     )
 
 
@@ -1467,16 +1472,18 @@ def _parse_delta_minimum(raw: dict[str, Any], key: str, *, maximum: int) -> int 
 
 
 def _parse_cluster_by(raw: dict[str, Any]) -> tuple[str, ...]:
-    """Up to four columns to cluster by; empty when the header is absent."""
+    """Up to four columns to cluster by.
+
+    Empty when the header is absent, and when it is written with no column,
+    which says the table is not clustered.
+    """
 
     if CLUSTER_BY not in raw:
         return ()
-    columns = _parse_column_set(raw[CLUSTER_BY], CLUSTER_BY)
-    if not columns:
-        raise MetadataError(
-            f"{CLUSTER_BY} names no column. Name up to {MAX_CLUSTER_COLUMNS} "
-            "columns, or remove the header for a table that is not clustered"
-        )
+    value = raw[CLUSTER_BY]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ()
+    columns = _parse_column_set(value, CLUSTER_BY)
     if len(columns) > MAX_CLUSTER_COLUMNS:
         raise MetadataError(
             f"{CLUSTER_BY} names {len(columns)} columns, and a table is "

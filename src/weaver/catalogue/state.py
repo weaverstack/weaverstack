@@ -35,6 +35,8 @@ from .tables import (
     CURRENT_STATE_TABLES,
     FOLDER_DICTIONARY,
     INSTALLATION,
+    KEY_CLUSTER,
+    KEY_DICTIONARY,
     LINEAGE_TABLES,
     LOAD_STATUS,
     MIRROR,
@@ -215,6 +217,23 @@ class Catalogue:
             if all(row.get(name) == value for name, value in wanted.items()):
                 return _aware(row.get("bookmark_datetime")) or BOOKMARK_SENTINEL
         return BOOKMARK_SENTINEL
+
+    def clustering(self, identity: WeaverDocumentId) -> tuple[str, ...] | None:
+        """The columns ``_.KeyDictionary`` says a Table is clustered by.
+
+        ``None`` where it holds no ``Cluster by`` row for the Table, which
+        says nothing about its clustering. An empty tuple is a row that says
+        the Table is not clustered.
+        """
+
+        from .claims import bookmark_row
+
+        wanted = {**bookmark_row(identity), "key_type": KEY_CLUSTER}
+        for row in self.table_rows(KEY_DICTIONARY):
+            if all(row.get(name) == value for name, value in wanted.items()):
+                listed = str(row.get("column_set") or "")
+                return tuple(name for name in listed.split(", ") if name)
+        return None
 
     def installed_object(
         self,
@@ -668,7 +687,6 @@ INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
         SEMANTIC_MODEL_TABLE.name: frozenset({"Table ordinal"}),
         TABLE_DICTIONARY.name: frozenset(
             {
-                "Cluster by",
                 "Comparison exclusions",
                 "Delete percentage threshold",
                 "Update percentage threshold",

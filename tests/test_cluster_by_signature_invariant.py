@@ -13,6 +13,7 @@ import pytest
 from support.weaver_test import weaver_test
 
 from weaver.catalogue.projection import project_item_catalogue
+from weaver.catalogue.tables import KEY_CLUSTER, KEY_DICTIONARY
 from weaver.declaration import parse_item_repository
 from weaver.declaration.model import LAKEHOUSE, WAREHOUSE, WeaverItemId
 from weaver.declaration.source import content_hash, read_source_document
@@ -236,15 +237,21 @@ def _signatures(repository, item):
             for artefact in runtime_artefacts(repository)
             if artefact.identity.item == item
         },
+        # The clustering is one KeyDictionary row of its own, and every other
+        # row is as it is without the header.
         "catalogue": {
             table: sorted(
-                (str(sorted(row.items(), key=str)))
-                for row in (
-                    {k: v for k, v in row.items() if k != "cluster_by"} for row in rows
-                )
+                str(sorted(row.items(), key=str))
+                for row in rows
+                if row.get("key_type") != KEY_CLUSTER
             )
             for table, rows in projection.rows.items()
         },
+        "clustering": sorted(
+            row["signature"]
+            for row in projection.rows[KEY_DICTIONARY.name]
+            if row.get("key_type") == KEY_CLUSTER
+        ),
     }
 
 
@@ -255,7 +262,12 @@ def test_every_signature_an_item_carries_ignores_the_header(case, tmp_path):
     clustered, _item = _repository(tmp_path / "clustered", case, HEADER)
     signed = _signatures(plain, item)
     assert signed["artefacts"]
-    assert _signatures(clustered, item) == signed
+    assert signed.pop("clustering") == []
+    with_header = _signatures(clustered, item)
+    # The row is signed as the Table's other rows are, header left out.
+    (row_signature,) = with_header.pop("clustering")
+    assert with_header == signed
+    assert any(row_signature in row for row in signed["catalogue"]["TableDictionary"])
 
 
 @weaver_test()

@@ -10,7 +10,7 @@ from ..catalogue.tables import (
     KEY_DICTIONARY,
     RECONCILE_KEYS_PROCEDURE,
 )
-from ..declaration.metadata import TABLE, ObjectId
+from ..declaration.metadata import ObjectId
 from ..declaration.model import (
     LAKEHOUSE,
     PROCEDURE_SHAPE,
@@ -72,7 +72,16 @@ def _key_requirements(item) -> tuple[str, ...]:
     return tuple(keys)
 
 
-def materialisation_stage(repository, protected, *, item, target):
+def materialisation_stage(repository, protected, *, item, target, clustering=None):
+    """One action per mirror the Build copies in.
+
+    ``clustering`` maps a Table to the columns ``_.KeyDictionary`` says it is
+    clustered by. A Warehouse copy is created clustered so, and the key
+    reconciliation that follows it then finds nothing to change. A Lakehouse
+    copy takes its source's clustering with its source's definition. The
+    document's own ``Cluster by`` applies at the copy's next load.
+    """
+
     actions, payloads, changes, provides, requires = [], {}, [], {}, {}
     for identity, mirror in sorted(protected.items(), key=lambda pair: str(pair[0])):
         if identity.item != item:
@@ -80,12 +89,9 @@ def materialisation_stage(repository, protected, *, item, target):
         kind = "folder" if identity.is_files else "table"
         slug = str(identity).replace("/", "--")
         filename = slug + ".materialise-mirror.json"
-        source = repository.source_documents.get(identity)
-        # The copy is clustered as its document declares, not as its source
-        # happens to be.
         cluster_by = (
-            list(source.document.cluster_by)
-            if getattr(source, "kind", None) == TABLE
+            list((clustering or {}).get(identity) or ())
+            if kind == "table" and item.item_type == WAREHOUSE
             else []
         )
         content = json.dumps(
@@ -140,7 +146,7 @@ def materialisation_stage(repository, protected, *, item, target):
     )
 
 
-def materialisation_stages(repository, protected, *, item, target):
+def materialisation_stages(repository, protected, *, item, target, clustering=None):
     groups = {}
     for identity, mirror in protected.items():
         if identity.item == item:
@@ -148,6 +154,8 @@ def materialisation_stages(repository, protected, *, item, target):
                 identity
             ] = mirror
     return tuple(
-        materialisation_stage(repository, group, item=item, target=target)
+        materialisation_stage(
+            repository, group, item=item, target=target, clustering=clustering
+        )
         for _key, group in sorted(groups.items(), key=lambda pair: str(pair[0]))
     )

@@ -89,7 +89,6 @@ class BuildPreview(ReportAlias):
             ),
             "runtime_state": envelope.get("runtime_state", []),
             "runtime_state_established": envelope.get("runtime_state_established", []),
-            "clustering": envelope.get("clustering", {"in_place": {}, "recorded": []}),
             "omitted_nodes": envelope.get("omitted_nodes", []),
             "effects": [effect.to_mapping() for effect in self.effects],
             "directives": self.directives.to_mapping()["directives"],
@@ -355,19 +354,6 @@ def _describe_action(
         unknowns.append("Fabric model-data purge is determined at execution")
     if action.kind == "report_definition":
         consequences.append("Replace deployed Report definition")
-    if action.kind == "cluster_table":
-        if action.executor == "cluster_warehouse_table":
-            consequences.extend(
-                (
-                    "Copy the table into one clustered as its document declares "
-                    "and swap it into place, keeping its rows",
-                    "Wait for OneLake to hold the swapped table",
-                )
-            )
-        else:
-            consequences.append(
-                "Cluster the table as its document declares, keeping its rows"
-            )
     if action.executor in {"tsql", "spark_sql"} and action.kind in {
         "build_table",
         "build_view",

@@ -34,7 +34,9 @@ PROCEDURE = "programmables/_.Reconcile keys.sql"
 CALL = (
     "exec [_].[Reconcile keys]\n"
     "        @object_name = N''DWG.Customer''\n"
-    "      , @item_name = N''Reporting'';"
+    "      , @item_name = N''Reporting''\n"
+    "      , @repaired = @weaver_repaired output\n"
+    "      , @repair_error = @weaver_repair_error output;"
 )
 
 

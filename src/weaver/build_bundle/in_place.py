@@ -30,8 +30,8 @@ inference or at load.
 A Delta Table's check compares column names, order and types, and the
 declared Delta protocol minima. A document cannot declare partitioning, so
 partitioning is not compared (R6). Nor is clustering, which is not a shape:
-a ``cluster_table`` action compares it with the declared ``Cluster by`` and
-deploys a difference with the data kept. Nor is a column's nullability:
+the Table's next load compares it with its ``_.KeyDictionary`` row and
+changes it with the data kept. Nor is a column's nullability:
 ``DESCRIBE TABLE`` does not report it. What decides nullability
 in a Delta Table Weaver creates is its primary key and Not null list, which
 the plan compares from ``_.TableDictionary`` before any work. A Warehouse
@@ -54,8 +54,6 @@ from .payloads import sha256_hex
 from .stages import BUILD, PlannedStage
 
 VERIFY_TABLE = "verify_table"
-#: Deploy a Table's declared clustering with its data kept, where its own differs.
-CLUSTER_TABLE = "cluster_table"
 
 #: Every shape check has passed. Every root of the plan needs it.
 VERIFIED = "in-place:verified"
@@ -235,126 +233,6 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
     )
 
 
-def swap_tables(document) -> tuple[str, str]:
-    """The two names a Warehouse table's clustered copy passes through.
-
-    The copy's own, then the name the table it replaces is renamed to. Both
-    are in the table's schema, since a rename cannot leave it, and hash the
-    object's name to stay inside T-SQL's 128-character limit.
-    """
-
-    digest = sha256_hex(document.qualified.casefold().encode("utf-8"))[:16]
-    return f"weaver_cluster_{digest}", f"weaver_replaced_{digest}"
-
-
-def _tsql_literal(value: str) -> str:
-    return "N'" + value.replace("'", "''") + "'"
-
-
-def _installed_clustering(target: str) -> tuple[str, str]:
-    """The expression and source giving a Warehouse table's clustering columns,
-    quoted and in order, as one text."""
-
-    return (
-        "string_agg(convert(nvarchar(max), quotename(c.name)), N', ')\n"
-        "        within group (order by ic.data_clustering_ordinal)",
-        "from sys.index_columns as ic\n"
-        "inner join sys.columns as c\n"
-        "    on c.[object_id] = ic.[object_id]\n"
-        "    and c.column_id = ic.column_id\n"
-        f"where ic.[object_id] = object_id({_tsql_literal(target)})\n"
-        "    and ic.data_clustering_ordinal > 0",
-    )
-
-
-def warehouse_cluster_instruction(document) -> dict:
-    """What clusters a Warehouse table in place: a comparison and a swap.
-
-    ``differs`` reads whether the table's clustering columns are other than
-    the declared ones, in order, compared as the Warehouse's own collation
-    compares column names. ``swap`` is :func:`warehouse_cluster_swap`, which
-    makes the same comparison again before it writes.
-    """
-
-    from ..declaration.clustering import tsql_cluster_columns
-    from ..declaration.tsql_ddl import _quote_multipart
-
-    columns, source = _installed_clustering(_quote_multipart(document.qualified))
-    return {
-        "schema": document.object_id.schema,
-        "table": document.object_id.object,
-        "cluster_by": list(document.cluster_by),
-        "differs": (
-            f"select case when coalesce({columns}, N'')\n"
-            f"        <> {_tsql_literal(tsql_cluster_columns(document.cluster_by))}\n"
-            f"    then 1 else 0 end as differs\n{source};"
-        ),
-        "swap": warehouse_cluster_swap(document),
-    }
-
-
-def warehouse_cluster_swap(document) -> str:
-    """A T-SQL script that clusters a Warehouse table as its document declares.
-
-    It reads the table's clustering columns from ``sys.index_columns`` and
-    does nothing more where they are the declared ones, in order, compared as
-    the Warehouse's own collation compares column names. A Warehouse
-    has no statement that alters clustering, so otherwise one transaction
-    copies the table into a new one, clustered as declared or not at all,
-    renames the table away and the copy into its place, drops the table and
-    adds the primary key constraint again. The copy keeps every column as it
-    was, identity and its values included, but no constraint. A failure
-    anywhere rolls back to the table as it was.
-
-    The swap replaces the table's OneLake folder: the table is absent from
-    OneLake for up to half a minute afterwards and returns as a new Delta
-    table, its history starting again.
-    """
-
-    from ..declaration.clustering import tsql_cluster_clause, tsql_cluster_columns
-    from ..declaration.tsql_ddl import (
-        _quote_multipart,
-        _quote_part,
-        _render_declared_pk,
-    )
-
-    literal = _tsql_literal
-    target = _quote_multipart(document.qualified)
-    schema = _quote_part(document.object_id.schema)
-    copy_name, replaced_name = swap_tables(document)
-    copy = f"{schema}.{_quote_part(copy_name)}"
-    replaced = f"{schema}.{_quote_part(replaced_name)}"
-    key = _render_declared_pk(document, target).strip()
-    columns, source = _installed_clustering(target)
-    return f"""/* weaver generated clustering deployment. */
-set nocount on;
-
-declare @weaver_clustered nvarchar(max);
-
-select @weaver_clustered = {columns}
-{source};
-
-if coalesce(@weaver_clustered, N'')
-    <> {literal(tsql_cluster_columns(document.cluster_by))}
-begin
-    begin try
-        begin transaction;
-        create table {copy}{tsql_cluster_clause(document.cluster_by)} as
-        select * from {target};
-        exec sp_rename {literal(target)}, {literal(replaced_name)};
-        exec sp_rename {literal(copy)}, {literal(document.object_id.object)};
-        drop table {replaced};
-        {key}
-        commit transaction;
-    end try
-    begin catch
-        if @@trancount > 0 rollback transaction;
-        throw;
-    end catch;
-end;
-"""
-
-
 def scratch_table(document) -> str:
     """Where the Warehouse check creates the table the document would create.
 
@@ -373,10 +251,9 @@ def warehouse_shape_check(source) -> str:
     """A T-SQL script that fails when the document declares another shape.
 
     It creates the table the document declares in Weaver's ``_`` schema
-    (:func:`scratch_table`), clustered as declared, compares the two in
-    ``sys.columns`` and drops it again. It reads no source: only the declared
-    columns are compared, and clustering is compared by its own script
-    (:func:`warehouse_cluster_swap`).
+    (:func:`scratch_table`), compares the two in ``sys.columns`` and drops it
+    again. It reads no source: only the declared columns are compared.
+    Clustering is not: the table's next load compares it.
     """
 
     from ..declaration.tsql_ddl import _quote_multipart, declared_create_statement

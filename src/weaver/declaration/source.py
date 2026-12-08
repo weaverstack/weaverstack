@@ -82,8 +82,9 @@ def signed_hash(text: str, source_hash: str, document: SesDocument, parse) -> st
 
     ``Cluster by`` is a Table's one property. It changes no row and no query
     result, and the engine applies it to the table as it stands, so a
-    document signs as it would with no ``Cluster by`` header, and one without
-    the header signs by every byte.
+    document signs as it would with no ``Cluster by`` header, whether the
+    header names columns or is empty, and one without the header signs by
+    every byte.
 
     The header's line is left out, with any lines its value continues onto
     and one of two blank lines it stood between. ``parse`` reads the
@@ -91,11 +92,12 @@ def signed_hash(text: str, source_hash: str, document: SesDocument, parse) -> st
     header, so nothing else is ever left out of a signature.
     """
 
-    if not document.declared_cluster_by:
+    if not document.declares_cluster_by:
         return source_hash
     wanted = replace(
         document,
         declared_cluster_by=(),
+        declares_cluster_by=False,
         raw={key: value for key, value in document.raw.items() if key != CLUSTER_BY},
     )
     lines = text.splitlines(keepends=True)

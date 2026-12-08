@@ -58,7 +58,13 @@ RESULT_PARAMETERS = (
     ("bookmark_datetime", "datetime2(6)"),
     ("is_static_skip", "bit"),
     ("is_refusal", "bit"),
+    ("repaired", "varchar(200)"),
+    ("repair_error", "varchar(4000)"),
 )
+
+#: Set once, by the key reconciliation call that opens the procedure, and so
+#: left alone by every exit's assignment.
+REPAIR_PARAMETERS = ("repaired", "repair_error")
 
 #: Maps private procedure parameters to the stable logical result contract.
 RESULT_PARAMETER_NAMES = {
@@ -259,6 +265,7 @@ def _result_assignment(**values: str) -> str:
     return "\n".join(
         f"set @{RESULT_PARAMETER_NAMES[name]} = {defaults[name]};"
         for name, _ in RESULT_PARAMETERS
+        if name not in REPAIR_PARAMETERS
     )
 
 
@@ -288,22 +295,25 @@ def _static_gate(contract: LoadContract) -> str:
 
 
 def _reconcile_keys(document: SesDocument, item) -> str:
-    """Make the table's key match ``_.KeyDictionary`` before anything else.
+    """Make the table's key and clustering match ``_.KeyDictionary`` first.
 
     The call is the procedure's first statement because the repair is DDL: it
-    must precede any transaction the load opens. The procedure reads the
-    declared key from the dictionary, so nothing about the key is rendered here
-    and a load of any Table makes the call.
+    must precede any transaction the load opens. The procedure reads what is
+    declared from the dictionary, so nothing about the key or the clustering
+    is rendered here and a load of any Table makes the call. It sets the two
+    repair outputs, which no later exit assigns.
     """
 
     row = _bookmark_identity(document, item)
     object_name = f"{row['schema_name']}.{row['object_name']}"
     return (
-        "-- The table's key constraint is made to match its declaration before\n"
-        "-- the load reads or writes anything.\n"
+        "-- The table's key constraint and clustering are made to match their\n"
+        "-- declaration before the load reads or writes anything.\n"
         f"exec {identifier(CATALOGUE_SCHEMA)}.{identifier(RECONCILE_KEYS_PROCEDURE)}\n"
         f"    @object_name = {_key_literal(object_name)}\n"
-        f"  , @item_name = {_key_literal(row['item_name'])};"
+        f"  , @item_name = {_key_literal(row['item_name'])}\n"
+        f"  , @repaired = @{RESULT_PARAMETER_NAMES['repaired']} output\n"
+        f"  , @repair_error = @{RESULT_PARAMETER_NAMES['repair_error']} output;"
     )
 
 

@@ -3,18 +3,64 @@
 Require a new Delta commit and open every added Parquet file through each
 consumer. A row count is insufficient because Delta may answer it from commit
 statistics before the files are readable.
+
+A load that changes its table's clustering swaps the table for a copy. Fabric
+removes the table's OneLake folder at once and publishes the copy some tens of
+seconds later as another Delta table, whose commits are numbered from zero
+again. Its commits cannot be told from the replaced table's by name, so that
+wait is for a Delta table other than the one the load began with.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
 from urllib.parse import unquote
 
 from .result import RunError
 
 PUBLICATION_TIMEOUT = 180.0
 PUBLICATION_POLL_INTERVAL = 5.0
+FIRST_COMMIT = "00000000000000000000.json"
+
+
+@dataclass(frozen=True)
+class Replaced:
+    """A Warehouse table its load swapped for a copy."""
+
+    #: What identified the Delta table OneLake held before the load, as
+    #: :func:`published_table` reads it.
+    table: str | None
+    #: Whether the load then moved rows.
+    wrote: bool
+
+
+def published_table(store, log) -> str | None:
+    """What identifies the Delta table OneLake holds at ``log``.
+
+    Its table ID, from its first commit. ``None`` where OneLake holds no log,
+    and an empty text where the first commit is no longer kept or cannot be
+    read yet, which a newly published table never equals.
+    """
+
+    try:
+        if not store.exists(log):
+            return None
+        first = log / FIRST_COMMIT
+        if not store.exists(first):
+            return ""
+        data = store.read(first)
+    except Exception:  # noqa: BLE001 - Fabric is replacing the folder
+        return ""
+    for line in data.decode("utf-8").splitlines():
+        if '"metaData"' not in line:
+            continue
+        try:
+            return str(json.loads(line)["metaData"]["id"])
+        except (ValueError, KeyError, TypeError):
+            return ""
+    return ""
 
 
 def published_commits(target_name, object_id, session, workspace) -> frozenset[str]:
@@ -40,12 +86,16 @@ def await_publication(
     timeout: float = PUBLICATION_TIMEOUT,
     poll: float = PUBLICATION_POLL_INTERVAL,
     where=None,
+    replaced: Replaced | None = None,
 ) -> None:
     """Wait until every consumer path can open the files a new commit added.
 
     ``workspace`` holds the Warehouse. ``where`` gives the workspace holding
     each readiness path, which defaults to the same one; each consumer's files
     are opened from its own workspace.
+
+    ``replaced`` says the load swapped the table for a copy. The wait is then
+    for the copy, and ``before`` is not read.
     """
 
     object_id = node.publication_of.object_id
@@ -62,7 +112,11 @@ def await_publication(
     while True:
         try:
             # Re-list on every attempt so concurrent commits join the same wait.
-            commits = _new_commits(store, log, before) or commits
+            commits = (
+                _new_commits(store, log, before)
+                if replaced is None
+                else _republished(store, log, replaced)
+            ) or commits
             if commits:
                 added = _added_files(store, log, commits)
                 for place, statements in _by_place(added, roots):
@@ -228,6 +282,23 @@ def _new_commits(store, log, before: frozenset[str]) -> tuple[str, ...]:
     )
 
 
+def _republished(store, log, replaced: Replaced) -> tuple[str, ...]:
+    """The commits of the Delta table OneLake holds in a replaced table's place.
+
+    The copy is the new table's first commit. Rows the load then moved are in
+    a later one, so a load that wrote waits for a second commit: OneLake can
+    publish the copy before the load that follows it has finished.
+    """
+
+    table = published_table(store, log)
+    if not table or table == replaced.table:
+        return ()
+    commits = _new_commits(store, log, frozenset())
+    if replaced.wrote and len(commits) < 2:
+        return ()
+    return commits
+
+
 def _added_files(store, log, commits) -> tuple[str, ...]:
     """Return live added files, decoding their log paths for Spark."""
 
@@ -283,7 +354,9 @@ class PublicationLedger:
     def __init__(self, awaited: frozenset[str]) -> None:
         self._awaited = frozenset(awaited)
         self._before: dict[str, frozenset[str]] = {}
+        self._table: dict[str, str | None] = {}
         self._moved: set[str] = set()
+        self._replaced: set[str] = set()
 
     def awaits(self, node_id: str) -> bool:
 
@@ -296,14 +369,36 @@ class PublicationLedger:
         self._before[node.node_id] = published_commits(
             node.physical_target.name, node.logical_id.object_id, session, workspace
         )
+        # A load can swap its table to change the clustering, and only the
+        # table held now tells the copy from it.
+        self._table[node.node_id] = published_table(
+            session.transport_store(workspace),
+            _commit_log(
+                node.physical_target.name,
+                node.logical_id.object_id,
+                session,
+                workspace,
+            ),
+        )
 
     def settled(self, node_id: str, result) -> None:
 
         if result.rows_inserted or result.rows_updated or result.rows_deleted:
             self._moved.add(node_id)
+        if result.repaired_clustering():
+            self._replaced.add(node_id)
 
     def moved(self, node_id: str) -> bool:
-        return node_id in self._moved
+        """Whether the load left anything in OneLake for a reader to wait on."""
+
+        return node_id in self._moved or node_id in self._replaced
+
+    def replaced(self, node_id: str) -> Replaced | None:
+        """The swap the load made of its table, if it made one."""
+
+        if node_id not in self._replaced:
+            return None
+        return Replaced(table=self._table.get(node_id), wrote=node_id in self._moved)
 
     def baseline(self, node_id: str) -> frozenset[str]:
         return self._before.get(node_id, frozenset())

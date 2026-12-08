@@ -24,9 +24,6 @@ BUILD = "build"
 REFRESH = "refresh"
 RUNTIME = "runtime"
 CATALOGUE = "catalogue"
-#: A property deployed to a table as it stands, and the record of it. It
-#: certifies nothing, so it stands outside the physical gate.
-PROPERTY = "property"
 
 _PHASE_ORDER = (
     PRUNE,
@@ -37,7 +34,6 @@ _PHASE_ORDER = (
     REFRESH,
     RUNTIME,
     CATALOGUE,
-    PROPERTY,
 )
 _PHASE_RANK = {phase: rank for rank, phase in enumerate(_PHASE_ORDER)}
 
@@ -235,7 +231,6 @@ _TDS = frozenset(
         "runtime_state",
         "semantic_catalogue",
         "await_endpoint_objects",
-        "cluster_warehouse_table",
     }
 )
 _ONELAKE = frozenset({"folder", "load_file", "materialise_mirror"})
@@ -326,14 +321,12 @@ def _compile(sequences, stages, payloads, *, targets, completion_target_id):
         # Success sinks carry every physical prerequisite through depends_on.
         # Publication certifies objects, not endpoint metadata, so refreshes
         # are outside its gate; the Build's completion still includes them.
-        # A property follows publication and certifies nothing, so it is
-        # outside too. The preparation roots are inside it, so publication
-        # never writes the catalogue beside decertification, even with no
-        # physical work.
+        # The preparation roots are inside it, so publication never writes
+        # the catalogue beside decertification, even with no physical work.
         physical = [
             a
             for a, stage in declared.items()
-            if a in roots or stage.phase not in (CATALOGUE, REFRESH, PROPERTY)
+            if a in roots or stage.phase not in (CATALOGUE, REFRESH)
         ]
         needed = {p for a in physical for p in depends[a]}
         gate = _gate(

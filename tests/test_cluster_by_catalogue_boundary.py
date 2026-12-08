@@ -1,17 +1,28 @@
-"""``_.TableDictionary`` records what a Table is clustered by.
+"""A Table's clustering is its ``Cluster by`` row in ``_.KeyDictionary``.
 
-The column is nullable and newer than the catalogues already installed, so a
-Build adds it in place and every row it holds stays.
+A document that states the header has one row, whose column set is the
+declared columns or empty text for an empty header. A document with no header
+has no row, which says nothing about the Table. ``_.TableDictionary`` holds
+no clustering, so no installed catalogue gains a column.
 """
 
 from __future__ import annotations
 
+import pytest
 from factories import single_document_repository
 from support.weaver_test import weaver_test
 
 from weaver.catalogue.projection import project_item_catalogue
-from weaver.catalogue.tables import TABLE_DICTIONARY
-from weaver.declaration.model import WeaverItemId
+from weaver.catalogue.render import InstallationScope, render_merge
+from weaver.catalogue.state import INTRODUCED_COLUMNS, Catalogue
+from weaver.catalogue.tables import (
+    CATALOGUE_TABLES,
+    KEY_CLUSTER,
+    KEY_DICTIONARY,
+    KEY_PRIMARY,
+    TABLE_DICTIONARY,
+)
+from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 
 ITEM = WeaverItemId("Warehouse", "Reporting")
 
@@ -37,8 +48,11 @@ select OrderId from Sales.[Order]
 """
 
 
-@weaver_test()
-def test_the_dictionary_records_each_tables_clustering(tmp_path):
+@pytest.fixture
+def projected(tmp_path):
+    """One item's dictionary rows: a clustered Table, one whose header is
+    empty, one with no header, and a View."""
+
     repository = single_document_repository(
         tmp_path,
         item=str(ITEM),
@@ -47,71 +61,125 @@ def test_the_dictionary_records_each_tables_clustering(tmp_path):
             "Sales.Order.sql": TABLE.format(
                 name="Order", header="Cluster by: OrderDate, Region\n"
             ),
+            "Sales.Emptied.sql": TABLE.format(name="Emptied", header="Cluster by:\n"),
             "Sales.Plain.sql": TABLE.format(name="Plain", header=""),
             "Sales.Recent.sql": VIEW,
         },
     )
     model = next(model for model in repository.items if model.identity == ITEM)
-    rows = project_item_catalogue(
-        repository, item=ITEM, retained=model.declarations
-    ).rows[TABLE_DICTIONARY.name]
+    return project_item_catalogue(repository, item=ITEM, retained=model.declarations)
 
-    assert {row["object_name"]: row["cluster_by"] for row in rows} == {
-        "Order": "OrderDate, Region",
-        "Plain": None,
-        "Recent": None,
-    }
+
+def identity(name) -> WeaverDocumentId:
+    return WeaverDocumentId.parse(f"{ITEM}/Sales.{name}")
 
 
 @weaver_test()
-def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
-    from test_semantic_model_build_cycle import bundle_for, prepared
-    from test_semantic_model_catalogue_cycle import ITEM as MODEL
+def test_each_table_that_states_the_header_has_one_cluster_by_row(projected):
+    rows = projected.rows[KEY_DICTIONARY.name]
+    clustered = [row for row in rows if row["key_type"] == KEY_CLUSTER]
 
-    from weaver.build_bundle.workflow import BuildState
-    from weaver.catalogue.connection import catalogue_connection
-    from weaver.catalogue.state import (
-        CHECKED_TABLES,
-        Catalogue,
-        read_catalogue_state,
-    )
+    # One row per stated header; the Table with none and the View have none.
+    assert {row["object_name"]: row["column_set"] for row in clustered} == {
+        "Order": "OrderDate, Region",
+        "Emptied": "",
+    }
+    assert {
+        (row["item_type"], row["item_name"], row["schema_name"]) for row in clustered
+    } == {("Warehouse", "Reporting", "Sales")}
 
-    _, repository, bindings, session, state = prepared(tmp_path)
-    session.answer_tsql(
-        "SELECT TABLE_NAME, COLUMN_NAME, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS "
-        "WHERE TABLE_SCHEMA = N'_'",
-        [
-            {
-                "TABLE_NAME": table.name,
-                "COLUMN_NAME": table.public_name_of(column.name),
-                "IS_NULLABLE": "NO" if column.not_null else "YES",
-            }
-            for table in CHECKED_TABLES
-            for column in table.columns
-            if column.name != "cluster_by"
-        ],
-    )
 
-    catalogue = Catalogue.from_mapping(
-        read_catalogue_state(catalogue_connection(session), (MODEL,)).to_mapping()
-    )
-    bundle = bundle_for(
-        tmp_path,
-        repository,
-        bindings,
-        BuildState(catalogue, state.target_inventories),
-        "cluster-by-upgrade",
-    )
-    upgrade = next(
-        action
-        for _, _, action in bundle.plan.actions()
-        if action.id == "upgrade-catalogue"
-    )
-    sql = bundle.store.read(bundle.location / upgrade.payload).decode()
+@weaver_test()
+def test_a_cluster_by_row_carries_its_tables_signature(projected):
+    """So it is published, changed and removed with the Table's other rows."""
 
-    assert set(catalogue.schema_additions) == {("TableDictionary", "Cluster by")}
+    def signatures(table, **where):
+        return {
+            row["object_name"]: row["signature"]
+            for row in projected.rows[table.name]
+            if all(row[name] == value for name, value in where.items())
+        }
+
+    clustered = signatures(KEY_DICTIONARY, key_type=KEY_CLUSTER)
+    keys = signatures(KEY_DICTIONARY, key_type=KEY_PRIMARY)
+    tables = signatures(TABLE_DICTIONARY)
+    assert set(clustered) == {"Order", "Emptied"}
+    for name, signature in clustered.items():
+        assert signature and signature == keys[name] == tables[name]
+
+
+@weaver_test()
+def test_the_table_dictionary_holds_no_clustering(projected):
+    assert "cluster_by" not in {column.name for column in TABLE_DICTIONARY.columns}
+    assert all("cluster_by" not in row for row in projected.rows[TABLE_DICTIONARY.name])
+    # The rows are in a table every catalogue has, so no catalogue is upgraded.
+    assert all("Cluster by" not in added for added in INTRODUCED_COLUMNS.values())
+    assert KEY_DICTIONARY.name not in INTRODUCED_COLUMNS
+    for table in CATALOGUE_TABLES:
+        assert "Cluster by" not in {
+            table.public_name_of(column.name) for column in table.columns
+        }, table.name
+
+
+@weaver_test()
+def test_the_catalogue_reads_no_row_an_empty_row_and_a_column_set_apart(projected):
+    catalogue = Catalogue({ITEM: projected.rows})
+
+    assert catalogue.clustering(identity("Order")) == ("OrderDate", "Region")
+    # A row that says the Table is not clustered, against no row at all.
+    assert catalogue.clustering(identity("Emptied")) == ()
+    assert catalogue.clustering(identity("Plain")) is None
+    assert catalogue.clustering(identity("Recent")) is None
+    assert catalogue.clustering(identity("Absent")) is None
+
+
+@weaver_test()
+def test_a_lakehouse_tables_row_is_found_by_its_area_and_schema():
+    item = WeaverItemId("Lakehouse", "Sales")
+    row = {
+        "item_type": "Lakehouse",
+        "item_name": "Sales",
+        "schema_name": "Tables/Sales",
+        "object_name": "Order",
+        "key_type": KEY_CLUSTER,
+        "column_set": "Order Date, Region",
+        "signature": "s",
+    }
+    key = {**row, "key_type": KEY_PRIMARY, "column_set": "Id"}
+    catalogue = Catalogue({item: {KEY_DICTIONARY.name: (key, row)}})
+
+    found = catalogue.clustering(
+        WeaverDocumentId.parse("Lakehouse/Sales/Tables/Sales.Order")
+    )
+    # Names are split on the separator, so one holding a space stays whole.
+    assert found == ("Order Date", "Region")
     assert (
-        "ALTER TABLE [_].[TableDictionary] ADD [Cluster by] varchar(1000) NULL;" in sql
+        catalogue.clustering(
+            WeaverDocumentId.parse("Lakehouse/Sales/Tables/Sales.Other")
+        )
+        is None
     )
-    assert "DROP " not in sql
-    assert "DELETE FROM" not in sql
+
+
+@weaver_test()
+def test_an_empty_column_set_is_published_as_empty_text(projected):
+    """``Column set`` is not nullable: an empty header is ``N''``, never NULL."""
+
+    rows = [
+        row
+        for row in projected.rows[KEY_DICTIONARY.name]
+        if row["key_type"] == KEY_CLUSTER
+    ]
+    statement = render_merge(
+        KEY_DICTIONARY, rows, scope=InstallationScope("Warehouse", "Reporting")
+    )
+    assert (
+        "(N'Warehouse', N'Reporting', N'Sales', N'Emptied', N'Cluster by', N'', N'"
+        in (statement)
+    )
+    assert (
+        "(N'Warehouse', N'Reporting', N'Sales', N'Order', N'Cluster by', "
+        "N'OrderDate, Region', N'"
+    ) in statement
+    values = statement.split("FROM (VALUES", 1)[1].split(") AS source_values", 1)[0]
+    assert "NULL" not in values

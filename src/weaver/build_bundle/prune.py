@@ -15,6 +15,7 @@ from ..catalogue.claims import stored_area
 from ..catalogue.tables import (
     CATALOGUE_SCHEMA,
     STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
     is_protected,
 )
 from ..declaration.metadata import FOLDER, TABLE, VIEW
@@ -104,9 +105,10 @@ _RESERVED_SQL_SCHEMAS = frozenset(
 )
 
 
-#: Runtime tables an item presents under ``_``, which Weaver maintains itself.
+#: Catalogue tables an item presents under ``_``, which Weaver maintains
+#: itself. A Warehouse presents every one a Lakehouse does.
 _RUNTIME_REFERENCES = frozenset(
-    f"{CATALOGUE_SCHEMA}.{table.name}".casefold() for table in STANDARD_SURFACE_TABLES
+    f"{CATALOGUE_SCHEMA}.{table.name}".casefold() for table in WAREHOUSE_SURFACE_TABLES
 )
 
 

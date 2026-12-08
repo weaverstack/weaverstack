@@ -1072,6 +1072,38 @@ Source Tests remain serial by default. Explicit `concurrency` runs the parsed
 validations through Runner with the configured lanes and total cap; concurrent
 Spark validations each use an isolated Spark session. No catalogue is read or written.
 
+## Key reconciliation at load
+
+Build creates a Table with its key. After that a load makes the table's key
+match its declaration before it writes, and Build repairs nothing on an
+existing table. `_.KeyDictionary` is the one source of what is declared.
+
+Every Warehouse item carries `_.[Reconcile keys]`, a Weaver fragment beside
+`_.Load` and `_.Test`, and a `_.KeyDictionary` view in its `_` surface
+(`WAREHOUSE_SURFACE_TABLES`; a Lakehouse's surface has no such shortcut). The
+procedure reads the object's `Primary key` row, reads the constraint the table
+has from the system views, and where they differ drops the constraint and adds
+the declared key in one transaction. Each side is read into variables, because
+Fabric refuses a statement that joins a system view to a user table. The
+dictionary is reached through the view, so the procedure's text names no
+catalogue and a mirror copies it as it is.
+
+Every generated load procedure calls it as its first statement
+(`tsql_load._reconcile_keys`), for every Table, keyed or not: the dictionary
+decides, and nothing about the key is rendered into the load. The call precedes
+any transaction the load opens, because a constraint changed inside a
+transaction that also writes rows is many times slower. A load whose key
+matches gains about 60 ms, most of it the one read of a user table. The system
+views are read through `sp_executesql`: a procedure whose own statements read
+both a user table and a system view costs every call about 30 ms more.
+
+An object with no row keeps whatever constraint it has, so a dictionary that
+lost its rows strips no key. An address that is not a table, such as a
+mirror's view, is left alone. A repair that fails raises 51040 before the load
+writes anything. A Table with `Has load procedure: false` has no load to
+repair it; `exec [_].[Reconcile keys] @object_name = 'Schema.Object'` does it
+by hand.
+
 ## Architecture invariants
 
 Enforced by `tests/test_core_boundary.py`:

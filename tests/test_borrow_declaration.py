@@ -36,7 +36,7 @@ from weaver.catalogue.tables import (
     ROLE_LOAD,
     ROLE_PROGRAMMABLE,
     ROLE_TEST,
-    STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
 )
 from weaver.declaration.metadata import ObjectId
 from weaver.declaration.model import (
@@ -289,7 +289,7 @@ def test_a_mirrored_lakehouse_gets_the_surface_a_built_one_declares():
 def test_a_mirror_gives_its_target_the_same_surface_a_build_would():
     statements = surface_statements("Weaver_Dev")
 
-    for table in STANDARD_SURFACE_TABLES:
+    for table in WAREHOUSE_SURFACE_TABLES:
         assert (
             f"create or alter view [_].[{table.name}] as select * from "
             f"[Weaver_Dev].[_].[{table.name}];" in statements

@@ -130,7 +130,7 @@ tests/                  <span class="c-dim">← DAX tests</span></code></pre></d
 <p>Load refreshes the model after the selected tables it reads, and Test runs its DAX tests.</p></div>
 </div>
 </div>
-<p class="ti-note">Every table gets the same loading code, whichever language fills it: staging, comparison by primary key, inserts, updates and deletes, rejected rows with their reason, limits on unexpectedly large changes, a bookmark for incremental loads, and row counts for each run. <a class="text-link" href="/features/#data-engineering">Data engineering features →</a></p>
+<p class="ti-note">Every table gets the same loading code, whichever language fills it: staging, comparison by primary key, inserts, updates and deletes (or retained change history with <code>Track changes</code>), table clustering, rejected rows with their reason and threshold, limits on unexpectedly large changes, bookmarks and audit timestamps for incremental loads, and row counts for each run. <a class="text-link" href="/features/#data-engineering">Data engineering features →</a></p>
 </div></section>
 
 <section class="section"><div class="wrap">
@@ -155,7 +155,7 @@ weaver health</code></pre></div>
 <p>A Weaver project is a folder of plain Python, SQL, TMDL and YAML files, so an agent edits it with its ordinary tools. Each step of a change is a command the agent can run and read:</p>
 <ul class="agent-list">
 <li><code>weaver check</code> validates the files without contacting Fabric, so it can run after every edit.</li>
-<li><code>--dry-run</code> shows what Build or Load would change before anything changes.</li>
+<li><code>--dry-run</code> shows what Build, Load, Test, Mirror, Wipe or Unbind would change before anything changes.</li>
 <li><code>--json</code> returns one JSON result, and <code>--non-interactive</code> stops with a message instead of waiting for input.</li>
 <li><code>weaver health --json</code> reports what failed or is out of date.</li>
 </ul>

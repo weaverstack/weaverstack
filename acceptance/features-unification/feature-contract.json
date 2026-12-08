@@ -65,17 +65,35 @@
     {
       "id": "incremental-changes",
       "group": 2,
-      "title": "Pick up where each table left off",
-      "description": "You supply inserts, updates and explicit deletes. Weaver applies them and tracks each table or folder's progress separately, even when several read the same source.",
+      "title": "Incremental loading",
+      "description": "Consumer bookmarks, row and file audit timestamps, explicit deletes and change tracking give you the foundation for any incremental load pattern, including late-arriving transactions.",
       "urls": [
-        "https://docs.weaverstack.dev/warehouse/incremental/"
+        "https://docs.weaverstack.dev/reference/incremental-loading/"
+      ]
+    },
+    {
+      "id": "track-changes",
+      "group": 2,
+      "title": "Change history",
+      "description": "Set Track changes: true on a keyed table to keep replaced and removed rows as ended rows using Row delete datetime, in one atomic commit. Switch it on in place on existing tables without losing data.",
+      "urls": [
+        "https://docs.weaverstack.dev/reference/operation-behaviour/load/#track-changes"
+      ]
+    },
+    {
+      "id": "cluster-by",
+      "group": 2,
+      "title": "Table clustering",
+      "description": "Declare Cluster by on up to four columns for Lakehouse and Warehouse tables. Build records it without rebuilding the table, and the next load applies or updates clustering.",
+      "urls": [
+        "https://docs.weaverstack.dev/reference/weaver-documents/table/"
       ]
     },
     {
       "id": "data-tests",
       "group": 2,
-      "title": "Test data and calculations",
-      "description": "Compare actual and expected results or find invalid rows using Python, SQL and DAX.",
+      "title": "SQL and Python tests",
+      "description": "Compare actual and expected rows, or find rows that break a rule.",
       "urls": [
         "https://docs.weaverstack.dev/warehouse/tests/"
       ]
@@ -83,8 +101,8 @@
     {
       "id": "quality-guards",
       "group": 2,
-      "title": "Data-quality safeguards",
-      "description": "Keep rejected rows and stop unusually large proposed updates or deletes before they reach your tables.",
+      "title": "Rejected rows and change thresholds",
+      "description": "Quarantine rejected rows or files with their reasons, refuse loads over a reject percentage threshold, exclude volatile columns from change detection and stop unexpectedly large updates or deletes.",
       "urls": [
         "https://docs.weaverstack.dev/estate/recovery/partial-failures/"
       ]
@@ -92,8 +110,8 @@
     {
       "id": "selection",
       "group": 2,
-      "title": "Run a table, a branch or an item",
-      "description": "Preview the work you intend to run. Select an item for its ordered loads, or name an object and explicitly include the upstream or downstream work you need.",
+      "title": "Selective runs",
+      "description": "Preview what will run before executing. Load a whole item in order, or select objects by name—they still run in dependency order, with optional upstream or downstream expansion.",
       "urls": [
         "https://docs.weaverstack.dev/estate/selective-runs/"
       ]
@@ -101,19 +119,10 @@
     {
       "id": "recovery",
       "group": 2,
-      "title": "Keep a failed step from stopping unrelated work",
-      "description": "Choose fault-tolerant loading to let independent branches continue after a failure. Completed changes remain in place; inspect the failed step before retrying it.",
+      "title": "Recovery after a failure",
+      "description": "Choose per table or folder whether a fault-tolerant load continues, blocks downstream loads or stops the run. After the fix, load --stale and test --stale rerun only what needs attention.",
       "urls": [
         "https://docs.weaverstack.dev/estate/recovery/"
-      ]
-    },
-    {
-      "id": "stale",
-      "group": 2,
-      "title": "Catch up after a source changes",
-      "description": "Use load --stale to rerun loads that need attention, then test --stale for validations that are no longer current. You can recover the affected work without repeating the whole project.",
-      "urls": [
-        "https://docs.weaverstack.dev/estate/recovery/#rerun-failed-or-stale-load-work"
       ]
     },
     {
@@ -128,19 +137,10 @@
     {
       "id": "builtin-annotations",
       "group": 3,
-      "title": "Built-in modelling rules",
-      "description": "Automatically hide foreign keys and create measure selectors using standard TMDL annotations.",
+      "title": "Modelling annotations",
+      "description": "Hide foreign keys and create measure selectors with built-in TMDL annotations, or write your own rules in Python.",
       "urls": [
         "https://docs.weaverstack.dev/reference/power-bi/annotations/"
-      ]
-    },
-    {
-      "id": "custom-annotations",
-      "group": 3,
-      "title": "Write your own modelling rules in Python",
-      "description": "Add your own Python rules when you need more than Weaver's built-in modelling options.",
-      "urls": [
-        "https://docs.weaverstack.dev/semantic-models/custom-annotations/"
       ]
     },
     {
@@ -182,8 +182,8 @@
     {
       "id": "health",
       "group": 4,
-      "title": "See what is up to date or needs attention",
-      "description": "See what is up to date, waiting, failed or inconsistent across your managed Fabric work.",
+      "title": "Estate Health",
+      "description": "Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items, including the recorded error, validation counts and upstream cause behind each finding.",
       "urls": [
         "https://docs.weaverstack.dev/estate/catalogue-and-health/"
       ]
@@ -191,8 +191,8 @@
     {
       "id": "history",
       "group": 4,
-      "title": "See run history and results",
-      "description": "See what ran, how long it took, row counts, data changes and recorded results.",
+      "title": "Run history and row counts",
+      "description": "Query what ran, how long each step took, rows inserted, updated or deleted, and recorded outcomes.",
       "urls": [
         "https://docs.weaverstack.dev/estate/catalogue-and-health/row-auditing/"
       ]
@@ -200,26 +200,17 @@
     {
       "id": "dashboard-across",
       "group": 4,
-      "title": "Several teams on one Dashboard",
+      "title": "Multi-catalogue Dashboard",
       "description": "One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow every page by workspace, item and object in the Filters pane.",
       "urls": [
         "https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues"
       ]
     },
     {
-      "id": "dashboard-export",
-      "group": 4,
-      "title": "Static pages for sharing",
-      "description": "Export a snapshot of the deployed model's data as HTML, from the CLI or a notebook. A downloaded local copy opens without a running Fabric capacity.",
-      "urls": [
-        "https://docs.weaverstack.dev/estate/catalogue-dashboard/#export-static-pages"
-      ]
-    },
-    {
       "id": "incremental-build",
       "group": 6,
-      "title": "Update only what changed",
-      "description": "Update changed source definitions and the work that depends on them, while leaving unchanged parts in place.",
+      "title": "Incremental builds",
+      "description": "Update changed definitions, changed Python lib/ helpers and their dependents while leaving unchanged parts in place. Override per build with --rebuild, --no-rebuild, --no-impact or a build-selection file.",
       "urls": [
         "https://docs.weaverstack.dev/estate/selective-runs/build-selection/"
       ]
@@ -227,16 +218,16 @@
     {
       "id": "build-preview",
       "group": 6,
-      "title": "See changes before applying them",
-      "description": "Preview what will change, where it will go and whether anything will be replaced or deleted.",
+      "title": "Dry runs across commands",
+      "description": "Preview what build, load, test, mirror, wipe or unbind will create, update, prune or drop before changing anything.",
       "urls": [
-        "https://docs.weaverstack.dev/estate/development-cycle/"
+        "https://docs.weaverstack.dev/reference/cli/#dry-runs"
       ]
     },
     {
       "id": "bundles",
       "group": 6,
-      "title": "Review deployments before applying them",
+      "title": "Build bundles",
       "description": "Prepare a fixed deployment plan, review it and apply it later without changing the plan.",
       "urls": [
         "https://docs.weaverstack.dev/estate/automation-and-deployment/build-bundles/"
@@ -245,8 +236,8 @@
     {
       "id": "data-protection",
       "group": 6,
-      "title": "Protect important data",
-      "description": "Keep irreplaceable sources outside managed targets and use Build replacement guards for protected owned objects.",
+      "title": "Rebuild protection",
+      "description": "Keep irreplaceable sources outside managed targets, protect owned tables or folders from Build drops with Prohibit rebuild, or keep data for one change with --no-rebuild.",
       "urls": [
         "https://docs.weaverstack.dev/lakehouse/protecting-data/"
       ]

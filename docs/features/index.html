@@ -172,11 +172,13 @@
 </figure>
 <p>Weaver reads dependencies from Python imports and supported T-SQL references; you declare them explicitly for Spark SQL. Your Python and SQL supply the data, while Weaver handles the surrounding loading routines and records the result.</p>
 <div class="feature-list">
-<div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/warehouse/incremental/">Per-consumer bookmarks</a></h3><p>You supply inserts, updates and explicit deletes. Weaver applies them and tracks each table or folder's progress separately, even when several read the same source.</p></div>
+<div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/reference/incremental-loading/">Incremental loading</a></h3><p>Consumer bookmarks, row and file audit timestamps, explicit deletes and change tracking give you the foundation for any incremental load pattern, including late-arriving transactions.</p></div>
+<div class="feature-row" data-feature="track-changes"><h3><a href="https://docs.weaverstack.dev/reference/operation-behaviour/load/#track-changes">Change history</a></h3><p>Set <code>Track changes: true</code> on a keyed table to keep replaced and removed rows as ended rows using <code>Row delete datetime</code>, in one atomic commit. Switch it on in place on existing tables without losing data.</p></div>
+<div class="feature-row" data-feature="cluster-by"><h3><a href="https://docs.weaverstack.dev/reference/weaver-documents/table/">Table clustering</a></h3><p>Declare <code>Cluster by</code> on up to four columns for Lakehouse and Warehouse tables. Build records it without rebuilding the table, and the next load applies or updates clustering.</p></div>
 <div class="feature-row" data-feature="data-tests"><h3><a href="https://docs.weaverstack.dev/warehouse/tests/">SQL and Python tests</a></h3><p>Compare actual and expected rows, or find rows that break a rule.</p></div>
-<div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Rejected rows and change thresholds</a></h3><p>Quarantine rejected rows and stop unexpectedly large updates or deletes before they reach your tables.</p></div>
-<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Selective runs</a></h3><p>Preview what will run before executing. Load a whole item in order, or name one object and add its upstream or downstream work explicitly.</p></div>
-<div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Recovery after a failure</a></h3><p>With fault-tolerant loading, the run continues past a failure, and readers of a failed load use the data it left in place. After the fix, <code>load --stale</code> and <code>test --stale</code> rerun only the work that needs it.</p></div>
+<div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Rejected rows and change thresholds</a></h3><p>Quarantine rejected rows or files with their reasons, refuse loads over a reject percentage threshold, exclude volatile columns from change detection and stop unexpectedly large updates or deletes.</p></div>
+<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Selective runs</a></h3><p>Preview what will run before executing. Load a whole item in order, or select objects by name—they still run in dependency order, with optional upstream or downstream expansion.</p></div>
+<div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Recovery after a failure</a></h3><p>Choose per table or folder whether a fault-tolerant load continues, blocks downstream loads or stops the run. After the fix, <code>load --stale</code> and <code>test --stale</code> rerun only what needs attention.</p></div>
 </div>
 <figure class="feature-spotlight warehouse-spotlight" data-spotlight="generated-warehouse" aria-labelledby="select-title">
 <h3 id="select-title">From a SELECT to a managed Warehouse Table</h3>
@@ -223,7 +225,7 @@
 </figure>
 <div class="feature-list">
 <div class="feature-row" data-feature="catalogue"><h3><a href="https://docs.weaverstack.dev/reference/catalogue-tour/">Warehouse catalogue</a></h3><p>Weaver stores deployed items, dependencies and run results in an ordinary Fabric Warehouse, with no separate monitoring service to run.</p></div>
-<div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">Estate Health</a></h3><p>Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items.</p></div>
+<div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">Estate Health</a></h3><p>Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items, including the recorded error, validation counts and upstream cause behind each finding.</p></div>
 <div class="feature-row" data-feature="history"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/row-auditing/">Run history and row counts</a></h3><p>Query what ran, how long each step took, rows inserted, updated or deleted, and recorded outcomes.</p></div>
 <div class="feature-row" data-feature="dashboard-across"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues">Multi-catalogue Dashboard</a></h3><p>One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow every page by workspace, item and object in the Filters pane.</p></div>
 </div>
@@ -255,11 +257,11 @@
 <div class="feature-list">
 
 
-<div class="feature-row" data-feature="incremental-build"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/build-selection/">Incremental builds</a></h3><p>Update changed source definitions and the work that depends on them, while leaving unchanged parts in place.</p></div>
-<div class="feature-row" data-feature="build-preview"><h3><a href="https://docs.weaverstack.dev/estate/development-cycle/">Build dry-run</a></h3><p>Preview what will change, where it will go and whether anything will be replaced or deleted.</p></div>
+<div class="feature-row" data-feature="incremental-build"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/build-selection/">Incremental builds</a></h3><p>Update changed definitions, changed Python <code>lib/</code> helpers and their dependents while leaving unchanged parts in place. Override per build with <code>--rebuild</code>, <code>--no-rebuild</code>, <code>--no-impact</code> or a build-selection file.</p></div>
+<div class="feature-row" data-feature="build-preview"><h3><a href="https://docs.weaverstack.dev/reference/cli/#dry-runs">Dry runs across commands</a></h3><p>Preview what <code>build</code>, <code>load</code>, <code>test</code>, <code>mirror</code>, <code>wipe</code> or <code>unbind</code> will create, update, prune or drop before changing anything.</p></div>
 <div class="feature-row" data-feature="bundles"><h3><a href="https://docs.weaverstack.dev/estate/automation-and-deployment/build-bundles/">Build bundles</a></h3><p>Prepare a fixed deployment plan, review it and apply it later without changing the plan.</p></div>
 
-<div class="feature-row" data-feature="data-protection"><h3><a href="https://docs.weaverstack.dev/lakehouse/protecting-data/">Rebuild protection</a></h3><p>Keep irreplaceable sources outside managed targets, and protect owned tables or folders from being dropped and recreated during Build.</p></div>
+<div class="feature-row" data-feature="data-protection"><h3><a href="https://docs.weaverstack.dev/lakehouse/protecting-data/">Rebuild protection</a></h3><p>Keep irreplaceable sources outside managed targets, protect owned tables or folders from Build drops with <code>Prohibit rebuild</code>, or keep data for one change with <code>--no-rebuild</code>.</p></div>
 </div>
 <figure class="feature-spotlight mirror-spotlight" data-spotlight="mirror" aria-labelledby="mirror-title">
 <h3 id="mirror-title">Develop against existing data with Mirror</h3>

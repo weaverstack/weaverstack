@@ -98,7 +98,7 @@
             </div>
             <div class="capability-row">
               <h3>Rejected rows with a reason</h3>
-              <p>Rows with a duplicate key or a missing required value are recorded with the reason. With fault-tolerant loading, they are set aside and the remaining rows load.</p>
+              <p>Rows with a duplicate key or a missing required value are recorded with the reason. With fault-tolerant loading, they are set aside and the remaining rows load unless rejects exceed the table's reject percentage threshold (default 5%).</p>
             </div>
             <div class="capability-row">
               <h3>Limits on large changes</h3>
@@ -106,7 +106,7 @@
             </div>
             <div class="capability-row">
               <h3>Only changed rows are written</h3>
-              <p>Each row carries a row signature, and only rows whose signature changed are updated. Every row records when it was inserted and last updated, so the tables built from it can read just the changes.</p>
+              <p>Each row carries a row signature, and only rows whose signature changed are updated (with optional <code>Comparison exclusions</code> for volatile columns). Every row records insert, update and delete timestamps, and <code>Track changes: true</code> keeps replaced and removed rows as ended rows.</p>
             </div>
             <div class="capability-row">
               <h3>Incremental processing, including late-arriving rows</h3>
@@ -114,7 +114,7 @@
             </div>
             <div class="capability-row">
               <h3>Rebuild protection</h3>
-              <p>Mark a table whose history can't be loaded again, and Build will not drop and recreate it.</p>
+              <p>Mark a table whose history can't be loaded again with <code>Prohibit rebuild</code>, or keep existing data for a single build with <code>--no-rebuild</code>.</p>
             </div>
           </div>
           <p><a class="text-link" href="https://docs.weaverstack.dev/reference/operation-behaviour/load/">Load behaviour →</a></p>

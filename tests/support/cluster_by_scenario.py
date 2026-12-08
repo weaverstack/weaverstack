@@ -1,13 +1,19 @@
-"""Clustering at creation and in place, on both engines, as one scenario.
+"""Clustering at creation, and a Lakehouse load's repair, as one scenario.
 
 :func:`run_lakehouse` and :func:`run_warehouse` are given a Session and
 execute real Build actions through ``execute_install_action``: tables created
-clustered, and tables that keep their rows gaining, changing and losing their
-clustering. A desktop calls them with its ``ConsoleSession``; Fabric is sent
-this module's source and calls them with a ``NotebookSession``. It imports
-only Weaver and the standard library, so both positions run the same code and
-are held to the same expectations (:func:`assert_lakehouse`,
+clustered, by each route. A desktop calls them with its ``ConsoleSession``;
+Fabric is sent this module's source and calls them with a ``NotebookSession``.
+It imports only Weaver and the standard library, so both positions run the
+same code and are held to the same expectations (:func:`assert_lakehouse`,
 :func:`assert_warehouse`).
+
+A load repairs a Lakehouse Table's clustering where Spark is, so Fabric's run
+is also handed its Spark session and calls
+``weaver.runtime.clustering.reconcile_clustering`` on tables that keep their
+rows while gaining, changing and losing their clustering. A Warehouse load's
+repair is ``_.[Reconcile keys]``, proven in
+``tests/fabric/test_key_reconciliation_primitive.py``.
 
 Every table is small and named for the position that made it, so the two
 positions share one schema in the suite's fixed items.
@@ -17,7 +23,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from dataclasses import replace
 
 SCHEMA = "WeaverClusterBy"
@@ -95,12 +100,16 @@ def _parameters(row):
     return dict(_decoded(row.get("operationParameters")) or {})
 
 
-def run_lakehouse(session, workspace, *, position, lakehouse):
-    """Create and re-cluster this position's Lakehouse tables; return what was seen."""
+def run_lakehouse(session, workspace, *, position, lakehouse, native_spark=None):
+    """Create this position's Lakehouse tables clustered; return what was seen.
+
+    Given ``native_spark``, also repair the clustering of tables that hold rows, as a
+    load does before it reads or writes.
+    """
 
     from weaver.build_bundle import execute_install_action
     from weaver.build_bundle.executors.base import InstallationContext, ResolvedTarget
-    from weaver.build_bundle.in_place import CLUSTER_TABLE, VERIFY_TABLE
+    from weaver.build_bundle.in_place import VERIFY_TABLE
     from weaver.build_bundle.installer import MutationBindings
     from weaver.mutation.targets import BoundTarget
     from weaver.targets import ItemRef
@@ -195,6 +204,7 @@ def run_lakehouse(session, workspace, *, position, lakehouse):
         "change",
         "lose",
         "same",
+        "absent",
     )
     sql(
         f"CREATE SCHEMA IF NOT EXISTS {destination.qualified_schema(SCHEMA)}",
@@ -204,7 +214,13 @@ def run_lakehouse(session, workspace, *, position, lakehouse):
         sql(f"DROP TABLE IF EXISTS {table(case)}", exact_case=True)
 
     audited = ["OrderDate", "Row delete datetime"]
-    seen = {"created": {}, "before": {}, "clustered": {}, "after": {}}
+    seen = {
+        "created": {},
+        "before": {},
+        "repaired": {},
+        "after": {},
+        "in_place": native_spark is not None,
+    }
     seen["created"]["direct"] = execute(
         "direct", lake_document(named("direct"), audited)
     )
@@ -219,7 +235,7 @@ def run_lakehouse(session, workspace, *, position, lakehouse):
     )
     seen["created"]["plain"] = execute("plain", lake_document(named("plain")))
     seen["created"]["gain"] = execute("gain", lake_document(named("gain")))
-    for case in ("change", "lose", "same"):
+    for case in ("change", "lose", "same", "absent"):
         seen["created"][case] = execute(case, lake_document(named(case), ["OrderDate"]))
     # A clustered Table whose statistics property is set takes a write.
     values = ", ".join("true" if n == 3 else str(n) for n in range(1, WIDE + 1))
@@ -230,32 +246,30 @@ def run_lakehouse(session, workspace, *, position, lakehouse):
         f"TIMESTAMP'{LIVE}'",
         exact_case=True,
     )
-    for case in ("gain", "change", "lose", "same"):
+    kept = ("gain", "change", "lose", "same", "absent")
+    for case in kept:
         seed(case)
-    for case in ("gain", "change", "lose", "same", "widen"):
+    for case in (*kept, "widen"):
         seen["before"][case] = observe(case)
 
-    declared = {
-        "gain": ["OrderDate"],
-        "change": ["Region"],
-        "lose": [],
-        "same": ["OrderDate"],
-    }
-    for case, cluster_by in declared.items():
-        seen["clustered"][case] = execute(
-            case,
-            lake_document(named(case), cluster_by),
-            kind=CLUSTER_TABLE,
-            label=f"cluster-{named(case)}",
-        )
-    # Clustered by one column beyond Delta's first 32, then by another: the
-    # statistics property changes under a clustered Table.
-    seen["clustered"]["widen"] = execute(
-        "widen",
-        lake_document(named("widen"), ["C40"], columns=wide_columns()),
-        kind=CLUSTER_TABLE,
-        label=f"cluster-{named('widen')}",
-    )
+    if native_spark is not None:
+        from weaver.runtime.clustering import reconcile_clustering
+
+        # What each Table's ``Cluster by`` row holds when its load starts. The
+        # statistics property changes under a clustered Table where it moves
+        # from one column beyond Delta's first 32 to another.
+        recorded = {
+            "gain": ["OrderDate"],
+            "change": ["Region"],
+            "lose": [],
+            "same": ["OrderDate"],
+            "absent": ["Missing"],
+            "widen": ["C40"],
+        }
+        for case, cluster_by in recorded.items():
+            seen["repaired"][case] = list(
+                reconcile_clustering(native_spark, table(case), cluster_by)
+            )
     # The shape check of a clustered Table whose document declares the
     # protocol it was created with.
     seen["verified"] = execute(
@@ -276,16 +290,15 @@ def run_lakehouse(session, workspace, *, position, lakehouse):
 
 
 def assert_lakehouse(seen):
-    created, before, clustered, after = (
+    created, before, repaired, after = (
         seen["created"],
         seen["before"],
-        seen["clustered"],
+        seen["repaired"],
         seen["after"],
     )
     failed = {
         name: one["error"]
-        for group in (created, clustered)
-        for name, one in group.items()
+        for name, one in created.items()
         if one["status"] != "succeeded"
     }
     assert not failed, failed
@@ -316,10 +329,16 @@ def assert_lakehouse(seen):
     assert stats.split(",") == [*leading, "`C40`"]
     assert operations("wide")[-1] == "WRITE"
 
+    assert seen["verified"]["status"] == "succeeded", seen["verified"]["error"]
+    if not seen["in_place"]:
+        assert repaired == {}
+        return
+
     # The property never leaves out a column the Table is clustered by, so
     # the clustering is removed before it changes.
     assert before["widen"]["clustering"] == ["C39"]
     assert after["widen"]["clustering"] == ["C40"]
+    assert repaired["widen"] == ["clustering", None]
     stats = after["widen"]["properties"]["delta.dataSkippingStatsColumns"]
     assert stats.split(",") == [*leading, "`C40`"]
     changed = after["widen"]["operations"][before["widen"]["version"] + 1 :]
@@ -330,7 +349,7 @@ def assert_lakehouse(seen):
     ]
 
     # In place: the rows are the same before and after.
-    for case in ("gain", "change", "lose", "same"):
+    for case in ("gain", "change", "lose", "same", "absent"):
         assert before[case]["rows"]["n"] == ROWS
         assert after[case]["rows"] == before[case]["rows"], case
 
@@ -339,29 +358,31 @@ def assert_lakehouse(seen):
 
     assert before["gain"]["clustering"] == []
     assert after["gain"]["clustering"] == ["OrderDate"]
-    assert clustered["gain"]["details"]["clustering_changed"] is True
+    assert repaired["gain"] == ["clustering", None]
     # One plain OPTIMIZE follows, which commits only where it rewrote a file.
-    assert clustered["gain"]["details"]["optimised"] == "OPTIMIZE"
     assert since("gain")[0] == ["CLUSTER BY", None]
     assert since("gain")[1:] in ([], [["OPTIMIZE", "false"]])
 
     # Already clustered by other columns: only a full OPTIMIZE re-lays it.
     assert before["change"]["clustering"] == ["OrderDate"]
     assert after["change"]["clustering"] == ["Region"]
-    assert clustered["change"]["details"]["clustered_before"] == ["OrderDate"]
-    assert clustered["change"]["details"]["optimised"] == "OPTIMIZE FULL"
+    assert repaired["change"] == ["clustering", None]
     assert since("change") == [["CLUSTER BY", None], ["OPTIMIZE", "true"]]
 
     assert after["lose"]["clustering"] == []
-    assert clustered["lose"]["details"]["optimised"] is None
+    assert repaired["lose"] == ["clustering", None]
     assert since("lose") == [["CLUSTER BY", None]]
 
-    # Declared and physical agree: one read, and no commit.
-    assert clustered["same"]["details"]["clustering_changed"] is False
+    # Recorded and physical agree: one read, and no commit.
+    assert repaired["same"] == [None, None]
     assert after["same"]["version"] == before["same"]["version"]
     assert after["same"]["clustering"] == ["OrderDate"]
 
-    assert seen["verified"]["status"] == "succeeded", seen["verified"]["error"]
+    # A column the Table lacks is reported, and the Table is left as it was.
+    assert repaired["absent"][0] is None
+    assert "it has no column Missing" in repaired["absent"][1]
+    assert after["absent"]["version"] == before["absent"]["version"]
+    assert after["absent"]["clustering"] == ["OrderDate"]
 
 
 # --- Warehouse ----------------------------------------------------------------------
@@ -396,16 +417,11 @@ def warehouse_document(
 
 
 def run_warehouse(session, workspace, *, position, warehouse):
-    """Create and re-cluster this position's Warehouse tables; return what was seen."""
+    """Create this position's Warehouse tables clustered; return what was seen."""
 
     from weaver.build_bundle import execute_install_action
     from weaver.build_bundle.executors.base import InstallationContext, ResolvedTarget
-    from weaver.build_bundle.in_place import (
-        CLUSTER_TABLE,
-        VERIFY_TABLE,
-        warehouse_cluster_instruction,
-        warehouse_shape_check,
-    )
+    from weaver.build_bundle.in_place import VERIFY_TABLE, warehouse_shape_check
     from weaver.build_bundle.installer import MutationBindings
     from weaver.mutation.targets import BoundTarget
     from weaver.targets import ItemRef
@@ -441,64 +457,17 @@ def run_warehouse(session, workspace, *, position, warehouse):
     def create(case, document):
         return script(named(case), "build_table", document.create_ddl().content)
 
-    def swap(case, document):
-        payload = json.dumps(warehouse_cluster_instruction(document.document)).encode()
-        action = _action(
-            f"cluster-{named(case)}", CLUSTER_TABLE, "cluster_warehouse_table", payload
-        )
-        started = time.monotonic()
-        outcome = _outcome(execute_install_action(action, payload, context=context))
-        return {**outcome, "seconds": round(time.monotonic() - started, 1)}
-
-    def seed(case):
-        executor.execute_script(
-            f"insert into {table(case)} ([OrderId], [OrderDate], [Region], "
-            "[Row insert datetime], [Row update datetime], [Row delete datetime], "
-            "[Row signature]) "
-            "select value, dateadd(day, value % 300, cast('2024-01-01' as date)), "
-            "concat('R', value % 7), sysutcdatetime(), sysutcdatetime(), "
-            f"cast('{LIVE}' as datetime2(6)), "
-            "convert(varbinary(32), hashbytes('SHA2_256', cast(value as varchar(20)))) "
-            f"from generate_series(1, {ROWS});"
-        )
-
-    def rows(case):
-        return dict(
-            executor.query(
-                "select count(*) as n, count(distinct [OrderKey]) as keys, "
-                "sum(cast([OrderKey] as decimal(38, 0))) as key_sum, "
-                "checksum_agg(checksum([OrderId], [OrderDate], [Region])) as chk "
-                f"from {table(case)}"
-            )[0]
-        )
-
-    def catalogue():
-        """Each of this position's tables as the Warehouse's own catalogue has it."""
+    def clustering():
+        """What each of this position's tables is clustered by."""
 
         like = named("").replace("_", "[_]") + "%"
-        where = (
-            f"t.schema_id = schema_id(N'{SCHEMA}') and (t.name like N'{like}' "
-            "or t.name like N'weaver[_]%')"
-        )
-        found = {}
-        for row in executor.query(
-            f"select t.name, t.object_id from sys.tables as t where {where}"
-        ):
-            found[str(row["name"])] = {
-                "object_id": int(row["object_id"]),
-                "columns": [],
-                "clustering": [],
-                "constraints": [],
-            }
-        for row in executor.query(
-            "select t.name as table_name, c.name, type_name(c.user_type_id) as type, "
-            "c.max_length, c.[precision], c.scale, c.is_nullable, c.is_identity, "
-            "c.collation_name from sys.columns as c "
-            "inner join sys.tables as t on t.object_id = c.object_id "
-            f"where {where} order by t.name, c.column_id"
-        ):
-            row = dict(row)
-            found[str(row.pop("table_name"))]["columns"].append(row)
+        where = f"t.schema_id = schema_id(N'{SCHEMA}') and t.name like N'{like}'"
+        found = {
+            str(row["name"]): []
+            for row in executor.query(
+                f"select t.name from sys.tables as t where {where}"
+            )
+        }
         for row in executor.query(
             "select t.name as table_name, c.name from sys.index_columns as ic "
             "inner join sys.columns as c on c.object_id = ic.object_id "
@@ -507,40 +476,21 @@ def run_warehouse(session, workspace, *, position, warehouse):
             f"where {where} and ic.data_clustering_ordinal > 0 "
             "order by t.name, ic.data_clustering_ordinal"
         ):
-            found[str(row["table_name"])]["clustering"].append(str(row["name"]))
-        for row in executor.query(
-            "select t.name as table_name, k.name, k.type from sys.key_constraints as k "
-            "inner join sys.tables as t on t.object_id = k.parent_object_id "
-            f"where {where} order by t.name, k.name"
-        ):
-            found[str(row["table_name"])]["constraints"].append(
-                [str(row["name"]), str(row["type"]).strip()]
-            )
+            found[str(row["table_name"])].append(str(row["name"]))
         return found
 
-    cases = (
-        "declared",
-        "inferred",
-        "refused",
-        "gain",
-        "change",
-        "lose",
-        "same",
-        "rollback",
-    )
-    reader = f"[{SCHEMA}].[{named('gain_reader')}]"
+    cases = ("declared", "inferred", "refused", "plain")
     executor.execute_script(
         f"if schema_id(N'{SCHEMA}') is null exec(N'create schema [{SCHEMA}]');"
     )
 
     def clear():
-        executor.execute_script(f"drop view if exists {reader};")
         for case in cases:
             executor.execute_script(f"drop table if exists {table(case)};")
 
     clear()
     flagged = WAREHOUSE_SELECT + ", cast(0 as bit) as Flag"
-    seen = {"created": {}, "clustered": {}, "before_rows": {}, "after_rows": {}}
+    seen = {"created": {}}
     seen["created"]["declared"] = create(
         "declared", warehouse_document(named("declared"), ["OrderDate", "Region"])
     )
@@ -557,61 +507,16 @@ def run_warehouse(session, workspace, *, position, warehouse):
         "refused",
         warehouse_document(named("refused"), ["Flag"], declared=False, select=flagged),
     )
-    seen["created"]["gain"] = create("gain", warehouse_document(named("gain")))
-    seen["created"]["rollback"] = create(
-        "rollback", warehouse_document(named("rollback"))
-    )
-    for case in ("change", "lose", "same"):
-        seen["created"][case] = create(
-            case, warehouse_document(named(case), ["OrderDate"])
-        )
-    kept = ("gain", "change", "lose", "same", "rollback")
-    for case in kept:
-        seed(case)
-    executor.execute_script(
-        f"create view {reader} as select [OrderId] from {table('gain')};"
-    )
-    for case in kept:
-        seen["before_rows"][case] = rows(case)
-    seen["before"] = catalogue()
-
-    declared = {
-        "gain": ["OrderDate"],
-        "change": ["Region"],
-        "lose": [],
-        "same": ["OrderDate"],
-    }
-    for case, cluster_by in declared.items():
-        seen["clustered"][case] = swap(
-            case, warehouse_document(named(case), cluster_by)
-        )
-    # The key constraint is added last. Naming a column the table lacks fails
-    # there, after the copy and both renames.
-    seen["rolled_back"] = swap(
-        "rollback",
-        warehouse_document(
-            named("rollback"), ["OrderDate"], declared=False, key="Missing"
-        ),
-    )
+    seen["created"]["plain"] = create("plain", warehouse_document(named("plain")))
     # The shape check creates its scratch table clustered, and still passes.
     seen["verified"] = script(
-        f"verify-{named('same')}",
+        f"verify-{named('declared')}",
         VERIFY_TABLE,
-        warehouse_shape_check(warehouse_document(named("same"), ["OrderDate"])),
+        warehouse_shape_check(
+            warehouse_document(named("declared"), ["OrderDate", "Region"])
+        ),
     )
-    for case in kept:
-        seen["after_rows"][case] = rows(case)
-    seen["after"] = catalogue()
-    seen["reader_rows"] = int(
-        executor.query(f"select count(*) as n from {reader}")[0]["n"]
-    )
-    executor.execute_script(
-        f"insert into {table('gain')} ([OrderId], [OrderDate], [Region], "
-        "[Row insert datetime], [Row update datetime], [Row delete datetime], "
-        "[Row signature]) values (0, null, 'new', sysutcdatetime(), sysutcdatetime(), "
-        f"cast('{LIVE}' as datetime2(6)), convert(varbinary(32), hashbytes('SHA2_256', 'new')));"
-    )
-    seen["identity_after_insert"] = rows("gain")
+    seen["clustering"] = clustering()
     clear()
     return _plain(seen)
 
@@ -620,76 +525,23 @@ def assert_warehouse(seen, *, position):
     def named(case):
         return f"{position}_{case}"
 
-    created, clustered = seen["created"], seen["clustered"]
+    created, clustering = seen["created"], seen["clustering"]
     failed = {
         name: one["error"]
-        for group in (created, clustered)
-        for name, one in group.items()
+        for name, one in created.items()
         if one["status"] != "succeeded"
     }
     assert not failed, failed
-    before, after = seen["before"], seen["after"]
-    # A swapped table is back in OneLake, as another Delta table, before its
-    # action ends; one already clustered as declared is only read.
-    for case in ("gain", "change", "lose"):
-        details = clustered[case]["details"]
-        assert details["clustering_changed"], case
-        assert details["published_after_seconds"] >= 0, case
-    assert clustered["same"]["details"] == {
-        "cluster_by": ["OrderDate"],
-        "clustering_changed": False,
-    }
 
     # Created clustered, from a declared and from an inferred shape.
-    assert before[named("declared")]["clustering"] == ["OrderDate", "Region"]
-    assert before[named("inferred")]["clustering"] == [
-        "OrderDate",
-        "Row delete datetime",
-    ]
-    assert before[named("gain")]["clustering"] == []
+    assert clustering[named("declared")] == ["OrderDate", "Region"]
+    assert clustering[named("inferred")] == ["OrderDate", "Row delete datetime"]
+    assert clustering[named("plain")] == []
     # An inferred bit column is refused before the create, in Weaver's words.
     assert seen["refused"]["status"] == "failed"
     assert (
         "Cluster by names Flag, and a Warehouse cannot cluster by its type, bit"
         in seen["refused"]["error"]
     )
-    assert named("refused") not in before
-
-    # In place: every row, key and identity value survives the swap, and so
-    # does each column as it was, with the key constraint added again.
-    for case in ("gain", "change", "lose", "same", "rollback"):
-        assert seen["before_rows"][case]["n"] == ROWS
-        assert seen["before_rows"][case]["keys"] == ROWS
-        assert seen["after_rows"][case] == seen["before_rows"][case], case
-        table = named(case)
-        assert after[table]["columns"] == before[table]["columns"], case
-        assert after[table]["constraints"] == [[f"PK_{table}", "PK"]], case
-    identity = [
-        column["name"]
-        for column in after[named("gain")]["columns"]
-        if column["is_identity"] in (True, 1, "True")
-    ]
-    assert identity == ["OrderKey"]
-
-    def swapped(case):
-        return after[named(case)]["object_id"] != before[named(case)]["object_id"]
-
-    assert after[named("gain")]["clustering"] == ["OrderDate"] and swapped("gain")
-    assert before[named("change")]["clustering"] == ["OrderDate"]
-    assert after[named("change")]["clustering"] == ["Region"] and swapped("change")
-    assert after[named("lose")]["clustering"] == [] and swapped("lose")
-    # Declared and physical agree: the table is read and not copied.
-    assert after[named("same")]["clustering"] == ["OrderDate"]
-    assert not swapped("same")
-
-    # A failure after the renames leaves the table as it was, and no other.
-    assert seen["rolled_back"]["status"] == "failed", seen["rolled_back"]
-    assert after[named("rollback")] == before[named("rollback")]
-    assert not [name for name in after if name.startswith("weaver_")], list(after)
-
-    # A View made before the swap reads the table after it, and a later insert
-    # takes a new, distinct identity value.
-    assert seen["reader_rows"] == ROWS
-    assert seen["identity_after_insert"]["n"] == ROWS + 1
-    assert seen["identity_after_insert"]["keys"] == ROWS + 1
+    assert named("refused") not in clustering
     assert seen["verified"]["status"] == "succeeded", seen["verified"]["error"]

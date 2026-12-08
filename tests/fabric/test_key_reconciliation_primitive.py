@@ -13,6 +13,10 @@ on the repaired table are Fabric's answers.
 The declared key is two columns in an order that is not the table's column
 order, so a repair that took the columns in table order would be seen.
 
+Clustering is the same call. A Warehouse has no statement that alters it, so
+whether a copy can be swapped into a table's place inside a procedure, with
+its rows, its key and the views that read it, is Fabric's answer too.
+
 One table serves every claim. Each test puts the table's constraint and its
 dictionary row into the state its claim starts from, so none depends on the
 test before it.
@@ -37,7 +41,12 @@ from sql_support import (
 from support.weaver_test import weaver_test
 
 from weaver.catalogue.render import InstallationScope, render_merge
-from weaver.catalogue.tables import KEY_DICTIONARY, KEY_PRIMARY
+from weaver.catalogue.tables import (
+    KEY_CLUSTER,
+    KEY_DICTIONARY,
+    KEY_PRIMARY,
+    KEY_TYPE_VOCABULARY,
+)
 from weaver.declaration import read_source_document
 from weaver.declaration.model import WAREHOUSE, WeaverItemId
 from weaver.declaration.tsql_load import (
@@ -103,11 +112,21 @@ def _scoped(object_name: str) -> str:
     )
 
 
-def _declare(executor, columns: str | None, *, object_name: str = OBJECT) -> None:
-    """Leave ``_.KeyDictionary`` holding ``columns`` for the object, or nothing."""
+def _declare(
+    executor,
+    columns: str | None,
+    *,
+    object_name: str = OBJECT,
+    key_type: str = KEY_PRIMARY,
+) -> None:
+    """Leave ``_.KeyDictionary`` holding ``columns`` for the object, or nothing.
+
+    Only rows of ``key_type`` are replaced. An empty ``columns`` is a row.
+    """
 
     executor.execute_script(
-        f"delete from [_].[KeyDictionary] where {_scoped(object_name)};"
+        f"delete from [_].[KeyDictionary] where {_scoped(object_name)} "
+        f"and [Key type] = N'{KEY_TYPE_VOCABULARY[key_type]}';"
     )
     if columns is None:
         return
@@ -120,7 +139,7 @@ def _declare(executor, columns: str | None, *, object_name: str = OBJECT) -> Non
                     "item_name": ITEM.item_name,
                     "schema_name": SCHEMA,
                     "object_name": object_name,
-                    "key_type": KEY_PRIMARY,
+                    "key_type": key_type,
                     "column_set": columns,
                     "signature": "test",
                 }
@@ -170,6 +189,58 @@ def _key(executor) -> Key | None:
         columns=str(row["key_columns"]),
         constraint_id=int(row["constraint_id"]),
     )
+
+
+def _cluster(executor, columns: str | None) -> None:
+    """The object's ``Cluster by`` row: its columns, none of them, or no row."""
+
+    _declare(executor, columns, key_type=KEY_CLUSTER)
+
+
+@dataclass(frozen=True)
+class Table:
+    """The table under its name: which object, clustered by what, read how."""
+
+    object_id: int
+    clustering: str
+    working: tuple[str, ...]
+    through_view: int
+
+
+def _table(executor) -> Table:
+    # A system view and a user table cannot share a Warehouse query.
+    (found,) = executor.query(f"select object_id(N'{TABLE}', 'U') as object_id")
+    clustering = executor.query(
+        "select c.name from sys.index_columns as ic "
+        "join sys.columns as c on c.object_id = ic.object_id "
+        "and c.column_id = ic.column_id "
+        f"where ic.object_id = object_id(N'{TABLE}', 'U') "
+        "and ic.data_clustering_ordinal > 0 order by ic.data_clustering_ordinal"
+    )
+    working = executor.query(
+        f"select name from sys.tables where schema_id = schema_id(N'{SCHEMA}') "
+        "and name like N'weaver[_]%' order by name"
+    )
+    (view,) = executor.query(f"select count(*) as n from [{SCHEMA}].[{VIEW}]")
+    return Table(
+        object_id=int(found["object_id"]),
+        clustering=", ".join(str(row["name"]) for row in clustering),
+        working=tuple(str(row["name"]) for row in working),
+        through_view=int(view["n"]),
+    )
+
+
+def _clustered(executor, columns: str | None) -> Table:
+    """Leave the table clustered by ``columns``, by the procedure under test."""
+
+    _cluster(executor, columns or "")
+    executor.execute_script(
+        f"exec [_].[Reconcile keys] @object_name = N'{SCHEMA}.{OBJECT}'"
+        f", @item_name = N'{ITEM.item_name}';"
+    )
+    table = _table(executor)
+    assert table.clustering == (columns or ""), table
+    return table
 
 
 def _seen(executor, result=None) -> Seen:
@@ -249,6 +320,7 @@ def estate(clean_disposable_warehouse, fabric_workspace, fabric_initialise_catal
     sql.execute_script(f"create view [{SCHEMA}].[{VIEW}] as select * from {TABLE};")
     yield Estate(sql, built)
     _declare(sql, None)
+    _cluster(sql, None)
     _declare(sql, None, object_name=VIEW)
     _drop(sql)
     forget_installations(sql)
@@ -379,3 +451,132 @@ def test_an_address_that_is_not_a_table_is_left_alone(estate):
         f"object_id(N'[{SCHEMA}].[{VIEW}]')"
     )
     assert int(row["n"]) == 1
+
+
+# --- clustering -----------------------------------------------------------------------
+
+
+def _settled(executor, clustering: str | None) -> Table:
+    """A loaded table with its declared key, clustered by ``clustering``."""
+
+    _declare(executor, DECLARED)
+    _constrain(executor, ("Region", "Customer id"), name=CONSTRAINT)
+    _cluster(executor, None)
+    _start(executor)
+    assert _load(executor).succeeded
+    return _clustered(executor, clustering)
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_a_load_clusters_a_table_and_keeps_its_rows_key_and_readers(estate):
+    executor = estate.sql
+    before = _settled(executor, None)
+    _cluster(executor, "Region, Customer id")
+
+    result = _load(executor)
+    seen, table = _seen(executor, result), _table(executor)
+
+    assert result.succeeded and result.repaired == "clustering"
+    assert result.repair_error is None
+    assert table.clustering == "Region, Customer id"
+    # A copy took the table's place: another object, with the declared key,
+    # the rows it held, and the view made before the swap still reading it.
+    assert table.object_id != before.object_id
+    assert (seen.key.name, seen.key.columns) == (CONSTRAINT, DECLARED)
+    assert seen.rows == table.through_view == len(ROWS)
+    assert table.working == ()
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_a_load_changes_and_removes_clustering(estate):
+    executor = estate.sql
+    first = _settled(executor, "Region")
+
+    _cluster(executor, "Customer id, Region")
+    changed = _load(executor)
+    second = _table(executor)
+    _cluster(executor, "")
+    removed = _load(executor)
+    third = _table(executor)
+
+    assert changed.succeeded and changed.repaired == "clustering"
+    assert second.clustering == "Customer id, Region"
+    assert removed.succeeded and removed.repaired == "clustering"
+    assert third.clustering == ""
+    assert len({first.object_id, second.object_id, third.object_id}) == 3
+    assert _seen(executor).rows == len(ROWS)
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_a_load_leaves_matching_and_undeclared_clustering_alone(estate):
+    """No row says nothing about the table, never "remove the clustering"."""
+
+    executor = estate.sql
+    before = _settled(executor, "Region")
+
+    matching = _load(executor)
+    after_matching = _table(executor)
+    _cluster(executor, None)
+    silent = _load(executor)
+    after_silent = _table(executor)
+
+    for result in (matching, silent):
+        assert result.succeeded and result.repaired is None
+        assert result.repair_error is None
+    # The same table object: nothing was copied.
+    assert after_matching == before
+    assert after_silent == before
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_a_swap_takes_the_declared_key_and_reports_both(estate):
+    executor = estate.sql
+    _settled(executor, None)
+    _constrain(executor, ("Customer id",), name="PK_Wrong")
+    _cluster(executor, "Region")
+
+    result = _load(executor)
+    seen = _seen(executor, result)
+
+    assert result.succeeded and result.repaired == "clustering, primary key"
+    assert (seen.key.name, seen.key.columns) == (CONSTRAINT, DECLARED)
+    assert _table(executor).clustering == "Region"
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_clustering_that_cannot_be_built_is_reported_and_the_load_goes_on(estate):
+    executor = estate.sql
+    before = _settled(executor, "Region")
+    key = _key(executor)
+    _cluster(executor, "No such column")
+    _start(executor, rows=[*ROWS, ("c3", "east", "Three")])
+
+    result = _load(executor)
+    seen = _seen(executor, result)
+
+    # The copy was rolled back: the same table and constraint, and no working
+    # table left behind. The load then ran on the table as it was.
+    assert result.succeeded and result.repaired is None
+    assert "could not be clustered by (No such column)" in result.repair_error
+    assert _table(executor) == Table(
+        before.object_id, "Region", (), through_view=len(ROWS) + 1
+    )
+    assert seen.key == key
+    assert seen.rows == len(ROWS) + 1
+
+
+@weaver_test(remote=True, resources={"tds"})
+def test_the_entry_point_records_a_repair_in_the_log(estate):
+    executor = estate.sql
+    _settled(executor, None)
+    _cluster(executor, "Region")
+
+    executor.execute_script(f"exec [_].[Load] @object_name = N'{SCHEMA}.{OBJECT}';")
+
+    (logged,) = executor.query(
+        "select top (1) [Message] as message, [Result] as result from [_].[Log] "
+        f"where [Schema name] = N'{SCHEMA}' and [Object name] = N'{OBJECT}' "
+        "order by [Completed datetime] desc"
+    )
+    assert _table(executor).clustering == "Region"
+    assert logged["message"] == "Repaired before the load: clustering"

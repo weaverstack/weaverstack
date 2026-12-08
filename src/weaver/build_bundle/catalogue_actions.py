@@ -161,8 +161,7 @@ def render_catalogue_upgrade(catalogue, *, catalogue_target, signatures=()):
     :func:`~weaver.build_bundle.legacy_signatures.upgrade_legacy_signatures`.
     """
 
-    from ..catalogue.state import INTRODUCED_COLUMNS
-    from ..catalogue.tables import CATALOGUE_TABLES, SEMANTIC_TABLES
+    from ..catalogue.tables import SEMANTIC_TABLES
     from ..errors import BuildError
 
     statements = []
@@ -170,20 +169,6 @@ def render_catalogue_upgrade(catalogue, *, catalogue_target, signatures=()):
         from ..catalogue.installation import render_installation_upgrade
 
         statements.append(render_installation_upgrade(catalogue.installation_upgrade))
-    declared = {table.name: table for table in CATALOGUE_TABLES}
-    for table, column in catalogue.schema_additions:
-        if column not in INTRODUCED_COLUMNS.get(table, ()):
-            raise BuildError(f"Unsupported catalogue column upgrade {table}.{column}")
-        owner = declared[table]
-        data_type = next(
-            spec.warehouse_type for spec in owner.columns if spec.public_name == column
-        )
-        target = f"[_].{identifier(table)}"
-        statements.append(
-            f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID({literal(target)}) "
-            f"AND name = {literal(column)})\n"
-            f"ALTER TABLE {target} ADD {identifier(column)} {data_type} NULL;"
-        )
     removals = {}
     semantic = {table.name: table for table in SEMANTIC_TABLES}
     for table, column in catalogue.schema_removals:

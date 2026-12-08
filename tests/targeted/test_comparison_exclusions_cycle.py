@@ -468,7 +468,7 @@ def test_a_table_that_excluded_nothing_records_nothing(tmp_path):
 
 
 @weaver_test()
-def test_an_older_catalogue_gains_the_exclusions_column_in_place(tmp_path):
+def test_an_older_catalogue_is_read_without_the_exclusions_column(tmp_path):
     """A catalogue built before the key existed keeps every row it holds."""
 
     from test_semantic_model_build_cycle import bundle_for, prepared
@@ -508,19 +508,8 @@ def test_an_older_catalogue_gains_the_exclusions_column_in_place(tmp_path):
         BuildState(catalogue, state.target_inventories),
         "comparison-exclusions-upgrade",
     )
-    upgrade = next(
-        action
-        for _, _, action in bundle.plan.actions()
-        if action.id == "upgrade-catalogue"
+    # Read without the column, and no action adds one: the table's own check
+    # brings it to its document (tests/test_catalogue_reshape_cycle.py).
+    assert all(
+        action.id != "upgrade-catalogue" for _, _, action in bundle.plan.actions()
     )
-    sql = bundle.store.read(bundle.location / upgrade.payload).decode()
-
-    assert set(catalogue.schema_additions) == {
-        ("TableDictionary", "Comparison exclusions")
-    }
-    assert (
-        "ALTER TABLE [_].[TableDictionary] ADD [Comparison exclusions] "
-        "varchar(max) NULL;" in sql
-    )
-    assert "DROP " not in sql
-    assert "DELETE FROM" not in sql

@@ -88,12 +88,29 @@ class _TableReader(_Bound):
         self._schema = schema
         self._name = name
 
-    def dataframe(self):
-        """Read rows by Delta path without relying on an attached Lakehouse."""
+    def dataframe(self, is_current: bool = False):
+        """Read rows by Delta path without relying on an attached Lakehouse.
 
-        return self.spark.read.format("delta").load(
+        Every stored column and every row is returned. A source declared
+        ``Track changes: true`` keeps the rows its loads replaced and removed,
+        and ``is_current`` leaves them out. The shortcut may reach a Lakehouse
+        or a Warehouse table, so the delete datetime is found in either
+        spelling; a table with neither holds no such rows and is returned
+        whole.
+        """
+
+        frame = self.spark.read.format("delta").load(
             self.lakehouse.table_path(self._schema, self._name)
         )
+        if not is_current:
+            return frame
+
+        from .declaration.metadata import AUDIT_DELETE, PYTHON, audit_column_name
+        from .runtime.delta_sql import is_current as current_rows
+
+        spellings = (audit_column_name(AUDIT_DELETE, PYTHON), AUDIT_DELETE)
+        stored = next((name for name in frame.columns if name in spellings), None)
+        return frame if stored is None else frame.where(current_rows(stored))
 
     def empty_dataframe(self):
         """Return this table's shape with no rows."""

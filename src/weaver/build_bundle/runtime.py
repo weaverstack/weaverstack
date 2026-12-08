@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from ..catalogue.builtin import standard_surface_references
+from ..catalogue.tables import CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE
 from ..declaration.metadata import ObjectId
-from ..declaration.model import WeaverDocumentId, WeaverItemId
-from ..etl import FILE_TYPE, PROCEDURE_TYPE
+from ..declaration.model import (
+    PROCEDURE_SHAPE,
+    WAREHOUSE,
+    WeaverDocumentId,
+    WeaverItemId,
+)
+from ..etl import FILE_TYPE, PROCEDURE_TYPE, ROLE_LOAD
 from .changes import FILE as FILE_KIND
 from .changes import STORED_PROCEDURE as PROCEDURE_KIND
 from .changes import added
@@ -70,10 +76,13 @@ def item_runtime_stages(
     actions = []
     changes = []
     requires = {}
+    provides = {}
     for artefact in sorted(selected, key=lambda value: str(value.identity)):
         rendered = render_runtime_build_action(artefact)
         payloads.update(rendered.payloads)
         actions.append(rendered.action)
+        if not artefact.is_file:
+            provides[rendered.action.id] = (object_key(artefact.identity),)
         requires[rendered.action.id] = _runtime_requirements(
             artefact, repository=repository, target_id=target.id
         )
@@ -98,6 +107,7 @@ def item_runtime_stages(
                     id=f"{_slug(item)}", target_id=target.id, actions=tuple(actions)
                 ),
             ),
+            provides=provides,
             requires=requires,
             # A removed artefact never shares a path with an installed one, but
             # ordering after removal keeps a case-folded collision safe. A prune
@@ -113,13 +123,26 @@ def item_runtime_stages(
     )
 
 
+def reconcile_keys_key(item: WeaverItemId) -> str:
+    """The object key of a Warehouse item's ``_.[Reconcile keys]`` procedure."""
+
+    return object_key(
+        WeaverDocumentId(
+            item,
+            ObjectId(CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE),
+            shape=PROCEDURE_SHAPE,
+        )
+    )
+
+
 def _runtime_requirements(artefact, *, repository, target_id) -> tuple[str, ...]:
     """What an artefact needs before it installs.
 
     A file needs the declared folder it is written into. A procedure needs its
     schema, the objects its declaration reads, the item's ``_`` surface and the
     catalogue tables behind it: Fabric refuses a procedure while DDL on an
-    object it references is running.
+    object it references is running. A Warehouse load procedure also calls
+    ``_.[Reconcile keys]``.
     """
 
     if artefact.is_file:
@@ -136,6 +159,8 @@ def _runtime_requirements(artefact, *, repository, target_id) -> tuple[str, ...]
     # ``[_].[Bookmark]`` is that table, and a Build can be creating it.
     for pair in standard_surface_references(artefact.identity.item)[1]:
         keys.extend((object_key(pair.destination), object_key(pair.source)))
+    if artefact.role == ROLE_LOAD and artefact.identity.item.item_type == WAREHOUSE:
+        keys.append(reconcile_keys_key(artefact.identity.item))
     if artefact.origin is not None:
         keys.append(object_key(artefact.origin))
         if str(artefact.origin) in repository.dependency_graph:

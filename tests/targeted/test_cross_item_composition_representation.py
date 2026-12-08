@@ -216,6 +216,8 @@ def test_the_warehouse_report_carries_a_load_procedure_and_a_test(plan):
         # one of those by hand and have the outcome recorded.
         "runtime-Warehouse--Reporting--procedure-_--Load",
         "runtime-Warehouse--Reporting--procedure-_--Test",
+        # And the key reconciliation the generated load calls first.
+        "runtime-Warehouse--Reporting--procedure-_--Reconcile-keys",
     }
 
 

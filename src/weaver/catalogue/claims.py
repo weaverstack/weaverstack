@@ -201,7 +201,6 @@ def without_claims(catalogue, claims):
     return Catalogue(
         rows=MappingProxyType(rows),
         materialised=catalogue.materialised,
-        schema_additions=catalogue.schema_additions,
         schema_removals=catalogue.schema_removals,
         installation_upgrade=catalogue.installation_upgrade,
     )

@@ -15,6 +15,8 @@ from typing import Any
 import yaml
 
 from ..errors import MetadataError
+from .clustering import CLUSTER_BY, MAX_CLUSTER_COLUMNS, unclusterable_message
+from .clustering import clusterable as _clusterable
 
 FOLDER = "Folder"
 TABLE = "Table"
@@ -103,6 +105,17 @@ FAULT_TOLERANCE_VALUES = (
 #: module is the load, so there is no separate artefact to decline.
 HAS_LOAD_PROCEDURE = "Has load procedure"
 
+#: Whether a load keeps the row it replaces or removes. False unless declared.
+#:
+#: A tracked table holds every version of a key. The row a key has now is its
+#: current row. A row a load replaced or removed stays as an ended row, its
+#: ``Row delete datetime`` set to that load's instant, so ``Row update
+#: datetime`` to ``Row delete datetime`` is the period it was current. No
+#: column is added, and an untracked table holds current rows only.
+#:
+#: Ended rows are transient: a reload and a rebuild drop them with the rest.
+TRACK_CHANGES = "Track changes"
+
 #: Deliberately not zero. A load that has never been run against a populated
 #: table has nothing to compare with, and a first load inserts everything, so
 #: the defaults protect an established table without standing in the way of one
@@ -157,10 +170,12 @@ _KIND_KEYS = {
         "Identity",
         "Delta minReaderVersion",
         "Delta minWriterVersion",
+        CLUSTER_BY,
         "Comparison columns",
         "Comparison exclusions",
         "Incremental",
         HAS_LOAD_PROCEDURE,
+        TRACK_CHANGES,
         DELETE_THRESHOLD,
         UPDATE_THRESHOLD,
         STABILITY_ROWS,
@@ -292,6 +307,22 @@ _RESERVED_AUDIT_NAMES = frozenset(
     for logical in AUDIT_COLUMNS
     for spelling in (logical, logical.replace(" ", "_"))
 )
+
+
+def _managed_column_name(name: str, language: str) -> str | None:
+    """The physical name of the audit or signature column ``name`` spells.
+
+    Either spelling in any case names it, as every one is reserved. ``None``
+    for any other name.
+    """
+
+    folded = name.lower().replace("_", " ")
+    for logical in AUDIT_COLUMNS:
+        if folded == logical.lower():
+            return audit_column_name(logical, language)
+    if folded == SIGNATURE_COLUMN.lower():
+        return signature_column_name(language)
+    return None
 
 
 def _audit_columns(language: str) -> tuple["Column", ...]:
@@ -486,11 +517,23 @@ class WeaverDocument:
     #: Whether Weaver installs a load for this table. False for a table something
     #: other than a load populates, which then also carries no row signature.
     has_load_procedure: bool = True
+    #: Whether a load keeps the row it replaces or removes, ended; see
+    #: :data:`TRACK_CHANGES`. Every load and Build site reads this and never
+    #: the header's text.
+    tracked: bool = False
     prohibit_rebuild: bool = False
     static: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
     declared_delta_min_reader_version: int | None = None
     declared_delta_min_writer_version: int | None = None
+    #: The ``Cluster by`` header as written. Empty when the header is absent,
+    #: and when it is written with no column. See :attr:`cluster_by`.
+    declared_cluster_by: tuple[str, ...] = ()
+    #: True when the document wrote a ``Cluster by`` header at all. An empty
+    #: header says the table is not clustered. An absent one takes the
+    #: tracked default, and says nothing about an untracked installed
+    #: table's clustering.
+    declares_cluster_by: bool = False
     #: A DAX Test's expected side: a logical Warehouse or Lakehouse and the
     #: query run there.
     expected_source: str | None = None
@@ -509,6 +552,55 @@ class WeaverDocument:
 
         value = self.declared_delta_min_writer_version
         return DEFAULT_MIN_WRITER_VERSION if value is None else value
+
+    @property
+    def cluster_by(self) -> tuple[str, ...]:
+        """The table's clustering columns, by their physical names.
+
+        A stated header is the value, and an empty one says the table is not
+        clustered. With no header an untracked table Build creates is not
+        clustered, and a tracked one is clustered by its delete datetime,
+        which keeps its ended rows apart from its current rows. A Weaver
+        column is named in either spelling and resolves to the one this
+        table's engine stores.
+        """
+
+        if not self.declares_cluster_by:
+            if not self.tracked:
+                return ()
+            return (audit_column_name(AUDIT_DELETE, self.language),)
+        return tuple(
+            _managed_column_name(name, self.language) or name
+            for name in self.declared_cluster_by
+        )
+
+    @property
+    def records_cluster_by(self) -> bool:
+        """Whether the document says anything about the table's clustering.
+
+        A stated header does, empty or not, and so does ``Track changes`` by
+        its default. Otherwise an installed table's clustering is left as it
+        is.
+        """
+
+        return self.declares_cluster_by or self.tracked
+
+    @property
+    def key_columns(self) -> tuple[str, ...]:
+        """The columns that identify one row of the table.
+
+        A tracked table holds a key's ended rows beside its current row, so
+        the declared primary key identifies a row only with the instant the
+        row was written. This is a Warehouse table's key constraint, and on
+        both engines the key ``_.KeyDictionary`` records.
+        """
+
+        if self.tracked and self.primary_key:
+            return (
+                *self.primary_key,
+                audit_column_name(AUDIT_UPDATE, self.language),
+            )
+        return tuple(self.primary_key)
 
     @property
     def qualified(self) -> str:
@@ -735,6 +827,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         loaded, HAS_LOAD_PROCEDURE, default=True
     )
     fault_tolerance = _parse_fault_tolerance(loaded)
+    tracked = _parse_flag_with_default(loaded, TRACK_CHANGES, default=False)
 
     declared_columns = _parse_schema(loaded.get("Schema"))
     if kind == TABLE and language == PYTHON and not declared_columns:
@@ -764,6 +857,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         loaded.get("Comparison exclusions"), "Comparison exclusions"
     )
     column_notes = _parse_column_notes(loaded.get("Column notes"))
+    cluster_by = _parse_cluster_by(loaded)
 
     _validate_columns(
         kind=kind,
@@ -776,6 +870,13 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         comparison=comparison,
         exclusions=exclusions,
         notes=column_notes,
+    )
+    _validate_cluster_by(
+        cluster_by,
+        language=language,
+        declared_columns=declared_columns,
+        identity=identity,
+        keyed=bool(primary_key) and has_load_procedure,
     )
 
     if kind == TABLE:
@@ -803,6 +904,17 @@ def parse_document(text: str, *, language: str) -> SesDocument:
                 f"{HAS_LOAD_PROCEDURE}: false is not supported for a Python "
                 "table, because the authored module is its load. Declare the "
                 "table in SQL or Spark SQL."
+            )
+        if tracked and not primary_key:
+            raise MetadataError(
+                f"{TRACK_CHANGES}: true requires a Primary key, which says which "
+                f"row a load replaces. Declare Primary key or remove {TRACK_CHANGES}"
+            )
+        if tracked and not has_load_procedure:
+            raise MetadataError(
+                f"{TRACK_CHANGES}: true is not supported with {HAS_LOAD_PROCEDURE}: "
+                "false, because Weaver's load is what keeps the rows it replaces. "
+                f"Remove {TRACK_CHANGES}, or let Weaver load the table"
             )
     schema = _apply_column_details(
         declared_columns, column_notes, primary_key, declared_not_null
@@ -835,6 +947,7 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         reject_threshold=reject_threshold,
         fault_tolerance=fault_tolerance,
         has_load_procedure=has_load_procedure,
+        tracked=tracked,
         prohibit_rebuild=prohibit_rebuild,
         static=static,
         raw=dict(loaded),
@@ -844,6 +957,8 @@ def parse_document(text: str, *, language: str) -> SesDocument:
         declared_delta_min_writer_version=_parse_delta_minimum(
             loaded, "Delta minWriterVersion", maximum=7
         ),
+        declared_cluster_by=cluster_by,
+        declares_cluster_by=CLUSTER_BY in loaded,
     )
 
 
@@ -1419,6 +1534,71 @@ def _parse_delta_minimum(raw: dict[str, Any], key: str, *, maximum: int) -> int 
     if type(value) is not int or not 1 <= value <= maximum:
         raise MetadataError(f"{key} must be an integer from 1 to {maximum}")
     return value
+
+
+def _parse_cluster_by(raw: dict[str, Any]) -> tuple[str, ...]:
+    """Up to four columns to cluster by.
+
+    Empty when the header is absent, and when it is written with no column,
+    which says the table is not clustered.
+    """
+
+    if CLUSTER_BY not in raw:
+        return ()
+    value = raw[CLUSTER_BY]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ()
+    columns = _parse_column_set(value, CLUSTER_BY)
+    if len(columns) > MAX_CLUSTER_COLUMNS:
+        raise MetadataError(
+            f"{CLUSTER_BY} names {len(columns)} columns, and a table is "
+            f"clustered by at most {MAX_CLUSTER_COLUMNS}. Keep the "
+            f"{MAX_CLUSTER_COLUMNS} that queries and loads filter on most."
+        )
+    return columns
+
+
+def _validate_cluster_by(
+    cluster_by: tuple[str, ...],
+    *,
+    language: str,
+    declared_columns: tuple[Column, ...],
+    identity: str | None,
+    keyed: bool,
+) -> None:
+    """Refuse a clustering column the declared table lacks or cannot cluster.
+
+    A table whose columns its query decides is checked when it is built, where
+    its columns and their types are known.
+    """
+
+    warehouse = language == SQL
+    types = {column.name: column.type for column in declared_columns}
+    if identity is not None:
+        types[identity] = IDENTITY_TYPE
+    resolved = [_managed_column_name(name, language) or name for name in cluster_by]
+    if len(set(resolved)) != len(resolved):
+        raise MetadataError(f"{CLUSTER_BY} must not repeat columns")
+    for name in cluster_by:
+        managed = _managed_column_name(name, language)
+        if managed == signature_column_name(language):
+            if not keyed:
+                raise MetadataError(
+                    f"{CLUSTER_BY} names {name}, and only a table with a Primary "
+                    f"key and a load procedure has that column. Remove {name} "
+                    f"from {CLUSTER_BY}"
+                )
+            type_ = _SIGNATURE_TYPES[language]
+        elif managed is not None:
+            type_ = _AUDIT_TYPES[language]
+        elif declared_columns and name not in types:
+            raise MetadataError(
+                f"{CLUSTER_BY} names column(s) that are not in Schema: {name}"
+            )
+        else:
+            type_ = types.get(name)
+        if type_ is not None and not _clusterable(type_, warehouse=warehouse):
+            raise MetadataError(unclusterable_message(name, type_, warehouse=warehouse))
 
 
 def _parse_identity(value: Any) -> str | None:

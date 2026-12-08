@@ -9,6 +9,12 @@ timing is only reported for a load that did exactly what it should. Each
 scenario's authored source is also timed on its own, so what remains of the
 load's time is Weaver's.
 
+E runs on two targets that differ only in ``Track changes: true``, so a
+tracked load is timed beside the untracked load of the same change. Both are
+first loaded with rows they already hold (the warm-ups), so neither change
+includes its target's first read in the session. The change runs on the
+untracked target first and its inverse on the tracked one first.
+
 Estate throughput is a separate claim: one ``weaver.load`` reloads independent
 branches (A feeds B, C feeds D, E alone) of each engine, and of both together.
 
@@ -46,7 +52,18 @@ from support.load_performance import (
 from support.weaver_test import register_session, weaver_test
 
 ENGINES = (WAREHOUSE, LAKEHOUSE)
-SCENARIOS = ("A", "B", "C", "D", "E", "E inverse")
+SCENARIOS = (
+    "A",
+    "B",
+    "C",
+    "D",
+    "E warm-up",
+    "E tracked warm-up",
+    "E",
+    "E tracked",
+    "E tracked inverse",
+    "E inverse",
+)
 
 
 @pytest.fixture(scope="module")

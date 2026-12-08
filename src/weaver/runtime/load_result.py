@@ -17,7 +17,14 @@ RESULT_COLUMNS = (
     "bookmark_datetime",
     "is_static_skip",
     "is_refusal",
+    "repaired",
+    "repair_error",
 )
+
+#: What a load can repair on its table before it reads or writes, as
+#: ``repaired`` names them.
+REPAIRED_CLUSTERING = "clustering"
+REPAIRED_PRIMARY_KEY = "primary key"
 
 
 @dataclass(frozen=True)
@@ -39,6 +46,11 @@ class LoadResult:
     #: because ``succeeded=False`` also spells a load that wrote its valid rows
     #: and set the rest aside.
     is_refusal: bool = False
+    #: What the load changed on its table to match ``_.KeyDictionary`` before
+    #: it read or wrote: ``clustering``, ``primary key`` or both, comma-separated.
+    repaired: str | None = None
+    #: Why a clustering repair was not made. The load went on without it.
+    repair_error: str | None = None
 
     @classmethod
     def refusal(cls, message: str, **counts: int) -> "LoadResult":
@@ -82,7 +94,14 @@ class LoadResult:
             bookmark_datetime=_instant(values["bookmark_datetime"]),
             is_static_skip=bool(values["is_static_skip"]),
             is_refusal=bool(values["is_refusal"]),
+            repaired=values["repaired"] or None,
+            repair_error=values["repair_error"] or None,
         )
+
+    def repaired_clustering(self) -> bool:
+        """Whether the load replaced or rewrote its table to change clustering."""
+
+        return REPAIRED_CLUSTERING in (self.repaired or "").split(", ")
 
 
 def _instant(value) -> datetime | None:
@@ -94,4 +113,9 @@ def _instant(value) -> datetime | None:
     return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
 
 
-__all__ = ["RESULT_COLUMNS", "LoadResult"]
+__all__ = [
+    "REPAIRED_CLUSTERING",
+    "REPAIRED_PRIMARY_KEY",
+    "RESULT_COLUMNS",
+    "LoadResult",
+]

@@ -141,6 +141,7 @@ def _spark_table_ddl(document: "SourceDocument", destination) -> GeneratedDdl:
             "minReaderVersion": ses.delta_min_reader_version,
             "minWriterVersion": ses.delta_min_writer_version,
         },
+        "cluster_by": list(ses.cluster_by),
     }
     content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     return GeneratedDdl(

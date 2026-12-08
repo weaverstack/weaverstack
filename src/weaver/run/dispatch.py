@@ -183,7 +183,14 @@ def _warehouse_procedure(
             procedure, inputs=inputs, outputs=PROCEDURE_RESULT_PARAMETERS
         )
     except SqlError as exc:
-        _refuse_outdated_procedure(node, sql, procedure, inputs, exc)
+        _refuse_outdated_procedure(
+            node,
+            sql,
+            procedure,
+            [name for name, _ in inputs]
+            + [name for name, _ in PROCEDURE_RESULT_PARAMETERS],
+            exc,
+        )
         raise
     result = LoadResult.from_row(logical_result_row(row))
     if publication is not None:
@@ -191,12 +198,13 @@ def _warehouse_procedure(
     return result
 
 
-def _refuse_outdated_procedure(node, sql, procedure: str, inputs, exc) -> None:
+def _refuse_outdated_procedure(node, sql, procedure: str, passed, exc) -> None:
     """Name the rebuild when the installed procedure lacks a parameter passed.
 
     Argument binding fails before the procedure body runs, so nothing loaded.
     The installed parameters are read from the Warehouse, so a failed call is
-    not judged from its message.
+    not judged from its message. ``passed`` names every input and output the
+    call bound.
     """
 
     from ..errors import LoadError
@@ -209,12 +217,11 @@ def _refuse_outdated_procedure(node, sql, procedure: str, inputs, exc) -> None:
     except Exception:
         return
     installed = {str(row["name"]).lstrip("@").casefold() for row in rows}
-    if not installed or all(name.casefold() in installed for name, _ in inputs):
+    if not installed or all(name.casefold() in installed for name in passed):
         return
     raise LoadError(
         f"{node.node_id} cannot run: {procedure} was installed by an older "
-        "Weaver version and does not report refusals. Rebuild "
-        f"{node.logical_id.item} and load again."
+        f"Weaver version. Rebuild {node.logical_id.item} and load again."
     ) from exc
 
 
@@ -264,6 +271,8 @@ def _onelake_publication(node, session, workspace, publication, state=None):
         before=publication.baseline(producer),
         readiness=tuple(node.publication_targets),
         where=where,
+        # A load that changed its table's clustering replaced it in OneLake.
+        replaced=publication.replaced(producer),
     )
     return LoadResult(succeeded=True)
 

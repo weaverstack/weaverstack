@@ -48,7 +48,9 @@ def spark(calls, statement, created=CREATED.format(name=SOURCE_TABLE)):
     return []
 
 
-def native_case(tmp_path, *, kind="folder", name="Retained", warehouse=False):
+def native_case(
+    tmp_path, *, kind="folder", name="Retained", warehouse=False, cluster_by=()
+):
     calls = []
     source = tmp_path / "source"
     destination = tmp_path / "destination"
@@ -128,7 +130,12 @@ def native_case(tmp_path, *, kind="folder", name="Retained", warehouse=False):
         sql=SimpleNamespace(execute_script=lambda statement: calls.append(statement)),
     )
     instruction = {
-        "identity": f"{source_type}/Sales/{area}/Raw.{name}",
+        # A Warehouse identity names no area.
+        "identity": (
+            f"Warehouse/Sales/Raw.{name}"
+            if warehouse
+            else f"Lakehouse/Sales/{area}/Raw.{name}"
+        ),
         "physical_type": kind,
         "area": area,
         "schema": "Raw",
@@ -138,6 +145,8 @@ def native_case(tmp_path, *, kind="folder", name="Retained", warehouse=False):
         "source_schema": "Raw",
         "source_object": name,
     }
+    if cluster_by:
+        instruction["cluster_by"] = list(cluster_by)
     action = InstallAction(
         id="materialise",
         kind="materialise_mirror",
@@ -502,6 +511,15 @@ def test_a_retried_build_after_a_failed_copy_completes_it(tmp_path, left):
     assert lakehouse.local
 
 
+#: The copy has its source's rows and no key constraint, so the item's own
+#: ``_.[Reconcile keys]`` gives it the key its dictionary row records.
+WAREHOUSE_COPY = [
+    "DROP VIEW [Raw].[Retained];",
+    "CREATE TABLE [Raw].[Retained] AS SELECT * FROM [Source].[Raw].[Retained];",
+    "EXEC [_].[Reconcile keys] @object_name = N'Raw.Retained', @item_name = N'Sales';",
+]
+
+
 @weaver_test()
 def test_warehouse_table_replaces_local_wrapper_view_with_source_rows_via_ctas(
     tmp_path,
@@ -510,10 +528,48 @@ def test_warehouse_table_replaces_local_wrapper_view_with_source_rows_via_ctas(
         tmp_path, kind="table", warehouse=True
     )
     default_executors()["materialise_mirror"].execute(action, payload, context)
+    assert calls == WAREHOUSE_COPY
+
+
+@weaver_test()
+def test_warehouse_copy_is_created_clustered_as_the_catalogue_says(tmp_path):
+    """So the key reconciliation that follows the copy finds nothing to change."""
+
+    context, action, payload, calls, *_ = native_case(
+        tmp_path, kind="table", warehouse=True, cluster_by=["Customer name", "Id"]
+    )
+    default_executors()["materialise_mirror"].execute(action, payload, context)
     assert calls == [
         "DROP VIEW [Raw].[Retained];",
-        "CREATE TABLE [Raw].[Retained] AS SELECT * FROM [Source].[Raw].[Retained];",
+        "CREATE TABLE [Raw].[Retained] with (cluster by ([Customer name], [Id])) "
+        "AS SELECT * FROM [Source].[Raw].[Retained];",
+        WAREHOUSE_COPY[-1],
     ]
+
+
+@weaver_test()
+@pytest.mark.parametrize("source_clustered", [False, True])
+def test_lakehouse_copy_takes_its_sources_clustering_and_no_other(source_clustered):
+    """The copy is created from its source's statement. What its own document
+    declares applies at its next load."""
+
+    from weaver.build_bundle.executors.materialise_mirror import copy_delta_table
+
+    created = CREATED.format(name=SOURCE_TABLE).replace(
+        "PARTITIONED BY (`Customer name`)",
+        "CLUSTER BY (`Id`)" if source_clustered else "",
+    )
+    calls = []
+    copy_delta_table(
+        lambda statement, **options: spark(calls, statement, created),
+        SOURCE_TABLE,
+        LOCAL_TABLE,
+    )
+    shown, made, inserted, synced = calls
+    assert made.startswith(f"CREATE TABLE {LOCAL_TABLE} (")
+    assert ("CLUSTER BY (`Id`)" in made) is source_clustered
+    assert inserted == f"INSERT INTO {LOCAL_TABLE} SELECT * FROM {SOURCE_TABLE}"
+    assert synced == f"ALTER TABLE {LOCAL_TABLE} ALTER COLUMN `Id` SYNC IDENTITY"
 
 
 @weaver_test()
@@ -551,10 +607,7 @@ def test_warehouse_ctas_uses_resolved_workspace_when_bound_target_omits_id(tmp_p
         ),
     )
     default_executors()["materialise_mirror"].execute(action, payload, context)
-    assert calls == [
-        "DROP VIEW [Raw].[Retained];",
-        "CREATE TABLE [Raw].[Retained] AS SELECT * FROM [Source].[Raw].[Retained];",
-    ]
+    assert calls == WAREHOUSE_COPY
 
 
 class NotebookFs:

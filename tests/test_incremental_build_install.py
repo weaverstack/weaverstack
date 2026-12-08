@@ -41,7 +41,11 @@ from weaver.catalogue.state import (
     Catalogue,
     reconcile_catalogue_state,
 )
-from weaver.catalogue.tables import REGISTRY, STANDARD_SURFACE_TABLES
+from weaver.catalogue.tables import (
+    REGISTRY,
+    STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
+)
 from weaver.declaration import parse_item_repository
 from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.locations import Location
@@ -556,7 +560,7 @@ def _shortcut_inventories(repository, *, shortcut_installed=True):
         tables = [] if target.kind == "warehouse" else list(objects)
         runtime = tuple(table.name for table in STANDARD_SURFACE_TABLES)
         if target.kind == "warehouse":
-            views.extend(f"_.{name}" for name in runtime)
+            views.extend(f"_.{table.name}" for table in WAREHOUSE_SURFACE_TABLES)
         if shortcut_installed and item == WeaverItemId.parse("Warehouse/Reporting"):
             views.append("Sales.PortableCustomer")
         inventories[item] = TargetInventory(

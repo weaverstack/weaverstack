@@ -597,15 +597,26 @@ class Table(WeaverObject):
 
         return tuple(self._document().primary_key)
 
-    def dataframe(self, row_audit_columns: bool = False) -> Any:
+    def dataframe(
+        self, row_audit_columns: bool = False, is_current: bool = False
+    ) -> Any:
         """Read this table from its resolved Lakehouse's Delta path.
 
         Returns the business columns. ``row_audit_columns`` appends the three
         row audit datetimes after them. The row signature is Weaver's load
         bookkeeping and is never returned.
+
+        A table declared ``Track changes: true`` keeps the rows its loads
+        replaced and removed, and every one of them is returned unless
+        ``is_current`` asks for the current rows only. Any other table holds
+        current rows alone, so ``is_current`` returns them all.
         """
 
         frame = self._physical_dataframe()
+        if is_current:
+            from .runtime.delta_sql import is_current as current_rows
+
+            frame = frame.where(current_rows())
         # Quoted here rather than in columns(), which reports the names the
         # author wrote. Spark splits an unquoted dotted identifier, so a
         # declared `A.B` would resolve as field B of a column A.
@@ -729,6 +740,8 @@ class Table(WeaverObject):
 
         self._anchor()
 
+        from dataclasses import replace as _replace
+
         from .runtime.load_contract import LoadContract
         from .runtime.load_result import LoadResult
         from .runtime.table_load import clear_table, load_table
@@ -745,24 +758,53 @@ class Table(WeaverObject):
             # Clear before read(): incremental source logic may inspect the target.
             clear_table(self.spark, contract=contract, lakehouse=self.lakehouse)
 
+        # After a reload's clear, so OPTIMIZE rewrites no row about to be deleted.
+        repair = self._reconcile_clustering(contract)
+
         staged, deletes = self._staged(contract)
         if staged is None and deletes is None:
-            return self._bookmarked(LoadResult(succeeded=True), began)
+            return self._bookmarked(LoadResult(succeeded=True, **repair), began)
         if staged is None:
             # A deletion-only load uses the target's shape without inserting rows.
             staged = self.empty_dataframe()
         return self._bookmarked(
-            load_table(
-                self.spark,
-                contract=contract,
-                lakehouse=self.lakehouse,
-                staging_frame=staged,
-                deletes=deletes,
-                fault_tolerant=fault_tolerant,
-                ignore_stability_threshold=ignore_stability_threshold,
+            _replace(
+                load_table(
+                    self.spark,
+                    contract=contract,
+                    lakehouse=self.lakehouse,
+                    staging_frame=staged,
+                    deletes=deletes,
+                    fault_tolerant=fault_tolerant,
+                    ignore_stability_threshold=ignore_stability_threshold,
+                ),
+                **repair,
             ),
             began,
         )
+
+    def _reconcile_clustering(self, contract) -> dict:
+        """Cluster the Table as its ``_.KeyDictionary`` row says, before ``read()``.
+
+        Returns the two repair fields of a load result. A Table with no
+        ``Cluster by`` row is not read: a deleted header says nothing about the
+        Table.
+        """
+
+        catalogue = self._catalogue
+        if catalogue is None or self._installed is None:
+            return {}
+        declared = catalogue.clustering(self._installed)
+        if declared is None:
+            return {}
+
+        from .runtime.clustering import reconcile_clustering
+
+        schema, name = contract.object_id.schema, contract.object_id.object
+        repaired, failed = reconcile_clustering(
+            self.spark, self.lakehouse.qualify(schema, name), declared
+        )
+        return {"repaired": repaired, "repair_error": failed}
 
 
 class SparkSqlTable(Table):

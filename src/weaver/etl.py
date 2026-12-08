@@ -421,13 +421,15 @@ def _lakehouse_artefacts(
             continue
         relative = _within_item(source.relative_path, item)
         if source.language == PYTHON:
-            # A Python document declares one structural target and one runtime target.
+            # A Python document declares one structural target and one runtime
+            # target. The module signs as its document does, so a changed
+            # ``Cluster by`` redeploys nothing.
             artefacts.append(
                 _file_artefact(
                     item,
                     relative,
                     payload=source.text.encode("utf-8"),
-                    source_signature=content_hash(source.text.encode("utf-8")),
+                    source_signature=source.source_hash,
                     origin=identity,
                     source_path=source.relative_path,
                 )

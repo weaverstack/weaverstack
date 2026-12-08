@@ -46,9 +46,10 @@ from weaver.catalogue.tables import (
     LOAD_STATUS,
     PENDING,
     STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
 )
 from weaver.declaration import parse_item_repository
-from weaver.declaration.model import WeaverDocumentId, WeaverItemId
+from weaver.declaration.model import WAREHOUSE, WeaverDocumentId, WeaverItemId
 from weaver.etl import item_bookmarkable_objects
 from weaver.locations import Location
 from weaver.store import FilesystemStore
@@ -84,8 +85,13 @@ def test_every_item_carries_the_whole_standard_surface(estate, item_text):
         if pair.destination.item == item and pair.source.item == BUILTIN_ITEM
     )
 
+    surface = (
+        WAREHOUSE_SURFACE_TABLES
+        if item.item_type == WAREHOUSE
+        else STANDARD_SURFACE_TABLES
+    )
     assert {pair.destination.object_id.object for pair in references} == {
-        table.name for table in STANDARD_SURFACE_TABLES
+        table.name for table in surface
     }
     assert all(
         pair.destination.object_id == pair.source.object_id for pair in references
@@ -678,8 +684,10 @@ def test_runtime_relations_are_ordinary_logical_shortcut_declarations(estate):
         for declaration in estate.shortcuts
         if declaration.logical_source.item == BUILTIN_ITEM
     ]
+    # The estate holds both item types, and a Warehouse presents every
+    # relation a Lakehouse does.
     assert {declaration.destination.object_id.object for declaration in runtime} == {
-        table.name for table in STANDARD_SURFACE_TABLES
+        table.name for table in WAREHOUSE_SURFACE_TABLES
     }
     assert all(declaration.is_logical for declaration in runtime)
 
@@ -798,7 +806,7 @@ def _plan_runtime_references(repository, *, catalogue_target):
     by_item = {item: warehouse, BUILTIN_ITEM: catalogue_target}
     selected = {
         WeaverDocumentId.parse(f"{WAREHOUSE_ITEM}/_.{table.name}")
-        for table in STANDARD_SURFACE_TABLES
+        for table in WAREHOUSE_SURFACE_TABLES
     }
     return plan_warehouse_shortcuts(
         repository,

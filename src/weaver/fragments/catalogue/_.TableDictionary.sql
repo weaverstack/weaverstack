@@ -43,6 +43,7 @@ Schema:
   Is incremental: bit
   Is static: bit
   Prohibit rebuild: bit
+  Track changes: bit
   Delete percentage threshold: bigint
   Update percentage threshold: bigint
   Stability row threshold: bigint
@@ -88,6 +89,9 @@ Column notes:
     Whether the object is loaded once rather than refreshed.
   Prohibit rebuild: >-
     Whether build may drop and recreate this object.
+  Track changes: >-
+    True where a load keeps the row it replaces or removes, ended, beside the
+    table's current rows. Null otherwise.
   Delete percentage threshold: >-
     The largest percentage of the target's rows a load may delete before it
     refuses. Null where nothing is loaded.
@@ -126,6 +130,7 @@ select cast(null as varchar(128)) as [Item type]
      , cast(null as bit) as [Is incremental]
      , cast(null as bit) as [Is static]
      , cast(null as bit) as [Prohibit rebuild]
+     , cast(null as bit) as [Track changes]
      , cast(null as bigint) as [Delete percentage threshold]
      , cast(null as bigint) as [Update percentage threshold]
      , cast(null as bigint) as [Stability row threshold]

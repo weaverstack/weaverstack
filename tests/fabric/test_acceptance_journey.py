@@ -27,7 +27,12 @@ against this estate, at no extra Livy cost:
   identity, and an unchanged source window is a no-op;
 - a failed build takes the certification and the bookmark of the table it was
   replacing, leaves a protected table's alone, and the repaired build and the
-  load after it put the first pair back.
+  load after it put the first pair back;
+- a changed ``Cluster by`` is recorded by a Build and applied by each Table's
+  next load, and the other engine reads the clustered table in the same run;
+- a tracked Table keeps the rows its loads replace and retire, a View gives
+  its readers the current rows, and a Warehouse table loads from it
+  incrementally, by its own bookmark, through the SQL endpoint.
 """
 
 from __future__ import annotations
@@ -68,6 +73,11 @@ EMPTYING = {"onelake", "rest", "tds"}
 NEIGHBOUR_SCHEMA = "Finance"
 NEIGHBOUR_TABLE = "Ledger"
 NEIGHBOUR_VIEW = "OpenLedger"
+
+#: ``CUR.Customer`` tracks its changes. A row no load has ended carries this
+#: delete datetime, which is how a reader finds the current rows.
+LIVE = "9999-12-31 23:59:59.999999"
+CURRENT = f"row_delete_datetime = timestamp'{LIVE}'"
 
 
 @pytest.fixture(scope="module")
@@ -191,7 +201,16 @@ def _estate_evidence(journey) -> dict:
         ),
         "cur_customer": (
             f"select CustomerId, CustomerName from {curated}.`CUR`.`Customer` "
-            "order by CustomerId"
+            f"where {CURRENT} order by CustomerId"
+        ),
+        # Every row the tracked Table holds, the ended ones included.
+        "cur_customer_rows": (
+            "select CustomerId, CustomerName, "
+            f"{_instant('row_insert_datetime')} as inserted, "
+            f"{_instant('row_update_datetime')} as updated, "
+            f"{_instant('row_delete_datetime')} as deleted "
+            f"from {curated}.`CUR`.`Customer` "
+            "order by CustomerId, row_update_datetime"
         ),
         "cur_customer_history": (
             "select ChangeKey, CustomerId, CustomerName, UpdatedAt "
@@ -211,6 +230,12 @@ def _estate_evidence(journey) -> dict:
             f"from {published}.`PUB`.`Reporting` order by CustomerId"
         ),
     }
+
+
+def _instant(column: str) -> str:
+    """One datetime as fixed-width text, so two compare as they order."""
+
+    return f"date_format({column}, 'yyyy-MM-dd HH:mm:ss.SSSSSS')"
 
 
 def _warehouse_rows(journey, statement: str) -> list:
@@ -753,6 +778,10 @@ def test_seeded_foreign_data_flows_through_every_layer(acceptance):
 
     # Curated shaped them, incrementally for customers.
     assert _ids(seen, "cur_customer", "CustomerId") == [1, 2, 3]
+    # The table tracks its changes, and nothing has been replaced yet.
+    assert [
+        (row["CustomerId"], row["deleted"]) for row in seen["cur_customer_rows"]
+    ] == [(1, LIVE), (2, LIVE), (3, LIVE)]
     assert _ids(seen, "cur_product", "ProductId") == [10, 20]
     assert seen["cur_retired"] == []
 
@@ -831,6 +860,8 @@ def test_an_unchanged_load_moves_only_the_appending_branch(acceptance):
         before, "cur_product", "ProductId"
     )
     assert after["cur_customer_history"] == before["cur_customer_history"]
+    # The tracked Table wrote nothing: every row is the row it held.
+    assert after["cur_customer_rows"] == before["cur_customer_rows"]
 
     # The generated branch appends one file per load, so the event count grows by
     # exactly one and everything else about it is the same.
@@ -878,6 +909,30 @@ def test_foreign_source_movement_propagates_through_the_whole_chain(acceptance):
     curated = {row["CustomerId"]: row["CustomerName"] for row in after["cur_customer"]}
     assert curated == {1: "Alice", 2: "Bob Updated", 4: "Diana"}
 
+    # The table tracks its changes. At one instant the load ended the row it
+    # replaced and the row it retired, and began the rows that took their
+    # place; the ended rows are still there.
+    versions = {}
+    for row in after["cur_customer_rows"]:
+        versions.setdefault(row["CustomerId"], []).append(row)
+    assert {key: len(rows) for key, rows in versions.items()} == {
+        1: 1,
+        2: 2,
+        3: 1,
+        4: 1,
+    }
+    replaced, replacement = versions[2]
+    (retired,) = versions[3]
+    (added,) = versions[4]
+    assert replaced["CustomerName"] != replacement["CustomerName"] == "Bob Updated"
+    instant = replacement["updated"]
+    assert replaced["deleted"] == retired["deleted"] == added["inserted"] == instant
+    assert replacement["inserted"] == replaced["inserted"] < instant < LIVE
+    assert replacement["deleted"] == added["deleted"] == LIVE
+    assert versions[1] == [
+        row for row in before["cur_customer_rows"] if row["CustomerId"] == 1
+    ]
+
     before_history = {row["ChangeKey"]: row for row in before["cur_customer_history"]}
     after_history = {row["ChangeKey"]: row for row in after["cur_customer_history"]}
     assert {key: after_history[key] for key in before_history} == before_history
@@ -890,7 +945,7 @@ def test_foreign_source_movement_propagates_through_the_whole_chain(acceptance):
     ]
     assert 3 in {row["CustomerId"] for row in after_history.values()}
 
-    # The retirement event reached the feed the Warehouse reads.
+    # The retirement event reached Curated's retire feed.
     assert _ids(after, "cur_retired", "CustomerId") == [3]
 
     # Both halves of the Folder change feed crossed the logical shortcut. The
@@ -909,11 +964,18 @@ def test_foreign_source_movement_propagates_through_the_whole_chain(acceptance):
         before, "cur_product", "ProductId"
     )
 
-    # Serving retired 3 through its own incremental load.
+    # Serving took the change and the retirement from the tracked Table's
+    # own rows, by its bookmark: the current rows written since, and the key
+    # ended since that has no current row.
     serving = _warehouse_rows(
-        acceptance, "select CustomerId from [SERVE].[Customer] order by CustomerId"
+        acceptance,
+        "select CustomerId, CustomerName from [SERVE].[Customer] order by CustomerId",
     )
-    assert [row["CustomerId"] for row in serving] == [1, 2, 4]
+    assert {row["CustomerId"]: row["CustomerName"] for row in serving} == {
+        1: "Alice",
+        2: "Bob Updated",
+        4: "Diana",
+    }
     assert _ids(after, "pub_reporting", "CustomerId") == [1, 2, 4]
 
     tested = acceptance.step(
@@ -1201,8 +1263,8 @@ REPOSITORY_EDITS = (
     # need the physical table altered; the planner tests cover that boundary.
     (
         "Lakehouse/Curated/Tables/CUR__Customer.py",
-        "Description: One row per current customer, kept up to date incrementally.",
-        "Description: One row per current customer, kept current incrementally.",
+        "Description: Every version of each customer, kept up to date incrementally.",
+        "Description: Every version of each customer, kept current incrementally.",
     ),
     (
         "Lakehouse/Curated/Tables/CUR__Customer.py",
@@ -1401,6 +1463,260 @@ def test_the_rebuilt_estate_still_loads_and_validates(acceptance):
     assert tested.totals()["invalid"] == 0, tested.to_mapping()
 
 
+# --- Scenario G, continued: clustering moves ----------------------------------
+
+#: ``Cluster by`` on two loaded Tables nothing else is changing, each read from
+#: the other engine. The Warehouse reads ``CUR.Transaction`` through the SQL
+#: endpoint. Published reads ``SERVE.Reporting`` through a shortcut onto the
+#: OneLake folder a Warehouse swap replaces.
+CLUSTER_EDITS = (
+    (
+        "Lakehouse/Curated/Tables/CUR.Transaction.sql",
+        "Primary key: TransactionId\n",
+        "Primary key: TransactionId\n\nCluster by: CustomerId\n",
+    ),
+    (
+        "Warehouse/Serving/SERVE.Reporting.sql",
+        "Primary key: CustomerId\n",
+        "Primary key: CustomerId\n\nCluster by: CustomerId\n",
+    ),
+)
+
+#: Each clustered Table as the catalogue keys it, and what it is clustered by.
+CLUSTERED = {
+    ("Curated", "Tables/CUR", "Transaction"): "CustomerId",
+    ("Serving", "SERVE", "Reporting"): "CustomerId",
+}
+
+#: ``CUR.Customer`` tracks its changes and states no ``Cluster by``, so it was
+#: created clustered by its delete datetime, which the catalogue records.
+TRACKED = {("Curated", "Tables/CUR", "Customer"): "row_delete_datetime"}
+
+_REPORTING = "object_id(N'[SERVE].[Reporting]')"
+
+
+def _clustering_evidence(journey) -> dict:
+    """Both Tables, their readers and the catalogue, as one moment holds them."""
+
+    curated = _item(journey, "Lakehouse/Curated")
+    published = _item(journey, "Lakehouse/Published")
+    lake = _observe(
+        journey,
+        {
+            "detail": f"describe detail {curated}.`CUR`.`Transaction`",
+            "transaction": (
+                "select TransactionId, CustomerId, Amount "
+                f"from {curated}.`CUR`.`Transaction` order by TransactionId"
+            ),
+            "pub_reporting": (
+                "select CustomerId, CustomerName, TransactionCount, TotalAmount "
+                f"from {published}.`PUB`.`Reporting` order by CustomerId"
+            ),
+        },
+    )
+    columns = lake["detail"][0].get("clusteringColumns") or []
+    if isinstance(columns, str):
+        import json
+
+        columns = json.loads(columns)
+    # A system view and a user table cannot share a Warehouse query.
+    return {
+        "lake_clustering": list(columns),
+        "transaction": lake["transaction"],
+        "pub_reporting": lake["pub_reporting"],
+        "house_clustering": [
+            row["name"]
+            for row in _warehouse_rows(
+                journey,
+                "select c.name from sys.index_columns as ic "
+                "inner join sys.columns as c on c.object_id = ic.object_id "
+                "and c.column_id = ic.column_id "
+                f"where ic.object_id = {_REPORTING} "
+                "and ic.data_clustering_ordinal > 0 "
+                "order by ic.data_clustering_ordinal",
+            )
+        ],
+        "house_table": _warehouse_rows(
+            journey,
+            f"select t.object_id from sys.tables as t where t.object_id = {_REPORTING}",
+        ),
+        "house_constraints": _warehouse_rows(
+            journey,
+            "select k.type from sys.key_constraints as k "
+            f"where k.parent_object_id = {_REPORTING}",
+        ),
+        "reporting": _warehouse_rows(
+            journey,
+            "select CustomerId, CustomerName, TransactionCount, TotalAmount "
+            "from [SERVE].[Reporting] order by CustomerId",
+        ),
+        "serve_transaction": _warehouse_rows(
+            journey,
+            "select TransactionId, CustomerId, Amount "
+            "from [SERVE].[Transaction] order by TransactionId",
+        ),
+        "registry": _registry_rows(journey),
+        "state": sorted(
+            tuple(row.values())
+            for row in _catalogue_rows(
+                journey,
+                "select s.[Item name] as item, s.[Schema name] as [schema], "
+                "s.[Object name] as [object], s.[Result] as result, "
+                "s.[Workflow ID] as workflow, "
+                "convert(varchar(30), b.[Bookmark datetime], 126) as bookmark "
+                "from [_].[LoadStatus] as s left join [_].[Bookmark] as b "
+                "on b.[Item type] = s.[Item type] and b.[Item name] = s.[Item name] "
+                "and b.[Schema name] = s.[Schema name] "
+                "and b.[Object name] = s.[Object name]",
+            )
+        ),
+        "recorded": {
+            (row["item"], row["schema"], row["object"]): row["cluster_by"]
+            for row in _catalogue_rows(
+                journey,
+                "select [Item name] as item, [Schema name] as [schema], "
+                "[Object name] as [object], [Column set] as cluster_by "
+                "from [_].[KeyDictionary] where [Key type] = N'Cluster by'",
+            )
+        },
+        "stale": sorted(
+            str(node.logical_id)
+            for node in weaver.load(
+                journey.items, stale=True, dry_run=True, session=journey.session
+            ).nodes
+        ),
+    }
+
+
+@weaver_test(integration=True, resources=BUILDING)
+def test_a_changed_cluster_by_is_recorded_by_a_build(acceptance):
+    """
+    Intent: ``Cluster by`` is no part of a Table's signature. A Build records
+    it in the catalogue, and nothing about the Table, the estate's
+    certification or its load state moves.
+
+    Proof: the header is added to one Lakehouse Table and one Warehouse table
+    and the estate is built. The catalogue holds a ``Cluster by`` row for
+    those two Tables beside the tracked Table's. Neither is clustered yet,
+    and the Warehouse table is the table it was. Every Registry signature and
+    build instant, every LoadStatus and Bookmark, and what a stale load would
+    select are as they were.
+    """
+
+    acceptance.require("test-changed")
+    before = acceptance.step(
+        "clustering-before", lambda: _clustering_evidence(acceptance)
+    )
+    acceptance.require("clustering-before")
+    acceptance.step("cluster-edit", lambda: _edit(acceptance, CLUSTER_EDITS))
+    acceptance.require("cluster-edit")
+
+    step = acceptance.step(
+        "cluster",
+        lambda: weaver.build(
+            acceptance.repository,
+            items=acceptance.build_items,
+            session=acceptance.session,
+        ),
+    )
+    acceptance.require("cluster")
+    step.observation = _clustering_evidence(acceptance)
+    held, seen = before.result, step.observation
+
+    assert held["recorded"] == TRACKED
+    assert seen["recorded"] == {**TRACKED, **CLUSTERED}
+    ran = {
+        action.action_id: action.status
+        for action in step.result.installation_report.action_results()
+    }
+    assert ran.get("publish-catalogue") == "succeeded", ran
+
+    # Neither Table was touched: clustering waits for each one's next load.
+    assert held["lake_clustering"] == held["house_clustering"] == []
+    assert seen["lake_clustering"] == seen["house_clustering"] == []
+    assert seen["transaction"] == held["transaction"] != []
+    assert seen["reporting"] == held["reporting"] != []
+    assert seen["house_table"] == held["house_table"]
+    assert seen["house_constraints"] == held["house_constraints"] != []
+
+    # Nothing was rebuilt, decertified or set to load, the two Tables included.
+    assert seen["registry"] == held["registry"]
+    assert seen["state"] == held["state"]
+    assert seen["stale"] == held["stale"]
+
+
+@weaver_test(integration=True, resources=RUNNING)
+def test_a_load_clusters_each_table_and_the_other_engine_reads_it(acceptance):
+    """
+    Intent: A Table's next load clusters it as the catalogue says before it
+    loads it, and its readers on the other engine read it in the same run.
+
+    Proof: both Tables and their readers are loaded in one run. Each Table's
+    load reports the repair and leaves it clustered with the rows it held; the
+    Warehouse table is a new table under its name with its key constraint.
+    The Warehouse table that reads the clustered Lakehouse Table through the
+    SQL endpoint, and the Lakehouse Table that reads the swapped Warehouse
+    table through its shortcut, succeed and hold their sources' rows, which
+    the second can only do once OneLake has published the copy.
+    """
+
+    acceptance.require("cluster")
+    acceptance.step(
+        "load-clustered",
+        lambda: weaver.load(
+            acceptance.items,
+            names=[
+                "CUR.Transaction",
+                "SERVE.Reporting",
+                "SERVE.Transaction",
+                "PUB.Reporting",
+            ],
+            session=acceptance.session,
+        ),
+    )
+    acceptance.require("load-clustered")
+    report = acceptance["load-clustered"].result
+    _assert_load_status(acceptance, report)
+    assert {
+        ("Tables/CUR", "Transaction"),
+        ("SERVE", "Reporting"),
+        ("SERVE", "Transaction"),
+        ("Tables/PUB", "Reporting"),
+    } <= _run_identities(report)
+    repaired = {
+        str(node.logical_id).rsplit("/", 1)[-1]: node.result.repaired
+        for node in report.nodes
+        if node.logical_id and getattr(node.result, "repaired", None)
+    }
+    assert repaired == {
+        "CUR.Transaction": "clustering",
+        "SERVE.Reporting": "clustering",
+    }
+
+    step = acceptance.steps["load-clustered"]
+    step.observation = _clustering_evidence(acceptance)
+    seen = step.observation
+    held = acceptance["cluster"].observation
+    assert seen["lake_clustering"] == seen["house_clustering"] == ["CustomerId"]
+    # The rows are the ones each held. A Warehouse table is clustered by a
+    # copy swapped into its place, so it is another table with the same key.
+    assert seen["transaction"] == held["transaction"] != []
+    assert seen["reporting"] == held["reporting"] != []
+    assert seen["house_table"] != held["house_table"]
+    assert seen["house_constraints"] == held["house_constraints"] != []
+    # Each reader holds what it held, and that is its source's rows, key for
+    # key. The values cross two engines' types, so the keys are compared.
+    assert seen["serve_transaction"] == held["serve_transaction"] != []
+    assert [row["TransactionId"] for row in seen["serve_transaction"]] == [
+        row["TransactionId"] for row in seen["transaction"]
+    ]
+    assert seen["pub_reporting"] == held["pub_reporting"] != []
+    assert [row["CustomerId"] for row in seen["pub_reporting"]] == [
+        row["CustomerId"] for row in seen["reporting"]
+    ]
+    assert seen["recorded"] == {**TRACKED, **CLUSTERED}
+
+
 # --- Scenario H: a failed build converges ------------------------------------
 
 #: One revision where earlier items need real physical work and a later one
@@ -1426,8 +1742,8 @@ BREAKING_EDITS = (
     ),
     (
         "Lakehouse/Curated/Tables/CUR__Customer.py",
-        "Description: One row per current customer, kept current incrementally.",
-        "Description: One row per current customer, kept current by the window.",
+        "Description: Every version of each customer, kept current incrementally.",
+        "Description: Every version of each customer, kept current by the window.",
     ),
     (
         "Warehouse/Serving/SERVE.Summary.sql",
@@ -1525,7 +1841,7 @@ def test_a_failed_build_leaves_partial_state_and_the_next_one_converges(acceptan
     the protected one carries on from where it was.
     """
 
-    acceptance.require("test-changed")
+    acceptance.require("load-clustered")
 
     # The loads so far carried both objects forward, so each holds a bookmark of
     # its own and a certification from the build that made it.
@@ -1623,7 +1939,7 @@ def test_a_failed_build_leaves_partial_state_and_the_next_one_converges(acceptan
         {
             "customer": (
                 f"select CustomerId, CustomerName from {curated}.`CUR`.`Customer` "
-                "order by CustomerId"
+                f"where {CURRENT} order by CustomerId"
             )
         },
     )

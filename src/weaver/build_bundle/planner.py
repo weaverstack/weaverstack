@@ -193,10 +193,31 @@ def generate_item_build_bundle(
     # What is altered with its data kept, and whose document changed, must
     # keep its declared kind and shape.
     checked = set(selection.kept_data) & set(selection.impact.changed)
+    # Those of them that start tracking changes, which their kept rows allow.
+    tracking: set = set()
     if checked:
-        from .in_place import refuse_shape_changes
+        from .in_place import (
+            refuse_shape_changes,
+            replaced_by_upgrade,
+            reshaped,
+            switched_on,
+        )
 
-        refuse_shape_changes(repository, catalogue, checked, selection.directives)
+        # The catalogue brings its own tables to their documents: a legacy
+        # ``_.Installation`` in ``upgrade-catalogue``, a table only a Build
+        # writes in its check.
+        checked = {
+            identity
+            for identity in checked
+            if not replaced_by_upgrade(identity, catalogue)
+        }
+        refuse_shape_changes(
+            repository,
+            catalogue,
+            {identity for identity in checked if not reshaped(identity)},
+            selection.directives,
+        )
+        tracking = switched_on(repository, catalogue, checked)
 
     if catalogue_binding is None:
         return _semantic_bundle_without_catalogue(
@@ -250,6 +271,11 @@ def generate_item_build_bundle(
     materialised = {
         identity: catalogue.mirrors[identity] for identity in selection.materialised
     }
+    # A copy is clustered as the catalogue says its Table is, which for a
+    # mirror is its source's row; its document's applies at its next load.
+    copy_clustering = {
+        identity: catalogue.clustering(identity) or () for identity in materialised
+    }
     preserved = set(selection.kept_data)
     effects: list[PlannedEffect] = list(
         kept_effects(
@@ -259,6 +285,12 @@ def generate_item_build_bundle(
             inventories=inventories,
         )
     )
+    if tracking:
+        from .in_place import tracking_effects
+
+        effects.extend(
+            tracking_effects(repository, tracking, target_by_item=target_by_item)
+        )
 
     # Decertify what this Build drops, including pointers refreshed in place;
     # publication inserts each row again with its date. What it keeps stays
@@ -346,6 +378,7 @@ def generate_item_build_bundle(
                 mirrored=catalogue.mirrors,
                 preserved=preserved,
                 materialised=materialised,
+                copy_clustering=copy_clustering,
                 checked=checked,
             )
             layer_stages.extend(planned.stages)
@@ -367,6 +400,17 @@ def generate_item_build_bundle(
         for identity in selection.date_kept_on_insert
         if identity in catalogue.registered
     }
+    from .clustering import clustering_effects
+
+    effects.extend(
+        clustering_effects(
+            repository,
+            catalogue,
+            selection,
+            documents=selected_documents,
+            target_by_item=target_by_item,
+        )
+    )
     publication = planned_publication(
         repository,
         certifiable_ids,
@@ -713,15 +757,17 @@ def plan_item_build(
     mirrored=(),
     preserved=(),
     materialised=None,
+    copy_clustering=None,
     checked=(),
 ) -> PlannedItem:
     """Plan one item's ordered physical stages from a selection and inventory.
 
     ``preserved`` are selected for build but never dropped or created: kept
     by Prohibit rebuild, or ``materialised``, which maps each mirror the Build
-    copies in to its ``_.Mirror`` row. ``checked`` are the objects altered
-    with their data kept whose documents changed: their declared Table shapes
-    are checked before any other action.
+    copies in to its ``_.Mirror`` row. ``copy_clustering`` maps each of those
+    to the columns the catalogue says it is clustered by. ``checked`` are the
+    objects altered with their data kept whose documents changed: their
+    declared Table shapes are checked before any other action.
     """
 
     arguments = dict(
@@ -742,6 +788,7 @@ def plan_item_build(
         mirrored=mirrored,
         preserved=set(preserved),
         materialised=dict(materialised or {}),
+        copy_clustering=dict(copy_clustering or {}),
         checked=set(checked),
     )
     if item.item_type == SEMANTIC_MODEL:
@@ -827,6 +874,7 @@ def _plan_item(
     build_planner,
     runtime_destination,
     endpoint_planner,
+    copy_clustering=None,
 ) -> PlannedItem:
     from .materialisation import materialisation_stages
 
@@ -847,7 +895,13 @@ def _plan_item(
     )
     stages: list[PlannedStage] = []
     stages.extend(
-        materialisation_stages(repository, materialised, item=item, target=target)
+        materialisation_stages(
+            repository,
+            materialised,
+            item=item,
+            target=target,
+            clustering=copy_clustering or {},
+        )
     )
 
     # Prune sees every declared shortcut destination, not only selected ones; an
@@ -1141,9 +1195,10 @@ def kept_effects(
     """The objects a Build alters with their data kept, without dropping them.
 
     Prohibit rebuild, or ``no_rebuild`` for this Build, keeps an object's data
-    and sets it to load.
+    and sets it to load. The catalogue item's tables emit nothing.
     """
 
+    from ..catalogue.builtin import BUILTIN_ITEM
     from ..dry_run import KEPT, PROHIBIT_REBUILD
     from .directives import NO_REBUILD
     from .selection import prohibits_rebuild
@@ -1151,7 +1206,7 @@ def kept_effects(
     effects = []
     for identity in selection.kept:
         target = target_by_item.get(identity.item)
-        if target is None:
+        if target is None or identity.item == BUILTIN_ITEM:
             continue
         # Kept by the property, or else by the directive.
         protected = prohibits_rebuild(repository, identity)

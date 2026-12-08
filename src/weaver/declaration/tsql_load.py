@@ -6,6 +6,11 @@ then mutate the target. Rejected rows remain available for inspection.
 
 Unkeyed incremental loads share the staging and rejection gates, then insert the
 survivors without matching the target.
+
+A tracked table keeps the row a load replaces or removes, ended. Its load has
+a body of its own, ``load/tracked_body``: the same order and the same gates,
+read against the table's current rows, and a write that ends and inserts rows
+in one transaction. Every other table's procedure is rendered without it.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from __future__ import annotations
 from ..catalogue.tables import (
     BOOKMARK,
     CATALOGUE_SCHEMA,
+    RECONCILE_KEYS_PROCEDURE,
 )
 from ..catalogue.tsql import identifier
 from ..errors import DiscoveryError
@@ -42,6 +48,13 @@ SURVIVOR_COLUMN = "__weaver_survivor"
 #: Distinguishes inserts from updates within the upsert set.
 IS_NEW_COLUMN = "_Is new row"
 
+#: Working column of a tracked table's upsert set: the insert datetime of the
+#: key's current row, which its new row keeps. Null for a key with none.
+CURRENT_INSERT_COLUMN = "_Current row insert datetime"
+
+#: The predicate that keeps a tracked table's current rows, after an alias.
+_IS_CURRENT = "[Row delete datetime] = @weaver_live_datetime"
+
 #: Filled at install time, after inferred physical column types are known.
 SIGNATURE_PAYLOAD = "__SIGNATURE_PAYLOAD__"
 
@@ -57,7 +70,13 @@ RESULT_PARAMETERS = (
     ("bookmark_datetime", "datetime2(6)"),
     ("is_static_skip", "bit"),
     ("is_refusal", "bit"),
+    ("repaired", "varchar(200)"),
+    ("repair_error", "varchar(4000)"),
 )
+
+#: Set once, by the key reconciliation call that opens the procedure, and so
+#: left alone by every exit's assignment.
+REPAIR_PARAMETERS = ("repaired", "repair_error")
 
 #: Maps private procedure parameters to the stable logical result contract.
 RESULT_PARAMETER_NAMES = {
@@ -185,6 +204,7 @@ def generate_tsql_load_script(
             ),
             4,
         ),
+        reconcile_keys=_indent(_reconcile_keys(document, item), 4),
         bookmark_key=_indent(_bookmark_key(document, item, contract), 4),
         live_delete_datetime=AUDIT_LIVE_DELETE_DATETIME,
         preprocessing_banner=_indent(PREPROCESSING_BANNER, 4),
@@ -257,6 +277,7 @@ def _result_assignment(**values: str) -> str:
     return "\n".join(
         f"set @{RESULT_PARAMETER_NAMES[name]} = {defaults[name]};"
         for name, _ in RESULT_PARAMETERS
+        if name not in REPAIR_PARAMETERS
     )
 
 
@@ -282,6 +303,29 @@ def _static_gate(contract: LoadContract) -> str:
         f"{_indent(seeded, 4)}\n"
         "    return;\n"
         "end;"
+    )
+
+
+def _reconcile_keys(document: SesDocument, item) -> str:
+    """Make the table's key and clustering match ``_.KeyDictionary`` first.
+
+    The call is the procedure's first statement because the repair is DDL: it
+    must precede any transaction the load opens. The procedure reads what is
+    declared from the dictionary, so nothing about the key or the clustering
+    is rendered here and a load of any Table makes the call. It sets the two
+    repair outputs, which no later exit assigns.
+    """
+
+    row = _bookmark_identity(document, item)
+    object_name = f"{row['schema_name']}.{row['object_name']}"
+    return (
+        "-- The table's key constraint and clustering are made to match their\n"
+        "-- declaration before the load reads or writes anything.\n"
+        f"exec {identifier(CATALOGUE_SCHEMA)}.{identifier(RECONCILE_KEYS_PROCEDURE)}\n"
+        f"    @object_name = {_key_literal(object_name)}\n"
+        f"  , @item_name = {_key_literal(row['item_name'])}\n"
+        f"  , @repaired = @{RESULT_PARAMETER_NAMES['repaired']} output\n"
+        f"  , @repair_error = @{RESULT_PARAMETER_NAMES['repair_error']} output;"
     )
 
 
@@ -379,6 +423,8 @@ def _delete_claim_sql(names: dict, query: str, contract: LoadContract) -> str:
     claim = temp_table_name("#weaver_delete_claim", names["object"])
     keys = ", ".join(f"c.{_quote(column)}" for column in contract.primary_key)
     join = _join("d", "c", contract.primary_key)
+    # A tracked table holds a key only while the key has a current row.
+    current = f"\n   and c.{_IS_CURRENT}" if contract.tracked else ""
     return (
         f"if object_id('tempdb..{claim}') is not null drop table {claim};\n"
         f"{insert_select_into(query, claim)};\n\n"
@@ -386,7 +432,7 @@ def _delete_claim_sql(names: dict, query: str, contract: LoadContract) -> str:
         f"select distinct {keys}\n"
         f"from {names['target']} as c\n"
         f"inner join {claim} as d\n"
-        f"    on {join}\n"
+        f"    on {join}{current}\n"
         f"where not ({_blank_key_predicate(contract.primary_key, alias='d')});\n\n"
         f"drop table {claim};"
     )
@@ -394,8 +440,20 @@ def _delete_claim_sql(names: dict, query: str, contract: LoadContract) -> str:
 
 def _primary_key_body(names: dict, contract: LoadContract, claims_deletes: bool) -> str:
     has_delete = _has_delete_relation(contract, claims_deletes)
+    if contract.tracked:
+        template = "load/tracked_body"
+        write = dict(
+            current_insert_column=CURRENT_INSERT_COLUMN,
+            end_removed=_indent(_end_removed(names, contract, claims_deletes), 8),
+        )
+    else:
+        template = "load/primary_key_body"
+        write = dict(
+            missing_reconciliation=_reconciliation(names, contract, claims_deletes),
+        )
     return render_sql_template(
-        "load/primary_key_body",
+        template,
+        **write,
         reject_table=names["reject"],
         upsert_table=names["upsert"],
         signed_table=names["signed"],
@@ -416,7 +474,6 @@ def _primary_key_body(names: dict, contract: LoadContract, claims_deletes: bool)
         query_target_join=_join("q", "t", contract.primary_key),
         target_upsert_join=_join("c", "u", contract.primary_key),
         target_missing_predicate=f"t.{_quote(contract.primary_key[0])} is null",
-        missing_reconciliation=_reconciliation(names, contract, claims_deletes),
         prospective_deletes=_prospective_deletes(names, contract, claims_deletes),
         delete_threshold=contract.delete_threshold,
         update_threshold=contract.update_threshold,
@@ -508,6 +565,8 @@ def _reject_refusal(contract: LoadContract) -> str:
 def _rows_deleted_assignment(contract: LoadContract, target: str) -> str:
     if contract.appends_only:
         return "set @weaver_rows_deleted = 0;"
+    if contract.tracked:
+        return "-- Counted where the load ended the rows: no row leaves the table."
     return (
         "-- What the target actually lost, from its own cardinality.\n"
         "select @weaver_rows_deleted =\n"
@@ -1030,11 +1089,13 @@ def _delete_derivation(
         return "-- Incremental, and no delete query: absence retires nothing."
     keys = ", ".join(f"t.{_quote(column)}" for column in contract.primary_key)
     join = _join("s", "t", contract.primary_key)
+    # Only a current row can be absent from staging: an ended one already is.
+    current = f"t.{_IS_CURRENT}\n  and " if contract.tracked else ""
     return (
         f"create table {names['delete']} as\n"
         f"select {keys}\n"
         f"from {names['target']} as t\n"
-        f"where not exists (\n"
+        f"where {current}not exists (\n"
         f"    select 1 from {names['staging']} as s where {join}\n"
         f");"
     )
@@ -1061,6 +1122,24 @@ def _reconciliation(names: dict, contract: LoadContract, claims_deletes: bool) -
         f"from {names['target']} as c\n"
         f"inner join {names['delete']} as d\n"
         f"    on {join};"
+    )
+
+
+def _end_removed(names: dict, contract: LoadContract, claims_deletes: bool) -> str:
+    """End the current row of each key a tracked load removes."""
+
+    if not _has_delete_relation(contract, claims_deletes):
+        return "-- Incremental, and no delete query: absence ends nothing."
+    join = _join("d", "c", contract.primary_key)
+    return (
+        f"-- A removed key's current row is ended, and nothing replaces it.\n"
+        f"update c\n"
+        f"set c.[Row delete datetime] = @weaver_load_datetime\n"
+        f"from {names['target']} as c\n"
+        f"inner join {names['delete']} as d\n"
+        f"    on {join}\n"
+        f"where c.{_IS_CURRENT};\n\n"
+        f"set @weaver_rows_deleted = @@rowcount;"
     )
 
 
@@ -1123,12 +1202,15 @@ def _merge_conflict_branch(
         f"                and ({moved})\n"
         f"          )"
     )
+    # An ended row of a tracked table may hold the value: only a current row
+    # is a holder.
+    current = f"\n       and holder.{_IS_CURRENT}" if contract.tracked else ""
     return (
         f"    select {key}\n"
         f"    from {names['upsert']} as u\n"
         f"    inner join {names['target']} as holder\n"
         f"        on {_join('holder', 'u', unique_key, indent=8)}\n"
-        f"       and ({differs})\n"
+        f"       and ({differs}){current}\n"
         f"    where {participates}\n" + "\n".join(vacated)
     )
 

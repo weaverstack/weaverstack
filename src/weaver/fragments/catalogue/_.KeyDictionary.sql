@@ -2,9 +2,12 @@
 Table ID: _.KeyDictionary
 
 Description: >-
-  Declared logical keys, the primary key and any alternate keys. Neither is
-  built and neither is enforced; they say which column sets identify a row.
-  A key is identified by its own columns, so it needs no name.
+  Declared keys, the primary key and any alternate keys, which say which
+  column sets identify a row, and the columns a Table is clustered by. A
+  Warehouse table's primary key is built as a constraint that is not
+  enforced. A load makes the table's key and clustering match these rows
+  before it writes. Alternate keys are not built. A key is identified by its
+  own columns, so it needs no name.
 
 Lineage: >-
   Projected from validated Weaver document declarations by Weaver's own
@@ -43,9 +46,10 @@ Column notes:
   Object name: >-
     The object's name.
   Key type: >-
-    Primary key or Unique.
+    Primary key, Unique or Cluster by.
   Column set: >-
-    The key's columns, comma-separated in declared order.
+    The columns, comma-separated in declared order. Empty for a Cluster by
+    row that says the table is not clustered.
   Signature: >-
     Content hash of the object's source file, so a change can be detected.
 */

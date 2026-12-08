@@ -89,6 +89,8 @@ class Step:
     cli: dict | None = None
     #: The lines the Build reported, as a console prints them.
     reported: list[str] = field(default_factory=list)
+    #: The payload each executed action was handed.
+    payloads: dict[str, bytes | None] = field(default_factory=dict)
 
     @property
     def envelope(self) -> dict:
@@ -306,6 +308,7 @@ class Lifecycle:
 
             def execute(self, action, payload, context):
                 step.calls.append(action.id)
+                step.payloads[action.id] = payload
                 step.instant = context.build_datetime
                 if fail is not None and fail(action.id):
                     raise Failing(f"{action.id} failed")
@@ -469,7 +472,11 @@ class Lifecycle:
             for identity in certification.get("date_before_work", ()):
                 if (row := self.registered(identity)) is not None:
                     row["build_datetime"] = step.instant
-        if "publish-registry" in succeeded:
+        # A Build that changes only dictionary rows plans no Registry write.
+        planned = {action.id for _, _, action in step.plan.actions()}
+        if "publish-registry" in succeeded or (
+            "publish-catalogue" in succeeded and "publish-registry" not in planned
+        ):
             self._publish(step, certification)
         if any(a.startswith("deregister-mirrors") for a in succeeded):
             from .bundles import build_metadata

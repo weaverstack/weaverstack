@@ -7,13 +7,14 @@ import codecs
 import hashlib
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from ..errors import DiscoveryError, IdentityError, MetadataError
 from ..objects import BASE_CLASS_NAMES, BASE_CLASSES
 from ..signatures import implementation_signature
 from ..sql_statements import parse_sql
+from .clustering import CLUSTER_BY
 from .dependencies import (
     PythonImport,
     RelationReference,
@@ -67,6 +68,64 @@ def content_hash(data: bytes) -> str:
     if data.startswith(codecs.BOM_UTF8):
         data = data[len(codecs.BOM_UTF8) :]
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+_CLUSTER_BY_LINE = re.compile(rf"[ \t]*{re.escape(CLUSTER_BY)}[ \t]*:")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def signed_hash(text: str, source_hash: str, document: SesDocument, parse) -> str:
+    """A document's signature: its content, less its properties.
+
+    ``Cluster by`` is a Table's one property. It changes no row and no query
+    result, and the engine applies it to the table as it stands, so a
+    document signs as it would with no ``Cluster by`` header, whether the
+    header names columns or is empty, and one without the header signs by
+    every byte.
+
+    The header's line is left out, with any lines its value continues onto
+    and one of two blank lines it stood between. ``parse`` reads the
+    metadata of what remains, which must be this document without the
+    header, so nothing else is ever left out of a signature.
+    """
+
+    if not document.declares_cluster_by:
+        return source_hash
+    wanted = replace(
+        document,
+        declared_cluster_by=(),
+        declares_cluster_by=False,
+        raw={key: value for key, value in document.raw.items() if key != CLUSTER_BY},
+    )
+    lines = text.splitlines(keepends=True)
+    for start, line in enumerate(lines):
+        if not _CLUSTER_BY_LINE.match(line):
+            continue
+        end = start + 1
+        while (
+            end < len(lines)
+            and lines[end].strip()
+            and _indent(lines[end]) > _indent(line)
+        ):
+            end += 1
+        between_blanks = (
+            0 < start
+            and end < len(lines)
+            and not lines[start - 1].strip()
+            and not lines[end].strip()
+        )
+        remaining = "".join(lines[:start] + lines[end + between_blanks :])
+        try:
+            if parse(remaining) == wanted:
+                return content_hash(remaining.encode("utf-8"))
+        except (MetadataError, DiscoveryError):
+            continue
+    raise MetadataError(
+        f"{CLUSTER_BY} must be written on a line of its own in the metadata block"
+    )
 
 
 def salted_signature(signature: str, version: int) -> str:
@@ -400,8 +459,12 @@ def _read_python(
     *,
     item_type: str,
 ) -> SourceDocument:
+    def parse(source: str) -> SesDocument:
+        return parse_document(extract_python_metadata(source), language=PYTHON)
+
     with _metadata_of(relative_path):
-        document = parse_document(extract_python_metadata(text), language=PYTHON)
+        document = parse(text)
+        source_hash = signed_hash(text, source_hash, document, parse)
     _check_declared_id(relative_path, document, filename_id)
 
     if document.kind == VIEW:
@@ -589,9 +652,15 @@ def _read_sql(
     *,
     item_type: str,
 ) -> SourceDocument:
+    def parse(source: str) -> SesDocument:
+        return parse_document(
+            extract_sql_metadata_and_body(source)[0], language=language
+        )
+
     with _metadata_of(relative_path):
         metadata_text, body = extract_sql_metadata_and_body(text)
         document = parse_document(metadata_text, language=language)
+        source_hash = signed_hash(text, source_hash, document, parse)
     _check_declared_id(relative_path, document, filename_id)
 
     if document.kind == FOLDER:

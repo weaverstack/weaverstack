@@ -142,7 +142,6 @@ def test_semantic_key_upgrade_preserves_all_installations_in_place(tmp_path):
         for table in SEMANTIC_TABLES
         for column in ("Schema name", "Object name")
     }
-    assert catalogue.schema_additions == (("SemanticModelTable", "Table ordinal"),)
     bundle = bundle_for(
         tmp_path,
         repository,
@@ -156,7 +155,6 @@ def test_semantic_key_upgrade_preserves_all_installations_in_place(tmp_path):
     assert "DROP TABLE" not in sql
     assert "DELETE FROM" not in sql
     assert "UPDATE " not in sql
-    assert "[Table ordinal] bigint NULL" in sql
     for table in SEMANTIC_TABLES:
         assert (
             f"ALTER TABLE [_].[{table.name}] DROP CONSTRAINT [PK_{table.name}]" in sql

@@ -1349,7 +1349,11 @@ when a failed Build has already removed the shortcut, drops the local Table an
 earlier attempt left, never while a shortcut is listed there, so a retried
 Build completes a half-made copy.
 Warehouse Tables drop the local wrapper View and CTAS source rows into a local
-Table, using the qualified source Warehouse in the same workspace. Views use
+Table, using the qualified source Warehouse in the same workspace. The copy has
+its source's rows and no key constraint, so the action then calls the item's
+`_.[Reconcile keys]`. Where the mirrored source was built before that procedure
+existed, the action waits for this Build to deploy it and the `_.KeyDictionary`
+view. Views use
 ordinary definition Build. Retained bookmarks stay unchanged, and the object
 becomes Pending. A kept mirror's Registry row stays certified, like any kept
 object's; until the copy succeeds `_.Mirror` still records it as borrowed. Unchanged mirrors remain borrowed; a mirror `rebuild` names is

@@ -4,7 +4,19 @@ from __future__ import annotations
 
 import json
 
-from ..declaration.model import LAKEHOUSE, WAREHOUSE
+from ..catalogue.builtin import standard_surface_references
+from ..catalogue.tables import (
+    CATALOGUE_SCHEMA,
+    KEY_DICTIONARY,
+    RECONCILE_KEYS_PROCEDURE,
+)
+from ..declaration.metadata import ObjectId
+from ..declaration.model import (
+    LAKEHOUSE,
+    PROCEDURE_SHAPE,
+    WAREHOUSE,
+    WeaverDocumentId,
+)
 from .changes import added
 from .dependencies import dropped_key, object_key
 from .documents import document_requirements
@@ -37,6 +49,27 @@ def materialisable(repository, registered, selected, mirrored) -> set:
         and identity.item.item_type in (LAKEHOUSE, WAREHOUSE)
         and kind(identity) in ("table", "folder")
     }
+
+
+def _key_requirements(item) -> tuple[str, ...]:
+    """What a Warehouse copy's call to ``_.[Reconcile keys]`` uses.
+
+    A mirror of a source built before the procedure existed has neither it nor
+    the dictionary view until this Build deploys them.
+    """
+
+    if item.item_type != WAREHOUSE:
+        return ()
+    procedure = WeaverDocumentId(
+        item,
+        ObjectId(CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE),
+        shape=PROCEDURE_SHAPE,
+    )
+    keys = [object_key(procedure)]
+    for pair in standard_surface_references(item)[1]:
+        if pair.destination.object_id.object == KEY_DICTIONARY.name:
+            keys.extend((object_key(pair.destination), object_key(pair.source)))
+    return tuple(keys)
 
 
 def materialisation_stage(repository, protected, *, item, target):
@@ -77,7 +110,7 @@ def materialisation_stage(repository, protected, *, item, target):
             key
             for key in document_requirements(repository, identity, target_id=target.id)
             if key != dropped_key(identity)
-        )
+        ) + (_key_requirements(item) if kind == "table" else ())
     if not actions:
         return None
     return PlannedStage(

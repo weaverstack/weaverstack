@@ -6,6 +6,8 @@ import json
 import re
 import time
 
+from ...catalogue.tables import CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE
+from ...declaration.model import WeaverDocumentId
 from ...errors import InstallError
 from ...physical_wipe import held
 from ...spark import FabricSparkTarget
@@ -262,8 +264,20 @@ class MaterialiseMirrorExecutor:
             quote(value)
             for value in (producer.name, names["source_schema"], names["source_object"])
         )
+
+        def literal(value):
+            return "N'" + value.replace("'", "''") + "'"
+
+        item = WeaverDocumentId.parse(instruction["identity"]).item
         context.sql.execute_script(f"DROP VIEW {local};")
         context.sql.execute_script(f"CREATE TABLE {local} AS SELECT * FROM {origin};")
+        # A copy made by CREATE TABLE AS SELECT has its source's rows and no
+        # key constraint.
+        context.sql.execute_script(
+            f"EXEC {quote(CATALOGUE_SCHEMA)}.{quote(RECONCILE_KEYS_PROCEDURE)}"
+            f" @object_name = {literal(names['schema'] + '.' + names['name'])},"
+            f" @item_name = {literal(item.item_name)};"
+        )
         return {
             "object": instruction["identity"],
             "source": origin,

@@ -306,6 +306,39 @@ test("ER endpoint without catalogue metadata shows its identity and the metadata
   assert.equal(body.querySelector("svg"), svg);
 });
 
+test("a Cluster by row is a table property in the Dictionary, never a key in either panel or the ER diagram", () => {
+  const { D, m, body, flush } = fixture();
+  m.tables.keys = [
+    { item: "Warehouse/A", schema: "HigherEducation", object: "Input", type: "Cluster by", columns: "Region ID" },
+    { item: "Warehouse/A", schema: "HigherEducation", object: "Input", type: "Unique", columns: "Code" },
+    { item: "Warehouse/A", schema: "Other", object: "Output", type: "Cluster by", columns: "" }];
+  const input = m.nodes.get("a").id, output = m.nodes.get("b").id;
+  const md = D.metadata(m);
+  assert.deepEqual(md.keys.get(input).map((k) => k.type), ["Unique"]);
+  assert.equal(md.keys.get(output), undefined);
+  assert.equal(md.clustering.get(input), "Region ID");
+  assert.equal(md.clustering.has(output), false, "an empty column set clusters nothing");
+  assert.deepEqual(D.erGraph(m, "all").nodes.get(input).keys,
+    [{ type: "Primary key", columns: ["Id"] }, { type: "Unique", columns: ["Code"] }]);
+
+  D.ui.entitiesPage(body, m); flush();
+  const boxes = body.querySelectorAll(".wd-er-box"), box = (id) => boxes.find((b) => b.getAttribute("data-er-id") === id);
+  assert.ok(box(input).textContent.includes("Code"));
+  assert.ok(!box(input).textContent.includes("Region ID"), "a clustering column is no key column");
+  box(input).fire("pointerdown"); box(input).fire("pointerup");
+  const panel = body.querySelector(".wd-entry-detail");
+  const facts = panel.querySelectorAll(".wd-facts").map((f) => f.textContent).join("|");
+  assert.ok(facts.includes("Cluster by") && facts.includes("Region ID"));
+  const heading = panel.children.findIndex((c) => c.textContent === "Keys and relationships");
+  const keys = panel.children[heading + 1].textContent;
+  assert.ok(keys.includes("Unique (Code)"));
+  assert.ok(!keys.includes("Cluster by"));
+  box(output).fire("pointerdown"); box(output).fire("pointerup");
+  const other = body.querySelector(".wd-entry-detail");
+  assert.equal(other.querySelector(".wd-detail-title").textContent, "Other.Output");
+  assert.ok(!other.textContent.includes("Cluster by"));
+});
+
 test("ER dragging moves a box but neither opens details nor zooms, and cancellation does nothing", () => {
   const { D, m, body, flush } = fixture(), s = {}, picks = [];
   D.ui.erWorkspace(body, m, s, { onPick: (id) => picks.push(id) }); flush();

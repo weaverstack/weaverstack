@@ -6,7 +6,9 @@ import json
 import re
 import time
 
+from ...catalogue.tables import CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE
 from ...declaration.clustering import tsql_cluster_clause
+from ...declaration.model import WeaverDocumentId
 from ...errors import InstallError
 from ...physical_wipe import held
 from ...spark import FabricSparkTarget
@@ -280,12 +282,22 @@ class MaterialiseMirrorExecutor:
             quote(value)
             for value in (producer.name, names["source_schema"], names["source_object"])
         )
-        # A copy takes no clustering from its source, so it is created with
-        # its document's.
+
+        def literal(value):
+            return "N'" + value.replace("'", "''") + "'"
+
+        item = WeaverDocumentId.parse(instruction["identity"]).item
         clustered = tsql_cluster_clause(instruction.get("cluster_by") or ())
         context.sql.execute_script(f"DROP VIEW {local};")
         context.sql.execute_script(
             f"CREATE TABLE {local}{clustered} AS SELECT * FROM {origin};"
+        )
+        # A copy made by CREATE TABLE AS SELECT has its source's rows and no
+        # key constraint.
+        context.sql.execute_script(
+            f"EXEC {quote(CATALOGUE_SCHEMA)}.{quote(RECONCILE_KEYS_PROCEDURE)}"
+            f" @object_name = {literal(names['schema'] + '.' + names['name'])},"
+            f" @item_name = {literal(item.item_name)};"
         )
         return {
             "object": instruction["identity"],

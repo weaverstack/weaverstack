@@ -57,7 +57,7 @@ RUNTIME_ROLES = (ROLE_LOAD, ROLE_TEST, ROLE_ASSUMPTION, ROLE_PROGRAMMABLE)
 #: The roles a validation carries, by the kind that declares it.
 VALIDATION_ROLES = (ROLE_TEST, ROLE_ASSUMPTION)
 
-#: How a logical key is classified. Both are declared, neither is built.
+#: How a logical key is classified. A Warehouse builds only the primary key.
 KEY_PRIMARY = "primary_key"
 KEY_UNIQUE = "unique"
 KEY_TYPES = (KEY_PRIMARY, KEY_UNIQUE)
@@ -652,8 +652,9 @@ COLUMN_DICTIONARY = CatalogueTable(
 KEY_DICTIONARY = CatalogueTable(
     name="KeyDictionary",
     description=(
-        "Declared primary and alternate keys. They identify rows logically but "
-        "are not built or enforced."
+        "Declared primary and alternate keys. A Warehouse table's primary key is "
+        "built as a constraint that is not enforced, and a load repairs the "
+        "constraint from this row. Alternate keys are not built."
     ),
     key=(
         SCOPE_ITEM_TYPE,
@@ -1680,6 +1681,14 @@ RUNTIME_TABLES = (LOG, BOOKMARK, LOAD_STATUS, LOAD_STATISTIC, TEST_STATUS)
 #: Catalogue views in Warehouses and OneLake shortcuts in Lakehouses.
 #: Installation lets ``_.Load`` and ``_.Test`` recover an omitted item name.
 STANDARD_SURFACE_TABLES = (INSTALLATION,) + RUNTIME_TABLES
+
+#: A Warehouse's ``_`` views. ``_.[Reconcile keys]`` reads the key dictionary
+#: through its view, so a load procedure's text names no catalogue Warehouse.
+WAREHOUSE_SURFACE_TABLES = STANDARD_SURFACE_TABLES + (KEY_DICTIONARY,)
+
+#: Weaver's own procedure in every Warehouse item, from
+#: ``fragments/standard/Warehouse/programmables``.
+RECONCILE_KEYS_PROCEDURE = "Reconcile keys"
 
 #: The runtime tables describing one object's state now. A build ends the
 #: incarnation these describe; the rest is history and survives it.

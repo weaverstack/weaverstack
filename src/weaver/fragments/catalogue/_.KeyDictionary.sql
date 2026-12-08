@@ -2,9 +2,11 @@
 Table ID: _.KeyDictionary
 
 Description: >-
-  Declared logical keys, the primary key and any alternate keys. Neither is
-  built and neither is enforced; they say which column sets identify a row.
-  A key is identified by its own columns, so it needs no name.
+  Declared keys, the primary key and any alternate keys; they say which
+  column sets identify a row. A Warehouse table's primary key is built as a
+  constraint that is not enforced, and a load makes the constraint match this
+  row before it writes. Alternate keys are not built. A key is identified by
+  its own columns, so it needs no name.
 
 Lineage: >-
   Projected from validated Weaver document declarations by Weaver's own

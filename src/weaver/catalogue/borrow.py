@@ -21,7 +21,7 @@ from .tables import (
     LINEAGE_NODE,
     MIRROR,
     ROLE_DATA,
-    STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
 )
 from .tsql import identifier, literal
 
@@ -218,7 +218,7 @@ def surface_view_statements(catalogue_name: str) -> tuple[str, ...]:
             identifier(part) for part in (catalogue_name, CATALOGUE_SCHEMA, table.name)
         )
         + ";"
-        for table in STANDARD_SURFACE_TABLES
+        for table in WAREHOUSE_SURFACE_TABLES
     )
 
 

@@ -535,7 +535,7 @@ def test_edited_estate_reads_as_the_shared_frame(tmp_path):
     assert "_.Load" not in output and "_.Bookmark" not in output
     assert "runtime" not in output
     mentions = [line for line in lines if "Weaver" in line]
-    assert mentions == ["Weaver also installs 7 generated load and test artefacts."]
+    assert mentions == ["Weaver also installs 8 generated load and test artefacts."]
     assert re.search(r"^  Drop, data lost +4$", output, re.MULTILINE)
     assert lines[-3:] == [
         "Run weaver build without --dry-run to apply this plan, "

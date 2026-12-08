@@ -13,6 +13,7 @@ from __future__ import annotations
 from ..catalogue.tables import (
     BOOKMARK,
     CATALOGUE_SCHEMA,
+    RECONCILE_KEYS_PROCEDURE,
 )
 from ..catalogue.tsql import identifier
 from ..errors import DiscoveryError
@@ -185,6 +186,7 @@ def generate_tsql_load_script(
             ),
             4,
         ),
+        reconcile_keys=_indent(_reconcile_keys(document, item), 4),
         bookmark_key=_indent(_bookmark_key(document, item, contract), 4),
         live_delete_datetime=AUDIT_LIVE_DELETE_DATETIME,
         preprocessing_banner=_indent(PREPROCESSING_BANNER, 4),
@@ -282,6 +284,26 @@ def _static_gate(contract: LoadContract) -> str:
         f"{_indent(seeded, 4)}\n"
         "    return;\n"
         "end;"
+    )
+
+
+def _reconcile_keys(document: SesDocument, item) -> str:
+    """Make the table's key match ``_.KeyDictionary`` before anything else.
+
+    The call is the procedure's first statement because the repair is DDL: it
+    must precede any transaction the load opens. The procedure reads the
+    declared key from the dictionary, so nothing about the key is rendered here
+    and a load of any Table makes the call.
+    """
+
+    row = _bookmark_identity(document, item)
+    object_name = f"{row['schema_name']}.{row['object_name']}"
+    return (
+        "-- The table's key constraint is made to match its declaration before\n"
+        "-- the load reads or writes anything.\n"
+        f"exec {identifier(CATALOGUE_SCHEMA)}.{identifier(RECONCILE_KEYS_PROCEDURE)}\n"
+        f"    @object_name = {_key_literal(object_name)}\n"
+        f"  , @item_name = {_key_literal(row['item_name'])};"
     )
 
 

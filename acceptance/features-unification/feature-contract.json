@@ -77,7 +77,7 @@
       "title": "Change history",
       "description": "Keep replaced and removed rows alongside current ones in a single atomic load, so you can see how records changed over time or feed downstream deletes—and turn it on for existing tables without losing data.",
       "urls": [
-        "https://docs.weaverstack.dev/reference/operation-behaviour/load/#track-changes"
+        "https://docs.weaverstack.dev/reference/track-changes/"
       ]
     },
     {

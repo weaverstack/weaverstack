@@ -115,7 +115,7 @@ def test_every_table_of_the_project_renders_its_load(tmp_path):
 def _project(root, **written) -> dict[str, str]:
     journey.write_project(root, **written)
     return {
-        str(path.relative_to(root)): path.read_text(encoding="utf-8")
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }

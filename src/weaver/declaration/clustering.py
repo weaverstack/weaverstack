@@ -23,8 +23,9 @@ DELTA_STATS_COLUMNS = 32
 DELTA_STATS_PROPERTY = "delta.dataSkippingStatsColumns"
 
 _WAREHOUSE_UNCLUSTERABLE = frozenset({"bit", "uniqueidentifier", "varbinary"})
-_DELTA_UNCLUSTERABLE = frozenset({"boolean", "bool", "binary", "variant"})
-_DELTA_NESTED = ("array<", "map<", "struct<")
+_DELTA_UNCLUSTERABLE = frozenset(
+    {"boolean", "bool", "binary", "variant", "array", "map", "struct"}
+)
 
 
 def _base_type(type_: str) -> str:
@@ -35,7 +36,8 @@ def clusterable(type_: str, *, warehouse: bool) -> bool:
     """Whether the engine clusters by a column of ``type_``.
 
     A Warehouse refuses ``bit``, ``uniqueidentifier``, ``varbinary`` and any
-    ``(max)`` length. Delta refuses ``BOOLEAN``, ``BINARY`` and ``VARIANT``.
+    ``(max)`` length. Delta refuses ``BOOLEAN``, ``BINARY``, ``VARIANT`` and
+    the nested ``ARRAY``, ``MAP`` and ``STRUCT``.
     """
 
     base = _base_type(type_)
@@ -101,11 +103,6 @@ def delta_clustering(detail: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(_spark_unquoted(str(name)) for name in columns)
 
 
-def _gathers_statistics(type_: str) -> bool:
-    compact = type_.strip().lower().replace(" ", "")
-    return clusterable(type_, warehouse=False) and not compact.startswith(_DELTA_NESTED)
-
-
 def delta_stats_columns(
     columns: Sequence[tuple[str, str]], cluster_by: Sequence[str]
 ) -> tuple[str, ...] | None:
@@ -125,7 +122,7 @@ def delta_stats_columns(
     if not beyond:
         return None
     types = dict(columns)
-    indexed = [name for name in leading if _gathers_statistics(types[name])]
+    indexed = [name for name in leading if clusterable(types[name], warehouse=False)]
     return (*indexed, *beyond)
 
 

@@ -846,6 +846,26 @@ catalogue step, before any physical work, so a failed Build cannot lose them.
 A plan that drops the data of an object it keeps fails before any work
 (`refuse_data_loss`): a defect in Weaver, never a plan to carry out.
 
+The catalogue's own tables are kept too, and a newer Weaver's document changes
+their shape. The tables only a Build writes (`DICTIONARY_TABLES`) hold rows
+projected from definitions, for every installation, so their check repairs a
+difference where a user's Table is refused
+(`in_place.warehouse_shape_check(reshape=True)`): one transaction copies the
+columns both shapes hold into the declared table, swaps the names, drops the
+old table and adds the key constraint. A matching table is left alone. The
+check waits for every check that only compares, so a Build one of them refuses
+changes nothing. Until it runs, `read_catalogue_state` reads a nullable column
+the catalogue lacks as null. Columns are matched by name: one the document no
+longer declares goes with the old table, and a renamed one is a new column,
+null in each item's rows until that item is next built. `_.Registry`, `_.Installation` and the
+runtime tables are compared and never copied: the first two record what is
+installed, and a load or test may be writing the others. A column for one of
+them is its own step in `upgrade-catalogue`, as `_.Installation`'s identity
+columns are. The copy replaces the table's OneLake folder, which OneLake
+publishes again some 27 s later. A `select *` view over the table reads by
+position until it is rewritten; the Build that reshapes a table rewrites the
+`_` views of the Warehouses it builds, and no later Build does.
+
 A Python document signs its own file only; a `lib/` helper is a runtime
 artefact signed by its own bytes, and no graph node. What a helper changes is
 the code its importers run, so a helper whose Registry row differs from its
@@ -1348,7 +1368,8 @@ Enforceable as the corresponding code lands:
   repairs a Warehouse table to (Key reconciliation at load).
   `_.TableDictionary.[Primary key]` stays the declared key, which the kept
   Table's shape check compares. `_.TableDictionary.[Track changes]`
-  records true, and null otherwise; it is a nullable introduced column. The
+  records true, and null otherwise; an older catalogue gains the column when
+  Build brings the table to its document (Build selection). The
   header is definition, so changing it rebuilds the Table by the ordinary
   rule. On a Table whose data is kept, switching it on is applied in place
   and switching it off is refused (Build selection, table 6). Its untracked

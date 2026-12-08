@@ -25,6 +25,11 @@ compare something declared, before any work:
   it, so a refused check leaves the estate, the catalogue and every
   certification as they were.
 
+The catalogue's own tables that only a Build writes are the exception
+(:func:`reshaped`): their check brings the table to its document, because a
+newer Weaver's column must reach a catalogue that holds every installation's
+rows. That check waits for every check that only compares.
+
 A shape Weaver has no record of, and a shape a query infers, are not checked:
 whoever keeps the object's data carries the risk, which surfaces at column
 inference or at load.
@@ -67,6 +72,10 @@ VERIFY_TABLE = "verify_table"
 #: Every shape check has passed. Every root of the plan needs it.
 VERIFIED = "in-place:verified"
 
+#: Provided by every check that only compares. A check that reshapes a
+#: catalogue table requires it, so a Build one of them refuses changes nothing.
+COMPARED = "in-place:compared"
+
 #: Weaver's own error number for a Warehouse table whose shape differs.
 SHAPE_ERROR = 51007
 
@@ -74,6 +83,12 @@ SHAPE_ERROR = 51007
 REMEDY = (
     "To change its kind or shape, name it in rebuild, and not in no_rebuild, "
     "to reset its data; or keep its declared kind and shape"
+)
+
+#: What to do about a catalogue table this Weaver version cannot reshape.
+CATALOGUE_REMEDY = (
+    "Build with the Weaver version that wrote the catalogue, or repair the "
+    "catalogue with authority over every installation"
 )
 
 _DICTIONARY_SHAPE = (
@@ -244,9 +259,11 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
     """The shape checks that run before anything else in the plan.
 
     One per Table among ``identities`` whose columns its document declares.
-    Each needs nothing and provides :data:`VERIFIED` and ``PREPARED``. Every
-    other root waits for both, so every other action in the plan, procedures
-    and modules included, waits for every check and for decertification.
+    Each provides :data:`VERIFIED` and ``PREPARED``. Every other root waits
+    for both, so every other action in the plan, procedures and modules
+    included, waits for every check and for decertification. A check that
+    only compares needs nothing. One that reshapes a catalogue table
+    (:func:`reshaped`) waits for every comparison.
     """
 
     def declared(identity) -> bool:
@@ -270,8 +287,9 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
     for identity in tables:
         source = repository.source_documents[identity]
         slug = _slug(identity)
+        reshape = target.kind == "warehouse" and reshaped(identity)
         if target.kind == "warehouse":
-            content = warehouse_shape_check(source).encode("utf-8")
+            content = warehouse_shape_check(source, reshape=reshape).encode("utf-8")
             executor, filename = "tsql", f"verify-{slug}.sql"
         else:
             ddl = source.create_ddl(destination=target.spark_target)
@@ -301,8 +319,10 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
         # skip every other check and decertification. Nothing here provides
         # the Table's object key, so its procedure or module waits on PREPARED
         # like every other root, and so on every check.
-        provides[action.id] = (VERIFIED, PREPARED)
-        requires[action.id] = ()
+        provides[action.id] = (
+            (VERIFIED, PREPARED) if reshape else (VERIFIED, PREPARED, COMPARED)
+        )
+        requires[action.id] = (COMPARED,) if reshape else ()
     return PlannedStage(
         phase=BUILD,
         index=0,
@@ -316,6 +336,26 @@ def verify_stage(repository, identities, *, item, target) -> PlannedStage | None
         ),
         provides=provides,
         requires=requires,
+    )
+
+
+def reshaped(identity) -> bool:
+    """Whether ``identity`` is a catalogue table a Build brings to its document.
+
+    The tables only a Build writes hold rows projected from definitions, for
+    every installation, so a newer Weaver's column is added by copying the
+    table into its declared shape. ``_.Registry``, ``_.Installation`` and
+    ``_.Mirror`` record what is installed, and a load or test writes the
+    runtime tables while a Build runs; none of those is copied.
+    """
+
+    from ..catalogue.builtin import BUILTIN_ITEM
+    from ..catalogue.tables import CATALOGUE_SCHEMA, DICTIONARY_TABLES
+
+    return (
+        identity.item == BUILTIN_ITEM
+        and identity.object_id.schema == CATALOGUE_SCHEMA
+        and identity.object_id.object in {table.name for table in DICTIONARY_TABLES}
     )
 
 
@@ -333,13 +373,22 @@ def scratch_table(document) -> str:
     return f"{ETL_SCHEMA}.weaver_shape_{digest}"
 
 
-def warehouse_shape_check(source) -> str:
+def warehouse_shape_check(source, *, reshape: bool = False) -> str:
     """A T-SQL script that fails when the document declares another shape.
 
     It creates the table the document declares in Weaver's ``_`` schema
     (:func:`scratch_table`), compares the two in ``sys.columns`` and drops it
     again. It reads no source: only the declared columns are compared.
     Clustering is not: the table's next load compares it.
+
+    With ``reshape``, for a catalogue table (:func:`reshaped`), a difference
+    is repaired instead: one transaction copies the columns both shapes hold
+    into the declared table, swaps the names, drops the old table and adds the
+    key constraint, so every installation's rows stay. A column the document
+    no longer declares goes with the old table, and a renamed column is a new
+    one, null until each item is next built. Each statement runs through
+    ``sp_executesql``: ``catch`` does not see a statement of its own batch
+    that fails to compile.
     """
 
     from ..declaration.tsql_ddl import _quote_multipart, declared_create_statement
@@ -374,11 +423,18 @@ def warehouse_shape_check(source) -> str:
             f"coalesce(N' collate ' + {alias}.collation_name, N'')) end"
         )
 
-    subject = literal(
-        f"weaver: {document.qualified} cannot keep its data, because the "
-        "new document changes its shape: "
-    )
-    remedy = literal(f". {REMEDY}.")
+    if reshape:
+        subject = literal(
+            f"weaver: {document.qualified} shares no column with this Weaver "
+            "version's document, so its rows cannot be kept: "
+        )
+        remedy = literal(f". {CATALOGUE_REMEDY}.")
+    else:
+        subject = literal(
+            f"weaver: {document.qualified} cannot keep its data, because the "
+            "new document changes its shape: "
+        )
+        remedy = literal(f". {REMEDY}.")
     return f"""/* weaver generated in-place shape check. */
 set nocount on;
 
@@ -417,6 +473,7 @@ where w.column_id is null
     or coalesce(w.collation_name, N'') <> coalesce(i.collation_name, N'')
         collate Latin1_General_BIN2;
 
+{_reshape(document, quoted_scratch, quoted_target, literal) if reshape else ""}
 drop table if exists {quoted_scratch};
 
 if @weaver_shape_error is not null
@@ -425,6 +482,62 @@ begin
         concat({subject}, @weaver_shape_error, {remedy}), 2048
     );
     throw {SHAPE_ERROR}, @weaver_shape_message, 1;
+end;
+"""
+
+
+def _reshape(document, quoted_scratch, quoted_target, literal) -> str:
+    """The copy and swap of :func:`warehouse_shape_check`, between its two drops.
+
+    It clears ``@weaver_shape_error`` once the table has its declared shape,
+    and leaves it for the refusal where the two shapes share no column, so
+    no row could be kept.
+    """
+
+    from ..declaration.tsql_ddl import (
+        _quote_part,
+        _render_declared_pk,
+        _split_identifier,
+        _unquote_part,
+    )
+
+    schema, name = (
+        _unquote_part(part) for part in _split_identifier(document.qualified)[-2:]
+    )
+    scratch = _unquote_part(_split_identifier(quoted_scratch)[-1])
+    replaced = f"weaver_replaced_{scratch.removeprefix('weaver_shape_')}"
+    quoted_replaced = f"{_quote_part(schema)}.{_quote_part(replaced)}"
+    key = _render_declared_pk(document, quoted_target).strip()
+    add_key = f"        exec sys.sp_executesql {literal(key)};\n" if key else ""
+    return f"""
+declare @weaver_shared nvarchar(max), @weaver_copy nvarchar(max);
+select @weaver_shared = string_agg(
+        convert(nvarchar(max), quotename(w.name)), N', '
+    ) within group (order by w.column_id)
+from sys.columns as w
+join sys.columns as i
+    on i.[object_id] = object_id({literal(quoted_target)}) and i.name = w.name
+where w.[object_id] = object_id({literal(quoted_scratch)});
+
+if @weaver_shape_error is not null and @weaver_shared is not null
+begin
+    set @weaver_copy = N'insert into ' + {literal(quoted_scratch)}
+        + N' (' + @weaver_shared + N') select ' + @weaver_shared
+        + N' from ' + {literal(quoted_target)} + N';';
+    begin try
+        begin transaction;
+        exec sys.sp_executesql @weaver_copy;
+        exec sp_rename {literal(quoted_target)}, {literal(replaced)};
+        exec sp_rename {literal(quoted_scratch)}, {literal(name)};
+        exec sys.sp_executesql {literal(f"drop table {quoted_replaced};")};
+{add_key}        commit transaction;
+        set @weaver_shape_error = null;
+    end try
+    begin catch
+        if @@trancount > 0 rollback transaction;
+        drop table if exists {quoted_scratch};
+        throw;
+    end catch;
 end;
 """
 

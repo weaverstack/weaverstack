@@ -14,7 +14,7 @@ from support.weaver_test import weaver_test
 
 from weaver.catalogue.projection import project_item_catalogue
 from weaver.catalogue.render import InstallationScope, render_merge
-from weaver.catalogue.state import INTRODUCED_COLUMNS, Catalogue
+from weaver.catalogue.state import Catalogue
 from weaver.catalogue.tables import (
     CATALOGUE_TABLES,
     KEY_CLUSTER,
@@ -113,8 +113,6 @@ def test_the_table_dictionary_holds_no_clustering(projected):
     assert "cluster_by" not in {column.name for column in TABLE_DICTIONARY.columns}
     assert all("cluster_by" not in row for row in projected.rows[TABLE_DICTIONARY.name])
     # The rows are in a table every catalogue has, so no catalogue is upgraded.
-    assert all("Cluster by" not in added for added in INTRODUCED_COLUMNS.values())
-    assert KEY_DICTIONARY.name not in INTRODUCED_COLUMNS
     for table in CATALOGUE_TABLES:
         assert "Cluster by" not in {
             table.public_name_of(column.name) for column in table.columns

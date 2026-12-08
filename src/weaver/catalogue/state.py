@@ -33,7 +33,7 @@ from .tables import (
     BORROWED_TABLES,
     BUILD_DATETIME,
     CURRENT_STATE_TABLES,
-    FOLDER_DICTIONARY,
+    DICTIONARY_TABLES,
     INSTALLATION,
     KEY_CLUSTER,
     KEY_DICTIONARY,
@@ -49,10 +49,8 @@ from .tables import (
     RUNTIME_ROLES,
     SCOPE_ITEM_NAME,
     SCOPE_ITEM_TYPE,
-    SEMANTIC_MODEL_TABLE,
     SEMANTIC_MODEL_TEST,
     SEMANTIC_TABLES,
-    TABLE_DICTIONARY,
     TEST_DICTIONARY,
     TEST_STATUS,
     VALIDATION_ROLES,
@@ -89,7 +87,6 @@ class Catalogue:
         writer: Any = None,
         session: Any = None,
         owns_session: bool = False,
-        schema_additions=(),
         schema_removals=(),
         installation_upgrade=None,
     ) -> None:
@@ -105,7 +102,6 @@ class Catalogue:
         self.materialised = frozenset(
             materialised if materialised is not None else carried
         )
-        self.schema_additions = tuple(tuple(pair) for pair in schema_additions)
         self.schema_removals = tuple(tuple(pair) for pair in schema_removals)
         self.installation_upgrade = installation_upgrade
         self._load_history = load_history
@@ -378,11 +374,6 @@ class Catalogue:
                 if self.schema_removals
                 else {}
             ),
-            **(
-                {"schema_additions": list(self.schema_additions)}
-                if self.schema_additions
-                else {}
-            ),
         }
 
     @classmethod
@@ -409,7 +400,6 @@ class Catalogue:
         return cls(
             rows=MappingProxyType(rows),
             materialised=frozenset(mapping.get("materialised", ())),
-            schema_additions=mapping.get("schema_additions", ()),
             schema_removals=mapping.get("schema_removals", ()),
             installation_upgrade=mapping.get("installation_upgrade"),
             writer=writer,
@@ -471,7 +461,6 @@ class Catalogue:
             writer=self._writer,
             session=self._session,
             owns_session=self._owns_session,
-            schema_additions=self.schema_additions,
             schema_removals=self.schema_removals,
             installation_upgrade=self.installation_upgrade,
         )
@@ -528,7 +517,6 @@ class CatalogueChanges:
 
     def per_table(self):
         from .reconcile import compare
-        from .tables import DICTIONARY_TABLES, REGISTRY
 
         tables = (*DICTIONARY_TABLES, INSTALLATION, REGISTRY)
         report = {}
@@ -676,29 +664,6 @@ INTRODUCED_TABLES = frozenset(
         SEMANTIC_MODEL_TEST.name,
         *(table.name for table in SEMANTIC_TABLES),
         *(table.name for table in LINEAGE_TABLES),
-    }
-)
-
-#: Nullable columns absent from older catalogues, by table. A build adds each
-#: in place, so an older catalogue keeps its rows, which hold null until a build
-#: of their item projects them again.
-INTRODUCED_COLUMNS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {
-        SEMANTIC_MODEL_TABLE.name: frozenset({"Table ordinal"}),
-        TABLE_DICTIONARY.name: frozenset(
-            {
-                "Track changes",
-                "Comparison exclusions",
-                "Delete percentage threshold",
-                "Update percentage threshold",
-                "Stability row threshold",
-                "Reject percentage threshold",
-                "Fault tolerance",
-            }
-        ),
-        FOLDER_DICTIONARY.name: frozenset(
-            {"Reject percentage threshold", "Fault tolerance"}
-        ),
     }
 )
 
@@ -859,7 +824,6 @@ def read_catalogue_state(catalogue: Any, items) -> Catalogue:
     present: set[str] = set()
     missing: set[str] = set()
     incompatible: list[str] = []
-    additions = []
     removals = []
     installation_upgrade = None
     for table in CHECKED_TABLES:
@@ -880,11 +844,17 @@ def read_catalogue_state(catalogue: Any, items) -> Catalogue:
             for folded_name, public in required.items()
             if folded_name not in folded
         )
-        introduced = (
-            {"Workspace name", "Workspace GUID", "Target item GUID"}
-            if table == INSTALLATION
-            else INTRODUCED_COLUMNS.get(table.name, set())
-        )
+        if table == INSTALLATION:
+            introduced = {"Workspace name", "Workspace GUID", "Target item GUID"}
+        elif table in DICTIONARY_TABLES:
+            # Build brings a dictionary table to its document's shape before it
+            # publishes (``in_place.warehouse_shape_check``), so a nullable
+            # column an older catalogue lacks is read as null until then.
+            introduced = {
+                column.public_name for column in table.columns if not column.not_null
+            }
+        else:
+            introduced = set()
         if table in SEMANTIC_TABLES:
             removals.extend(
                 (table.name, column)
@@ -895,12 +865,6 @@ def read_catalogue_state(catalogue: Any, items) -> Catalogue:
             from .installation import installation_schema_upgrade
 
             installation_upgrade = installation_schema_upgrade(catalogue)
-        else:
-            additions.extend(
-                (table.name, column)
-                for column in absent_columns
-                if column in introduced
-            )
         absent_columns = [
             column for column in absent_columns if column not in introduced
         ]
@@ -963,7 +927,6 @@ def read_catalogue_state(catalogue: Any, items) -> Catalogue:
         materialised=frozenset(
             table.name for table in READ_FOR_BUILD if table.name in present
         ),
-        schema_additions=additions,
         schema_removals=removals,
         installation_upgrade=installation_upgrade,
     )
@@ -1132,7 +1095,6 @@ def reconcile_catalogue_state(
             rows=MappingProxyType(reconciled),
             registered=retained,
             materialised=state.materialised,
-            schema_additions=state.schema_additions,
             schema_removals=state.schema_removals,
             installation_upgrade=state.installation_upgrade,
         ),

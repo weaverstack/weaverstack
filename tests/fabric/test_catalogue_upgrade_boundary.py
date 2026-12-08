@@ -1,6 +1,6 @@
-"""What a build does about catalogue tables: introduce one, and reference one.
+"""What a build does about catalogue tables: introduce, reshape and reference.
 
-Two claims that need a real Warehouse and nothing else.
+Claims that need a real Warehouse and nothing else.
 
 Adding a table to ``_`` makes every existing installation older than the Weaver
 building against it. The build that introduces the table has to plan against a
@@ -8,6 +8,10 @@ catalogue that does not have it yet, create it, and reconcile against it from
 then on, and it has to do all three in one bundle, because every build binds
 ``_weaver`` and so gets the new table from the same bundle it would have needed
 it for.
+
+A table an older Weaver wrote lacks the columns added since. A table only a
+Build writes is copied into its declared shape by its own check, with every
+installation's rows.
 
 The other is the reference: a Warehouse that is not the catalogue holds a view
 over each of the catalogue's runtime tables, which is how a generated procedure
@@ -167,6 +171,116 @@ def test_a_build_recovers_catalogue_certification_without_recreating_tables(
 
     third = _built(own_catalogue, estate.path, target)
     assert third.status == "succeeded", _failures(third)
+
+
+#: Columns Weaver has added to these tables since 0.11.1. A catalogue that
+#: release wrote holds neither table with them.
+_ADDED_SINCE = {
+    "TableDictionary": (
+        "Track changes",
+        "Comparison exclusions",
+        "Delete percentage threshold",
+        "Update percentage threshold",
+        "Stability row threshold",
+        "Reject percentage threshold",
+        "Fault tolerance",
+    ),
+    "FolderDictionary": ("Reject percentage threshold", "Fault tolerance"),
+}
+
+
+@pytest.mark.slow
+@weaver_test(remote=True, resources={"rest", "tds"})
+def test_a_build_brings_an_older_catalogues_dictionaries_to_their_documents(
+    fabric_workspace, catalogue_of_its_own, tmp_path_factory
+):
+    """Bootstrap, take the newer columns away, build again, read once.
+
+    An installation older than this Weaver holds ``_.TableDictionary`` and
+    ``_.FolderDictionary`` without the columns added since, certified under
+    the documents that declared them so. The Build that catches it up copies
+    each table into its declared shape in its check, before anything else:
+    the columns arrive where the document declares them, a column the
+    document no longer declares goes, and every row, its audit values and
+    the key constraint stay.
+    """
+
+    warehouse = catalogue_of_its_own
+    name = warehouse.item.name
+    own_catalogue = replace(fabric_workspace, catalogue=f"Warehouse/{name}")
+    estate = WAREHOUSE_ESTATE_FIXTURE.disposable(
+        tmp_path_factory.mktemp("dictionary-upgrade")
+    )
+    target = f"Warehouse/Reporting=Warehouse/{name}"
+    warehouse.executor.execute_script(
+        "if schema_id(N'_') is null exec('create schema [_]');"
+    )
+    tables = ", ".join(f"N'{table}'" for table in _ADDED_SINCE)
+
+    def held():
+        sets = warehouse.executor.query_result_sets(
+            "select object_name(c.[object_id]) as table_name, c.name "
+            "from sys.columns as c "
+            f"where object_schema_name(c.[object_id]) = N'_' "
+            f"and object_name(c.[object_id]) in ({tables}) "
+            "order by c.[object_id], c.column_id; "
+            "select [Item type], [Item name], [Schema name], [Object name], "
+            "[Signature], convert(varchar(40), [Row insert datetime], 126) as inserted "
+            "from [_].[TableDictionary]; "
+            "select count(*) as folders from [_].[FolderDictionary]; "
+            "select object_name(k.parent_object_id) as table_name, k.name "
+            "from sys.key_constraints as k "
+            f"where object_name(k.parent_object_id) in ({tables}); "
+            "select name from sys.tables where schema_name(schema_id) = N'_' "
+            "and (name like N'weaver[_]shape[_]%' or name like N'weaver[_]replaced[_]%');"
+        )
+        columns: dict[str, list[str]] = {}
+        for row in sets[0]:
+            columns.setdefault(row["table_name"], []).append(row["name"])
+        rows = {tuple(row.values()) for row in sets[1]}
+        keys = {(row["table_name"], row["name"]) for row in sets[3]}
+        return columns, rows, int(sets[2][0]["folders"]), keys, list(sets[4])
+
+    first = _built(own_catalogue, estate.path, target)
+    assert first.status == "succeeded", _failures(first)
+    declared, rows, folders, keys, _ = held()
+    assert rows
+    assert keys == {(table, f"PK_{table}") for table in _ADDED_SINCE}
+
+    # Older than this Weaver: without the columns, and certified under other
+    # documents, as the installation that created them would have left them.
+    warehouse.executor.execute_script(
+        "\n".join(
+            f"alter table [_].[{table}] drop column [{column}];"
+            for table, columns in _ADDED_SINCE.items()
+            for column in columns
+        )
+        # And with a column this Weaver no longer declares.
+        + "\nalter table [_].[FolderDictionary] add [Retired] varchar(10) null;"
+        + "\nupdate [_].[Registry] set [Signature] = N'older' "
+        "where [Item type] = N'Warehouse' and [Item name] = N'_weaver' "
+        f"and [Schema name] = N'_' and [Object name] in ({tables});"
+    )
+    older = held()[0]
+    for table, columns in _ADDED_SINCE.items():
+        assert not set(columns) & set(older[table])
+    assert "Retired" in older["FolderDictionary"]
+
+    second = _built(own_catalogue, estate.path, target)
+    assert second.status == "succeeded", _failures(second)
+
+    upgraded = held()
+    # Each table as a new catalogue holds it, column for column and in order.
+    assert upgraded[0] == declared
+    # Every row the installation held, with the datetime it was inserted.
+    assert upgraded[1] == rows
+    assert upgraded[2] == folders
+    assert upgraded[3] == keys
+    assert upgraded[4] == []
+
+    third = _built(own_catalogue, estate.path, target)
+    assert third.status == "succeeded", _failures(third)
+    assert held() == upgraded
 
 
 def _catalogue_shape(workspace) -> set[str]:

@@ -145,7 +145,7 @@ def test_the_column_is_a_nullable_flag():
 
 
 @weaver_test()
-def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
+def test_an_older_catalogue_is_read_without_the_column(tmp_path):
     from test_semantic_model_build_cycle import bundle_for, prepared
     from test_semantic_model_catalogue_cycle import ITEM as MODEL
 
@@ -183,14 +183,8 @@ def test_an_older_catalogue_gains_the_column_in_place(tmp_path):
         BuildState(catalogue, state.target_inventories),
         "track-changes-upgrade",
     )
-    upgrade = next(
-        action
-        for _, _, action in bundle.plan.actions()
-        if action.id == "upgrade-catalogue"
+    # Read without the column, and no action adds one: the table's own check
+    # brings it to its document (tests/test_catalogue_reshape_cycle.py).
+    assert all(
+        action.id != "upgrade-catalogue" for _, _, action in bundle.plan.actions()
     )
-    sql = bundle.store.read(bundle.location / upgrade.payload).decode()
-
-    assert set(catalogue.schema_additions) == {("TableDictionary", "Track changes")}
-    assert "ALTER TABLE [_].[TableDictionary] ADD [Track changes] bit NULL;" in sql
-    assert "DROP " not in sql
-    assert "DELETE FROM" not in sql

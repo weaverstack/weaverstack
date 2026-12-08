@@ -34,6 +34,7 @@ from weaver.catalogue.builtin import BUILTIN_ITEM
 from weaver.catalogue.tables import (
     CATALOGUE_TABLES,
     DICTIONARY_TABLES,
+    FOLDER_DICTIONARY,
     INSTALLATION,
     REGISTRY,
     RUNTIME_TABLES,
@@ -147,6 +148,23 @@ def test_a_dictionary_whose_document_changed_is_reshaped_by_its_check(life):
     for action_id, payload in step.payloads.items():
         if action_id != check(TABLE_DICTIONARY) and payload:
             assert b"ALTER TABLE [_].[TableDictionary] ADD" not in payload
+
+
+@weaver_test()
+def test_a_dry_run_names_none_of_the_catalogues_own_tables(life):
+    """The catalogue's upgrade is Weaver's work, not a change to the project."""
+
+    written_by_an_older_weaver(life, TABLE_DICTIONARY, FOLDER_DICTIONARY)
+
+    text = str(life.build(dry_run=True).result)
+
+    assert "No changes to the project's objects." in text, text
+    assert "_weaver" not in text and "Keep" not in text, text
+    for table in CATALOGUE_TABLES:
+        assert f"_.{table.name}" not in text, text
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert {check(TABLE_DICTIONARY), check(FOLDER_DICTIONARY)} <= set(actions(step))
 
 
 @weaver_test()

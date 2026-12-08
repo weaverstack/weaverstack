@@ -1195,9 +1195,10 @@ def kept_effects(
     """The objects a Build alters with their data kept, without dropping them.
 
     Prohibit rebuild, or ``no_rebuild`` for this Build, keeps an object's data
-    and sets it to load.
+    and sets it to load. The catalogue item's tables emit nothing.
     """
 
+    from ..catalogue.builtin import BUILTIN_ITEM
     from ..dry_run import KEPT, PROHIBIT_REBUILD
     from .directives import NO_REBUILD
     from .selection import prohibits_rebuild
@@ -1205,7 +1206,7 @@ def kept_effects(
     effects = []
     for identity in selection.kept:
         target = target_by_item.get(identity.item)
-        if target is None:
+        if target is None or identity.item == BUILTIN_ITEM:
             continue
         # Kept by the property, or else by the directive.
         protected = prohibits_rebuild(repository, identity)

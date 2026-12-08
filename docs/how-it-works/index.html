@@ -93,7 +93,6 @@
 <div class="code"><div class="code-bar"><span>Parcel.StatusEvent.sql</span></div><pre><code><span class="c-dim">/*
 Table ID: Parcel.StatusEvent
 Primary key: Parcel ID, Event sequence
-Schema: …
 */</span>
 <span class="c-key">select</span> [Parcel ID], [Event sequence],
        [Status], [Depot]
@@ -107,6 +106,7 @@ Schema: …
 <div class="ti-write"><p class="ti-label">You write a Python class</p>
 <div class="code"><div class="code-bar"><span>Parcel__Event.py</span></div><pre><code><span class="c-str">"""Table ID: Parcel.Event
 Primary key: Parcel ID, Event sequence
+Schema: …
 """</span>
 <span class="c-key">from</span> Files.Parcel__Events <span class="c-key">import</span> Parcel__Events
 
@@ -130,7 +130,7 @@ tests/                  <span class="c-dim">← DAX tests</span></code></pre></d
 <p>Load refreshes the model after the selected tables it reads, and Test runs its DAX tests.</p></div>
 </div>
 </div>
-<p class="ti-note">Every table gets the same loading code, whichever language fills it: staging, comparison by primary key, inserts, updates and deletes (or retained change history with <code>Track changes</code>), table clustering, rejected rows with their reason and threshold, limits on unexpectedly large changes, bookmarks and audit timestamps for incremental loads, and row counts for each run. <a class="text-link" href="/features/#data-engineering">Data engineering features →</a></p>
+<p class="ti-note">Every table gets the same loading code, whichever language fills it: staging, comparison by primary key, inserts, updates and deletes (or optional change history), rejected rows with their reason, limits on unexpectedly large changes, bookmarks and audit timestamps for incremental loads, and row counts for each run. <a class="text-link" href="/features/#data-engineering">Data engineering features →</a></p>
 </div></section>
 
 <section class="section"><div class="wrap">

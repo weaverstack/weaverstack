@@ -66,7 +66,7 @@
       "id": "incremental-changes",
       "group": 2,
       "title": "Incremental loading",
-      "description": "Consumer bookmarks, row and file audit timestamps, explicit deletes and change tracking give you the foundation for any incremental load pattern, including late-arriving transactions.",
+      "description": "Consumer bookmarks, row and file timestamps and explicit deletes give you the foundation for any incremental load pattern, including late-arriving transactions and multiple consumers reading the same source.",
       "urls": [
         "https://docs.weaverstack.dev/reference/incremental-loading/"
       ]
@@ -75,18 +75,9 @@
       "id": "track-changes",
       "group": 2,
       "title": "Change history",
-      "description": "Set Track changes: true on a keyed table to keep replaced and removed rows as ended rows using Row delete datetime, in one atomic commit. Switch it on in place on existing tables without losing data.",
+      "description": "Keep replaced and removed rows alongside current ones in a single atomic load, so you can see how records changed over time or feed downstream deletes—and turn it on for existing tables without losing data.",
       "urls": [
         "https://docs.weaverstack.dev/reference/operation-behaviour/load/#track-changes"
-      ]
-    },
-    {
-      "id": "cluster-by",
-      "group": 2,
-      "title": "Table clustering",
-      "description": "Declare Cluster by on up to four columns for Lakehouse and Warehouse tables. Build records it without rebuilding the table, and the next load applies or updates clustering.",
-      "urls": [
-        "https://docs.weaverstack.dev/reference/weaver-documents/table/"
       ]
     },
     {
@@ -102,7 +93,7 @@
       "id": "quality-guards",
       "group": 2,
       "title": "Rejected rows and change thresholds",
-      "description": "Quarantine rejected rows or files with their reasons, refuse loads over a reject percentage threshold, exclude volatile columns from change detection and stop unexpectedly large updates or deletes.",
+      "description": "Quarantine bad rows or files with their reasons, refuse a load when too much of its input is rejected, and stop unexpectedly large updates or deletes before they reach your tables.",
       "urls": [
         "https://docs.weaverstack.dev/estate/recovery/partial-failures/"
       ]
@@ -111,7 +102,7 @@
       "id": "selection",
       "group": 2,
       "title": "Selective runs",
-      "description": "Preview what will run before executing. Load a whole item in order, or select objects by name—they still run in dependency order, with optional upstream or downstream expansion.",
+      "description": "Preview what will run before executing. Load a whole item in order, or pick specific objects—Weaver still runs them in dependency order, with optional upstream or downstream expansion.",
       "urls": [
         "https://docs.weaverstack.dev/estate/selective-runs/"
       ]
@@ -120,7 +111,7 @@
       "id": "recovery",
       "group": 2,
       "title": "Recovery after a failure",
-      "description": "Choose per table or folder whether a fault-tolerant load continues, blocks downstream loads or stops the run. After the fix, load --stale and test --stale rerun only what needs attention.",
+      "description": "Choose per table whether a failure lets readers continue on prior data, blocks everything downstream or stops the run. After a fix, rerun only the loads and tests that need attention.",
       "urls": [
         "https://docs.weaverstack.dev/estate/recovery/"
       ]
@@ -210,7 +201,7 @@
       "id": "incremental-build",
       "group": 6,
       "title": "Incremental builds",
-      "description": "Update changed definitions, changed Python lib/ helpers and their dependents while leaving unchanged parts in place. Override per build with --rebuild, --no-rebuild, --no-impact or a build-selection file.",
+      "description": "Rebuild only changed definitions, shared Python helpers and what depends on them, while leaving unchanged parts in place. When needed, keep existing data in place or stop downstream rebuilds for a specific change.",
       "urls": [
         "https://docs.weaverstack.dev/estate/selective-runs/build-selection/"
       ]
@@ -218,8 +209,8 @@
     {
       "id": "build-preview",
       "group": 6,
-      "title": "Dry runs across commands",
-      "description": "Preview what build, load, test, mirror, wipe or unbind will create, update, prune or drop before changing anything.",
+      "title": "Dry runs before you change anything",
+      "description": "Preview what Build, Load, Test, Mirror, Wipe or Unbind will create, update, prune or drop—and which data would be lost—before running it.",
       "urls": [
         "https://docs.weaverstack.dev/reference/cli/#dry-runs"
       ]
@@ -237,7 +228,7 @@
       "id": "data-protection",
       "group": 6,
       "title": "Rebuild protection",
-      "description": "Keep irreplaceable sources outside managed targets, protect owned tables or folders from Build drops with Prohibit rebuild, or keep data for one change with --no-rebuild.",
+      "description": "Keep irreplaceable sources outside managed targets, protect owned tables or folders from being dropped during Build, or keep data in place for a one-off change.",
       "urls": [
         "https://docs.weaverstack.dev/lakehouse/protecting-data/"
       ]

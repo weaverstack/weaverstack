@@ -283,6 +283,18 @@ def _forget_shortcuts(item, *, client) -> None:
         delete_shortcut(item, path=shortcut.path, name=shortcut.name, client=client)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def catalogue_tables(fabric_initialise_catalogue):
+    """The catalogue's tables, which this module's shortcuts and views read.
+
+    Only the shortcut action is run out of each bundle, so nothing here builds
+    the catalogue. A module that cleared ``_`` at teardown just before this
+    one would leave ``_.Bookmark`` and ``_.Installation`` absent.
+    """
+
+    fabric_initialise_catalogue()
+
+
 @pytest.fixture(scope="module")
 def shortcut_estate(
     fabric_workspace,

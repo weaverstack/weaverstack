@@ -5,23 +5,14 @@ from __future__ import annotations
 import json
 
 from ..catalogue.builtin import standard_surface_references
-from ..catalogue.tables import (
-    CATALOGUE_SCHEMA,
-    KEY_DICTIONARY,
-    RECONCILE_KEYS_PROCEDURE,
-)
-from ..declaration.metadata import ObjectId
-from ..declaration.model import (
-    LAKEHOUSE,
-    PROCEDURE_SHAPE,
-    WAREHOUSE,
-    WeaverDocumentId,
-)
+from ..catalogue.tables import KEY_DICTIONARY
+from ..declaration.model import LAKEHOUSE, WAREHOUSE
 from .changes import added
 from .dependencies import dropped_key, object_key
 from .documents import document_requirements
 from .models import BuildBatch, InstallAction
 from .payloads import sha256_hex
+from .runtime import reconcile_keys_key
 from .stages import BUILD, PlannedStage
 
 MATERIALISE_MIRROR = "materialise_mirror"
@@ -60,12 +51,7 @@ def _key_requirements(item) -> tuple[str, ...]:
 
     if item.item_type != WAREHOUSE:
         return ()
-    procedure = WeaverDocumentId(
-        item,
-        ObjectId(CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE),
-        shape=PROCEDURE_SHAPE,
-    )
-    keys = [object_key(procedure)]
+    keys = [reconcile_keys_key(item)]
     for pair in standard_surface_references(item)[1]:
         if pair.destination.object_id.object == KEY_DICTIONARY.name:
             keys.extend((object_key(pair.destination), object_key(pair.source)))

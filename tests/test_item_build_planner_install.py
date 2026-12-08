@@ -374,6 +374,36 @@ def test_warehouse_runtime_procedures_wait_for_the_items_catalogue_surface(tmp_p
 
 
 @weaver_test()
+def test_a_warehouse_load_procedure_waits_for_the_procedure_it_calls(tmp_path):
+    """A generated load calls ``_.[Reconcile keys]``, so it installs after it."""
+
+    repository = _repository(_dependency_estate(tmp_path))
+    bundle = generate_item_build_bundle(
+        repository,
+        bindings=ItemBindings(
+            (
+                _binding("Lakehouse/Curated", "Curated_Dev"),
+                _binding("Warehouse/Reporting", "Reporting_Dev"),
+            )
+        ),
+        output=Location(str(tmp_path / "bundle")),
+        store=FilesystemStore(),
+    )
+    actions = {action.id: action for _s, _b, action in bundle.plan.actions()}
+    reconcile = "runtime-Warehouse--Reporting--procedure-_--Reconcile-keys"
+    load = "runtime-Warehouse--Reporting--procedure-_--Load-Sales.Customer"
+
+    assert reconcile in actions
+    assert reconcile in actions[load].depends_on
+    for unaffected in (
+        "runtime-Warehouse--Reporting--procedure-_--Test",
+        "runtime-Lakehouse--Curated--file-_--Load--Tables--Sales__Customer.py",
+    ):
+        assert reconcile not in actions[unaffected].depends_on
+    assert reconcile not in actions[reconcile].depends_on
+
+
+@weaver_test()
 def test_a_runtime_procedure_waits_for_the_catalogue_tables_behind_its_surface():
     """Where the catalogue shares the Warehouse, ``[_].[Bookmark]`` is its table."""
 
@@ -390,6 +420,7 @@ def test_a_runtime_procedure_waits_for_the_catalogue_tables_behind_its_surface()
         is_file=False,
         identity=WeaverDocumentId(item, ObjectId("_", "Load")),
         origin=None,
+        role="programmable",
     )
 
     keys = _runtime_requirements(artefact, repository=None, target_id="reporting")

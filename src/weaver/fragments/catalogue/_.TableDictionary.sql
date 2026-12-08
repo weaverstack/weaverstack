@@ -38,7 +38,6 @@ Schema:
   Primary key: varchar(1000)
   Not null columns: varchar(1000)
   Identity column: varchar(128)
-  Cluster by: varchar(1000)
   Comparison columns: varchar(max)
   Comparison exclusions: varchar(max)
   Is incremental: bit
@@ -78,9 +77,6 @@ Column notes:
     Columns declared not null, beyond the primary key.
   Identity column: >-
     Weaver's managed surrogate column, when one is declared.
-  Cluster by: >-
-    The columns the installed table is clustered by, in order. Null where it
-    is not clustered.
   Comparison columns: >-
     Columns an author named to drive an upsert. Null where none were named,
     which is every eligible non-key column.
@@ -129,7 +125,6 @@ select cast(null as varchar(128)) as [Item type]
      , cast(null as varchar(1000)) as [Primary key]
      , cast(null as varchar(1000)) as [Not null columns]
      , cast(null as varchar(128)) as [Identity column]
-     , cast(null as varchar(1000)) as [Cluster by]
      , cast(null as varchar(max)) as [Comparison columns]
      , cast(null as varchar(max)) as [Comparison exclusions]
      , cast(null as bit) as [Is incremental]

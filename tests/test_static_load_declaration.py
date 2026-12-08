@@ -28,6 +28,7 @@ from support.workspaces import mounted_lakehouse
 from weaver import Table
 from weaver.declaration import read_source_document
 from weaver.declaration.model import LAKEHOUSE, WAREHOUSE, WeaverItemId
+from weaver.declaration.tsql_load import REPAIR_PARAMETERS
 from weaver.runtime.load_contract import FolderLoadContract, LoadContract
 from weaver.runtime.load_result import RESULT_COLUMNS
 
@@ -315,7 +316,11 @@ def test_the_static_gate_reports_the_same_result_contract_as_a_real_load():
     gate = payload[: payload.index("Pre-processing")]
 
     for column in RESULT_COLUMNS:
-        assert f"set @weaver_{column} = " in gate
+        if column not in REPAIR_PARAMETERS:
+            assert f"set @weaver_{column} = " in gate
+    # The key reconciliation call that precedes the gate set these two.
+    for column in REPAIR_PARAMETERS:
+        assert f"@{column} = @weaver_{column} output" in gate
     assert "set @weaver_succeeded = cast(1 as bit);" in gate
 
 

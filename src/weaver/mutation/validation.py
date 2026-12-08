@@ -43,7 +43,6 @@ def validate_mutation_plan(plan: MutationPlan) -> None:
             "validation_definitions",
             "observed_physical_types",
             "table_shapes",
-            "clustering",
         }
         if (
             not isinstance(plan.build_envelope, Mapping)

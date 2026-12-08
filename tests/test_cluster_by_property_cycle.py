@@ -1,18 +1,30 @@
-"""``Cluster by`` is a property: what Build does about it, row for row.
+"""``Cluster by`` at Build: what Build does about it, row for row.
 
-AGENTS.md, Build selection, gives the rule as a table. Each row below is one
-row of it, on each engine:
+A Build creates a new Table clustered and publishes each Table's clustering
+as its ``Cluster by`` row in ``_.KeyDictionary``. It never clusters an
+installed Table: the Table's next load compares the row with the Table and
+changes it. Each row below is one row of that rule, on each engine:
 
     Situation                                    What Build does
     ───────────────────────────────────────────  ─────────────────────────────
-    New Table, or one this Build rebuilds        created clustered
-    Installed Table, only Cluster by differs     clustered in place; nothing
-                                                 else about it moves
-    Kept and altered for another change, and     altered as ever, and clustered
-      Cluster by differs too                     in place in the same Build
+    New Table, or one this Build rebuilds        created clustered; its row
+                                                 published
+    Installed Table, only Cluster by differs     its row published and nothing
+                                                 else; the dry run says what
+                                                 its next load will do
+    Header changed to an empty ``Cluster by:``   the row's column set becomes
+                                                 empty text
+    Header deleted                               the row is removed, and the
+                                                 dry run says nothing
+    Kept and altered for another change, and     altered as ever; its row
+      Cluster by differs too                     published
     Installed Table named in rebuild             rebuilt, created clustered
-    A borrowed mirror                            nothing
-    Nothing about clustering differs             no action, nothing read
+    A borrowed mirror                            no physical action, nothing
+                                                 said
+    A mirror copied in                           a Warehouse copy is created
+                                                 clustered as the catalogue's
+                                                 row says, not the document
+    Nothing about clustering differs             no action, nothing said
 
 Every row drives the public ``weaver.build`` over one settled estate, through
 the real planner and executor (:mod:`support.build_lifecycle`), and reads what
@@ -26,6 +38,7 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 from support.build_lifecycle import Lifecycle, is_sentinel
@@ -40,8 +53,35 @@ ENGINES = (LAKE, WAREHOUSE)
 CLUSTERED = "OrderDate, Region"
 OTHER = "Region"
 
+#: What a dry run says a Table's next load will do, on each engine.
+NEXT_LOAD = {
+    LAKE: {
+        CLUSTERED: "clustered by OrderDate, Region at its next load; content kept",
+        OTHER: "clustered by Region at its next load; content kept",
+        "": "clustering removed at its next load; content kept",
+    },
+    WAREHOUSE: {
+        CLUSTERED: (
+            "copied into a table clustered by OrderDate, Region at its next load; "
+            "content kept"
+        ),
+        OTHER: "copied into a table clustered by Region at its next load; content kept",
+        "": (
+            "copied into a table that is not clustered at its next load; content kept"
+        ),
+    },
+}
+
 
 # --- the estate ------------------------------------------------------------------
+
+
+def _header(cluster_by) -> str:
+    """``None`` writes no header, and an empty text an empty one."""
+
+    if cluster_by is None:
+        return ""
+    return f"Cluster by: {cluster_by}".rstrip() + "\n"
 
 
 def lake_table(
@@ -53,9 +93,7 @@ def lake_table(
     widened=False,
     tracked=False,
 ):
-    """``cluster_by`` of ``None`` writes no header, and of ``""`` an empty one."""
-
-    header = "" if cluster_by is None else f"Cluster by: {cluster_by}\n"
+    header = _header(cluster_by)
     header += "Track changes: true\n" if tracked else ""
     guard = "Prohibit rebuild: true\n" if protected else ""
     extra = "  Amount: double\n" if widened else ""
@@ -87,7 +125,7 @@ def warehouse_table(
     widened=False,
     tracked=False,
 ):
-    header = "" if cluster_by is None else f"Cluster by: {cluster_by}\n\n"
+    header = _header(cluster_by) and _header(cluster_by) + "\n"
     header += "Track changes: true\n\n" if tracked else ""
     guard = "Prohibit rebuild: true\n\n" if protected else ""
     extra = ", cast(null as int) as Amount" if widened else ""
@@ -221,9 +259,27 @@ def life(settled, tmp_path, monkeypatch) -> Lifecycle:
 # --- what each row reads ------------------------------------------------------------
 
 
+def clustering(life, table) -> str | None:
+    """The column set of the Table's ``Cluster by`` row, or ``None`` with no row."""
+
+    from weaver.catalogue.tables import KEY_CLUSTER, KEY_DICTIONARY
+
+    item_type, item_name = table.item.split("/")
+    schema = "Tables/Sales" if table.engine == LAKE else "Sales"
+    found = [
+        row["column_set"]
+        for row in life.table_rows(KEY_DICTIONARY.name)
+        if row["key_type"] == KEY_CLUSTER
+        and (row["item_type"], row["item_name"]) == (item_type, item_name)
+        and (row["schema_name"], row["object_name"]) == (schema, table.name)
+    ]
+    assert len(found) <= 1, found
+    return found[0] if found else None
+
+
 def held(life, table):
     """Everything the catalogue and the estate hold for one Table, but its
-    recorded clustering."""
+    clustering row."""
 
     return {
         "registry": copy.deepcopy(life.registered(table.identity)),
@@ -252,8 +308,16 @@ def of(step, table) -> list[str]:
     )
 
 
-def cluster_actions(step) -> list[str]:
-    return sorted(a.id for a in work(step) if a.kind == "cluster_table")
+def no_cluster_action(step) -> None:
+    """Build has no action that clusters a Table, and no record of its own."""
+
+    for action in work(step):
+        assert action.kind != "cluster_table", action.id
+        assert action.executor != "cluster_warehouse_table", action.id
+        assert not action.id.startswith(("cluster-", "record-clustering-")), action.id
+    assert "clustering" not in step.envelope
+    # No stage of its own either: the plan names no property phase.
+    assert '"property"' not in json.dumps(step.plan.to_mapping(), default=str)
 
 
 def created_clustered(step, table) -> str | None:
@@ -274,31 +338,46 @@ def created_clustered(step, table) -> str | None:
     return columns.replace("[", "").replace("]", "")
 
 
-def in_place(step, table, columns):
-    """The plan clusters ``table`` in place by ``columns``, and records it."""
+def _cluster_rows(statement, table) -> list[str]:
+    """The ``Cluster by`` column sets one statement's row values hold for a Table."""
 
-    cluster, record = f"cluster-{table.slug}", f"record-clustering-{table.slug}"
-    assert cluster in cluster_actions(step), cluster_actions(step)
-    actions = {action.id: action for _, _, action in step.plan.actions()}
-    # The record needs its own action's success, and nothing certifies on it.
-    assert cluster in actions[record].depends_on
-    payload = json.loads(step.payloads[cluster])
-    if table.engine == LAKE:
-        assert actions[cluster].executor == "spark_table"
-        assert payload["cluster_by"] == columns
-        assert set(payload) == {"object", "cluster_by"}
-    else:
-        assert actions[cluster].executor == "cluster_warehouse_table"
-        assert payload["cluster_by"] == columns
-        assert "sys.index_columns" in payload["differs"]
-    (statement,) = json.loads(step.payloads[record])
-    value = "N'" + ", ".join(columns) + "'" if columns else "NULL"
-    assert (
-        f"SET [Cluster by] = {value}, [Row update datetime] = SYSDATETIME()"
-        in statement
+    schema = "Tables/Sales" if table.engine == LAKE else "Sales"
+    item_type, item_name = table.item.split("/")
+    row = (
+        f"(N'{item_type}', N'{item_name}', N'{schema}', N'{table.name}', "
+        "N'Cluster by', N'"
     )
-    assert statement.startswith("UPDATE [_].[TableDictionary]\n")
-    assert statement.endswith(f"AND [Object name] = N'{table.name}';")
+    return [part.split("'", 1)[0] for part in statement.split(row)[1:]]
+
+
+def published(step, table) -> list[str]:
+    """The ``Cluster by`` column sets the Build's publication merges for a Table."""
+
+    return [
+        columns
+        for statement in json.loads(step.payloads["publish-catalogue"])
+        if statement.startswith("MERGE INTO [_].[KeyDictionary]")
+        for columns in _cluster_rows(statement, table)
+    ]
+
+
+def kept(step, table) -> list[str]:
+    """The ``Cluster by`` column sets the publication's delete keeps for a Table.
+
+    A publication that removes a row deletes every ``_.KeyDictionary`` row of
+    the item that it does not list. A row is keyed by its column set, so a
+    changed set is the old row removed and a new one merged.
+    """
+
+    item_type, item_name = table.item.split("/")
+    scope = f"WHERE [Item type] = N'{item_type}' AND [Item name] = N'{item_name}'"
+    (delete,) = [
+        statement
+        for statement in json.loads(step.payloads["publish-catalogue"])
+        if statement.startswith("DELETE FROM [_].[KeyDictionary]")
+        and scope in statement
+    ]
+    return _cluster_rows(delete, table)
 
 
 def untouched(life, before, table):
@@ -306,6 +385,13 @@ def untouched(life, before, table):
 
     assert held(life, table) == before
     assert before["content"] == "loaded" and before["status"][0] == "succeeded"
+
+
+def said(preview) -> dict:
+    return {
+        effect.name: (effect.consequence, effect.kind, effect.detail)
+        for effect in preview.result.preview.effects
+    }
 
 
 # --- the rule table -----------------------------------------------------------------
@@ -319,107 +405,9 @@ def test_a_new_table_is_created_clustered(life, engine):
     step = life.build()
     assert step.error is None and step.result.succeeded, step.statuses
     assert created_clustered(step, new) == CLUSTERED
-    assert not cluster_actions(step)
-    assert life.clustering(new.identity) == CLUSTERED
-
-
-@weaver_test()
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_table_this_build_rebuilds_is_created_clustered(life, engine):
-    table = ORDER[engine]
-    life.edit(table.path, table.write(cluster_by=CLUSTERED, widened=True))
-    step = life.build()
-    assert step.error is None and step.result.succeeded, step.statuses
-    assert created_clustered(step, table) == CLUSTERED
-    assert not cluster_actions(step)
-    assert life.content(table.target, "tables", table.qualified) == "empty"
-    assert is_sentinel(life.status(table.identity)[1])
-    assert life.clustering(table.identity) == CLUSTERED
-
-
-#: The same Build, however it is asked: no directive is needed, and none
-#: changes it.
-ASKED = {
-    "plain": lambda table: {},
-    "no_rebuild": lambda table: {"no_rebuild": [table.qualified]},
-    "no_impact": lambda table: {"no_impact": [table.qualified]},
-}
-
-
-@weaver_test()
-@pytest.mark.parametrize("asked", ASKED)
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_table_whose_only_difference_is_cluster_by_is_clustered_in_place(
-    life, engine, asked
-):
-    table = ORDER[engine]
-    before = held(life, table)
-    reader = copy.deepcopy(life.registered(READER[engine][1]))
-    life.edit(table.path, table.write(cluster_by=CLUSTERED))
-
-    step = life.build(**ASKED[asked](table))
-
-    assert step.error is None and step.result.succeeded, step.statuses
-    # The whole plan: one physical action and one catalogue write.
-    assert [action.id for action in work(step)] == [
-        f"cluster-{table.slug}",
-        f"record-clustering-{table.slug}",
-    ]
-    in_place(step, table, ["OrderDate", "Region"])
-    # Not a changed document: selection holds nothing, and impact reaches nothing.
-    selection = step.selection
-    assert not selection.selected_for_build and not selection.selected_for_drop
-    assert not selection.impact.changed and not selection.impact.impacted
-    untouched(life, before, table)
-    assert life.registered(READER[engine][1]) == reader
-    assert life.clustering(table.identity) == CLUSTERED
-    # Settled: the next Build plans nothing.
-    assert not work(life.build())
-
-
-@weaver_test()
-@pytest.mark.parametrize("engine", ENGINES)
-def test_clustering_is_changed_and_removed_in_place_too(life, engine):
-    table = ORDER[engine]
-    life.edit(table.path, table.write(cluster_by=CLUSTERED))
-    assert life.build().result.succeeded
-    before = held(life, table)
-
-    life.edit(table.path, table.write(cluster_by=OTHER))
-    changed = life.build()
-    in_place(changed, table, ["Region"])
-    assert life.clustering(table.identity) == OTHER
-
-    life.edit(table.path, table.write())
-    removed = life.build()
-    in_place(removed, table, [])
-    assert life.clustering(table.identity) is None
-    untouched(life, before, table)
-
-
-@weaver_test()
-@pytest.mark.parametrize("engine", ENGINES)
-def test_an_emptied_header_removes_clustering_in_place_as_a_removed_one_does(
-    life, engine
-):
-    table = ORDER[engine]
-    life.edit(table.path, table.write(cluster_by=CLUSTERED))
-    assert life.build().result.succeeded
-    before = held(life, table)
-
-    life.edit(table.path, table.write(cluster_by=""))
-    emptied = life.build()
-
-    assert [action.id for action in work(emptied)] == [
-        f"cluster-{table.slug}",
-        f"record-clustering-{table.slug}",
-    ]
-    in_place(emptied, table, [])
-    assert life.clustering(table.identity) is None
-    untouched(life, before, table)
-    # Absent and empty say the same of an untracked Table: nothing more to do.
-    life.edit(table.path, table.write())
-    assert not work(life.build())
+    no_cluster_action(step)
+    assert published(step, new) == [CLUSTERED]
+    assert clustering(life, new) == CLUSTERED
 
 
 #: A tracked Table's delete datetime, as each engine spells it.
@@ -434,8 +422,9 @@ def test_a_tracked_table_is_created_clustered_by_its_delete_datetime(life, engin
     step = life.build()
     assert step.error is None and step.result.succeeded, step.statuses
     assert created_clustered(step, new) == DELETE_DATETIME[engine]
-    assert not cluster_actions(step)
-    assert life.clustering(new.identity) == DELETE_DATETIME[engine]
+    no_cluster_action(step)
+    assert published(step, new) == [DELETE_DATETIME[engine]]
+    assert clustering(life, new) == DELETE_DATETIME[engine]
     assert not work(life.build())
 
 
@@ -450,31 +439,174 @@ def test_a_stated_header_replaces_a_tracked_tables_default(
     step = life.build()
     assert step.error is None and step.result.succeeded, step.statuses
     assert created_clustered(step, new) == clustered
-    assert life.clustering(new.identity) == clustered
+    assert published(step, new) == [stated]
+    assert clustering(life, new) == stated
     assert not work(life.build())
 
 
 @weaver_test()
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_tracked_tables_default_is_deployed_in_place_when_its_header_goes(
-    life, engine
-):
+def test_a_tracked_tables_default_is_published_when_its_header_goes(life, engine):
+    """The Table is not touched: its next load clusters it by the default."""
+
     new = Table(engine, "Fresh")
     life.edit(new.path, new.write(tracked=True, cluster_by=""))
     assert life.build().result.succeeded
-    assert life.clustering(new.identity) is None
+    assert clustering(life, new) == ""
 
     life.edit(new.path, new.write(tracked=True))
+    preview = life.build(dry_run=True)
     step = life.build()
 
-    in_place(step, new, [DELETE_DATETIME[engine]])
+    assert [action.id for action in work(step)] == ["publish-catalogue"]
     assert not step.selection.selected_for_build
-    assert life.clustering(new.identity) == DELETE_DATETIME[engine]
+    assert published(step, new) == [DELETE_DATETIME[engine]]
+    assert clustering(life, new) == DELETE_DATETIME[engine]
+    wording = (
+        "copied into a table clustered by" if engine == WAREHOUSE else "clustered by"
+    )
+    assert f"{wording} {DELETE_DATETIME[engine]} at its next load; content kept" in str(
+        preview.result
+    )
 
 
 @weaver_test()
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_kept_table_altered_for_another_change_is_clustered_in_the_same_build(
+def test_a_table_this_build_rebuilds_is_created_clustered(life, engine):
+    table = ORDER[engine]
+    life.edit(table.path, table.write(cluster_by=CLUSTERED, widened=True))
+    step = life.build()
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert created_clustered(step, table) == CLUSTERED
+    no_cluster_action(step)
+    assert life.content(table.target, "tables", table.qualified) == "empty"
+    assert is_sentinel(life.status(table.identity)[1])
+    assert clustering(life, table) == CLUSTERED
+
+
+#: The same Build, however it is asked: no directive is needed, and none
+#: changes it.
+ASKED = {
+    "plain": lambda table: {},
+    "no_rebuild": lambda table: {"no_rebuild": [table.qualified]},
+    "no_impact": lambda table: {"no_impact": [table.qualified]},
+}
+
+
+@weaver_test()
+@pytest.mark.parametrize("asked", ASKED)
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_table_whose_only_difference_is_cluster_by_has_its_row_published(
+    life, engine, asked
+):
+    from weaver.dry_run import UPDATED
+
+    table = ORDER[engine]
+    before = held(life, table)
+    reader = copy.deepcopy(life.registered(READER[engine][1]))
+    life.edit(table.path, table.write(cluster_by=CLUSTERED))
+
+    preview = life.build(dry_run=True, **ASKED[asked](table))
+    assert preview.error is None and not preview.calls, preview.error
+    assert said(preview) == {
+        table.qualified: (UPDATED, "table", NEXT_LOAD[engine][CLUSTERED])
+    }
+
+    step = life.build(**ASKED[asked](table))
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    # The whole plan: one catalogue write, and nothing done to the table.
+    assert [action.id for action in work(step)] == ["publish-catalogue"]
+    assert of(step, table) == []
+    no_cluster_action(step)
+    assert published(step, table) == [CLUSTERED]
+    # Not a changed document: selection holds nothing, and impact reaches nothing.
+    selection = step.selection
+    assert not selection.selected_for_build and not selection.selected_for_drop
+    assert not selection.impact.changed and not selection.impact.impacted
+    untouched(life, before, table)
+    assert life.registered(READER[engine][1]) == reader
+    assert clustering(life, table) == CLUSTERED
+    # Settled: the next Build plans nothing and says nothing.
+    again = life.build(dry_run=True)
+    assert not work(again) and not said(again)
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_changed_header_and_an_empty_one_move_the_row_and_nothing_else(life, engine):
+    from weaver.dry_run import UPDATED
+
+    table = ORDER[engine]
+    life.edit(table.path, table.write(cluster_by=CLUSTERED))
+    assert life.build().result.succeeded
+    before = held(life, table)
+
+    life.edit(table.path, table.write(cluster_by=OTHER))
+    assert said(life.build(dry_run=True)) == {
+        table.qualified: (UPDATED, "table", NEXT_LOAD[engine][OTHER])
+    }
+    changed = life.build()
+    assert [action.id for action in work(changed)] == ["publish-catalogue"]
+    assert published(changed, table) == kept(changed, table) == [OTHER]
+    assert clustering(life, table) == OTHER
+
+    # An empty header is a statement: the Table is to be unclustered.
+    life.edit(table.path, table.write(cluster_by=""))
+    assert said(life.build(dry_run=True)) == {
+        table.qualified: (UPDATED, "table", NEXT_LOAD[engine][""])
+    }
+    emptied = life.build()
+    assert [action.id for action in work(emptied)] == ["publish-catalogue"]
+    # Empty text, never NULL: the column is not nullable.
+    assert published(emptied, table) == kept(emptied, table) == [""]
+    assert clustering(life, table) == ""
+    no_cluster_action(emptied)
+    untouched(life, before, table)
+    assert not work(life.build())
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_empty_header_on_a_table_with_no_row_says_nothing(life, engine):
+    """A Table with no row is taken as not clustered, so nothing will change."""
+
+    table = ORDER[engine]
+    life.edit(table.path, table.write(cluster_by=""))
+    assert not said(life.build(dry_run=True))
+    step = life.build()
+    assert [action.id for action in work(step)] == ["publish-catalogue"]
+    assert published(step, table) == [""]
+    assert clustering(life, table) == ""
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_deleted_header_removes_the_row_and_nothing_else(life, engine):
+    """Silence says nothing about the installed table: it keeps its clustering."""
+
+    table = ORDER[engine]
+    life.edit(table.path, table.write(cluster_by=CLUSTERED))
+    assert life.build().result.succeeded
+    before = held(life, table)
+
+    life.edit(table.path, table.write())
+    assert not said(life.build(dry_run=True))
+    step = life.build()
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    assert [action.id for action in work(step)] == ["publish-catalogue"]
+    # Nothing merged for it, and the delete no longer keeps its row.
+    assert published(step, table) == [] and kept(step, table) == []
+    no_cluster_action(step)
+    assert clustering(life, table) is None
+    untouched(life, before, table)
+    assert not work(life.build())
+
+
+@weaver_test()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_kept_table_altered_for_another_change_has_its_row_published_too(
     life, engine
 ):
     table = GUARD[engine]
@@ -489,14 +621,9 @@ def test_a_kept_table_altered_for_another_change_is_clustered_in_the_same_build(
     assert life.content(table.target, "tables", table.qualified) == "loaded"
     assert life.status(table.identity) == ("pending", before["status"][1])
     assert "build_table" not in of(step, table)
-    # And clustered in place, after publication has certified the rest.
-    in_place(step, table, ["OrderDate", "Region"])
-    actions = {action.id: action for _, _, action in step.plan.actions()}
-    assert "publish-registry" in actions[f"cluster-{table.slug}"].settle_after
-    assert step.calls.index("publish-registry") < step.calls.index(
-        f"cluster-{table.slug}"
-    )
-    assert life.clustering(table.identity) == CLUSTERED
+    no_cluster_action(step)
+    assert published(step, table) == [CLUSTERED]
+    assert clustering(life, table) == CLUSTERED
     assert not work(life.build())
 
 
@@ -508,74 +635,9 @@ def test_a_table_named_in_rebuild_is_rebuilt_and_created_clustered(life, engine)
     step = life.build(rebuild=[table.qualified])
     assert step.error is None and step.result.succeeded, step.statuses
     assert created_clustered(step, table) == CLUSTERED
-    assert not cluster_actions(step)
+    no_cluster_action(step)
     assert life.content(table.target, "tables", table.qualified) == "empty"
-    assert life.clustering(table.identity) == CLUSTERED
-
-
-def borrow(life, table) -> None:
-    """Record ``table`` as borrowed from a source estate, as Mirror leaves it."""
-
-    from weaver.catalogue.tables import MIRROR
-    from weaver.declaration.model import WeaverItemId
-
-    item = WeaverItemId("Lakehouse", "Sales")
-    life.rows.setdefault(item, {}).setdefault(MIRROR.name, []).append(
-        {
-            "item_type": "Lakehouse",
-            "item_name": "Sales",
-            "schema_name": "Sales",
-            "object_name": table.name,
-            "source_workspace_name": "Source",
-            "source_target_name": "Sales_Source",
-            "source_schema_name": "Sales",
-            "source_object_name": table.name,
-            "physical_type": "table",
-        }
-    )
-    life.physical.setdefault(table.target, {}).setdefault("shortcut_tables", set()).add(
-        table.qualified
-    )
-    life.contents.pop((table.target, "tables", table.qualified.casefold()), None)
-
-
-@weaver_test()
-def test_a_borrowed_mirror_is_left_alone(life):
-    """It holds no data: nothing is planned, and its record stays the source's."""
-
-    table = ORDER[LAKE]
-    borrow(life, table)
-    # A Build of a borrowing item publishes its lineage, header or no header.
-    baseline = life.build()
-    assert baseline.error is None, baseline.error
-    before = held(life, table)
-    life.edit(table.path, table.write(cluster_by=CLUSTERED))
-    step = life.build()
-    assert step.error is None, step.error
-    assert not cluster_actions(step)
-    assert step.calls == baseline.calls
-    assert step.payloads == baseline.payloads
-    assert held(life, table) == before
-    assert life.clustering(table.identity) is None
-    assert life.table_rows("Mirror")
-
-
-@weaver_test()
-def test_a_mirror_copied_in_is_clustered_by_its_copy_and_recorded(life):
-    """An edited Prohibit rebuild mirror is copied in: the copy clusters it."""
-
-    table = GUARD[LAKE]
-    borrow(life, table)
-    assert life.build().error is None
-    life.edit(table.path, table.write(edited=True, cluster_by=CLUSTERED))
-    step = life.build()
-    assert step.error is None and step.result.succeeded, step.statuses
-    copy_in = f"materialise-{table.slug}"
-    assert json.loads(step.payloads[copy_in])["cluster_by"] == CLUSTERED.split(", ")
-    assert not cluster_actions(step)
-    assert life.content(table.target, "tables", table.qualified) == "copied"
-    assert life.clustering(table.identity) == CLUSTERED
-    assert not cluster_actions(life.build())
+    assert clustering(life, table) == CLUSTERED
 
 
 @weaver_test()
@@ -586,73 +648,221 @@ def test_nothing_is_planned_where_no_clustering_differs(life):
     step = life.build()
     assert step.error is None, step.error
     assert not work(step) and not step.calls
+    assert not said(life.build(dry_run=True))
 
 
-# --- the record moves only on success -------------------------------------------------
+# --- mirrors --------------------------------------------------------------------------
+
+
+def borrow(life, table) -> None:
+    """Record ``table`` as borrowed from a source estate, as Mirror leaves it.
+
+    A Lakehouse Table is a shortcut onto its source, and a Warehouse Table a
+    wrapper View over it.
+    """
+
+    from weaver.catalogue.tables import MIRROR
+    from weaver.declaration.model import WeaverItemId
+
+    item_type, item_name = table.item.split("/")
+    lake = table.engine == LAKE
+    life.rows.setdefault(WeaverItemId(item_type, item_name), {}).setdefault(
+        MIRROR.name, []
+    ).append(
+        {
+            "item_type": item_type,
+            "item_name": item_name,
+            "schema_name": "Sales",
+            "object_name": table.name,
+            "source_workspace_name": "Source",
+            "source_target_name": "Sales_Source" if lake else "Reporting_Source",
+            "source_schema_name": "Sales",
+            "source_object_name": table.name,
+            "physical_type": "table" if lake else "view",
+        }
+    )
+    held = life.physical.setdefault(table.target, {})
+    if lake:
+        held.setdefault("shortcut_tables", set()).add(table.qualified)
+    else:
+        held.get("tables", set()).discard(table.qualified)
+        held.setdefault("views", set()).add(table.qualified)
+    life.contents.pop((table.target, "tables", table.qualified.casefold()), None)
+
+
+def mirrored(life, table, *, source) -> None:
+    """``table`` as Mirror leaves it, its source's ``Cluster by`` row with it.
+
+    ``source`` is what the source's document declared when it was mirrored:
+    the fork copies the row that document published.
+    """
+
+    life.edit(table.path, table.write(cluster_by=source))
+    assert life.build().result.succeeded
+    borrow(life, table)
+    # A Build of a borrowing item publishes its lineage; the row stays.
+    assert life.build().error is None
+    assert clustering(life, table) == source
+
+
+def copy_statements(step, table) -> list[str]:
+    """What the real copy executor sends a Warehouse for the plan's own action."""
+
+    from weaver.build_bundle.executors import (
+        InstallationContext,
+        ResolvedTarget,
+        default_executors,
+    )
+    from weaver.build_bundle.targets import BoundTarget
+    from weaver.targets import ItemRef
+
+    (action,) = [a for a in work(step) if a.id == f"materialise-{table.slug}"]
+    sent: list[str] = []
+
+    class Resolver:
+        workspace = SimpleNamespace(id="workspace-id", name="Source")
+
+        def external_item(self, target, *, item_type, workspace):
+            assert (item_type, workspace) == ("Warehouse", "Source")
+            return SimpleNamespace(
+                id="source-id", workspace_id="workspace-id", name=target
+            )
+
+    context = InstallationContext(
+        resolver=Resolver(),
+        store=None,
+        target=ResolvedTarget(
+            BoundTarget(
+                "reporting",
+                "warehouse",
+                "destination-id",
+                item_name=table.target,
+                workspace_id="workspace-id",
+            ),
+            ItemRef(table.target),
+            destination=None,
+        ),
+        sql=SimpleNamespace(execute_script=sent.append),
+    )
+    default_executors()["materialise_mirror"].execute(
+        action, step.payloads[action.id], context
+    )
+    return sent
 
 
 @weaver_test()
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_failed_action_leaves_the_record_and_withholds_nothing_else(life, engine):
+def test_a_borrowed_mirror_is_left_alone(life, engine):
+    """It holds no data: nothing is planned on it, and the dry run says nothing.
+
+    Its document's row is published like any other Table's, so the catalogue
+    then records what the document declares and no longer what the source has.
+    """
+
     table = ORDER[engine]
-    other = ORDER[WAREHOUSE if engine == LAKE else LAKE]
+    borrow(life, table)
+    baseline = life.build()
+    assert baseline.error is None, baseline.error
+    before = held(life, table)
     life.edit(table.path, table.write(cluster_by=CLUSTERED))
-    life.edit(other.path, other.write(widened=True))
 
-    step = life.build(fail=lambda action: action == f"cluster-{table.slug}")
+    assert not said(life.build(dry_run=True))
+    step = life.build()
 
-    assert step.statuses[f"cluster-{table.slug}"] == "failed"
-    # The record's write never ran, so the catalogue still says unclustered.
-    assert f"record-clustering-{table.slug}" not in step.calls
-    assert life.clustering(table.identity) is None
-    # The other object was rebuilt and certified all the same.
-    assert step.statuses["publish-registry"] == "succeeded"
-    assert life.content(other.target, "tables", other.qualified) == "empty"
-    assert life.registered(other.identity) is not None
-
-    # The next ordinary Build plans the same action again, and nothing else.
-    again = life.build()
-    assert [action.id for action in work(again)] == [
-        f"cluster-{table.slug}",
-        f"record-clustering-{table.slug}",
-    ]
-    assert life.clustering(table.identity) == CLUSTERED
+    assert step.error is None, step.error
+    assert step.calls == baseline.calls == ["publish-catalogue"]
+    assert of(step, table) == []
+    no_cluster_action(step)
+    assert held(life, table) == before
+    assert life.table_rows("Mirror")
+    assert published(step, table) == [CLUSTERED]
+    assert clustering(life, table) == CLUSTERED
 
 
 @weaver_test()
-def test_one_tables_failure_does_not_keep_another_from_being_recorded(life):
-    first, second = ORDER[LAKE], GUARD[LAKE]
-    for table in (first, second):
-        life.edit(table.path, table.write(cluster_by=CLUSTERED))
-    step = life.build(fail=lambda action: action == f"record-clustering-{first.slug}")
-    assert step.statuses[f"record-clustering-{second.slug}"] == "succeeded"
-    assert life.clustering(first.identity) is None
-    assert life.clustering(second.identity) == CLUSTERED
+@pytest.mark.parametrize("source", [OTHER, "", None])
+def test_a_warehouse_mirror_copied_in_is_created_clustered_as_the_catalogue_says(
+    life, source
+):
+    """An edited Prohibit rebuild mirror is copied in, clustered as its source is.
+
+    The catalogue's row is the source's until this Build publishes; the
+    document's own ``Cluster by`` reaches the copy at its next load.
+    """
+
+    table = GUARD[WAREHOUSE]
+    mirrored(life, table, source=source)
+    life.edit(table.path, table.write(edited=True, cluster_by=CLUSTERED))
+
+    step = life.build()
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    copy_in = f"materialise-{table.slug}"
+    assert copy_in in step.calls
+    payload = json.loads(step.payloads[copy_in])
+    clause = ""
+    if source:
+        assert payload["cluster_by"] == source.split(", ")
+        clause = " with (cluster by ([Region]))"
+    else:
+        # Not clustered, or nothing recorded: the copy is a plain one.
+        assert "cluster_by" not in payload
+    assert copy_statements(step, table) == [
+        "DROP VIEW [Sales].[Vault];",
+        f"CREATE TABLE [Sales].[Vault]{clause} AS SELECT * FROM "
+        "[Reporting_Source].[Sales].[Vault];",
+        "EXEC [_].[Reconcile keys] @object_name = N'Sales.Vault', "
+        "@item_name = N'Reporting';",
+    ]
+    no_cluster_action(step)
+    assert life.content(table.target, "tables", table.qualified) == "copied"
+    # The same Build publishes the document's row, for the copy's next load.
+    assert published(step, table) == [CLUSTERED]
+    assert clustering(life, table) == CLUSTERED
+    assert not work(life.build())
+
+
+@weaver_test()
+def test_a_lakehouse_mirror_copied_in_carries_no_clustering(life):
+    """A Lakehouse copy takes its source's clustering with its definition."""
+
+    table = GUARD[LAKE]
+    mirrored(life, table, source=OTHER)
+    life.edit(table.path, table.write(edited=True, cluster_by=CLUSTERED))
+
+    step = life.build()
+
+    assert step.error is None and step.result.succeeded, step.statuses
+    payload = json.loads(step.payloads[f"materialise-{table.slug}"])
+    assert "cluster_by" not in payload
+    no_cluster_action(step)
+    assert life.content(table.target, "tables", table.qualified) == "copied"
+    assert published(step, table) == [CLUSTERED]
+    assert clustering(life, table) == CLUSTERED
+
+
+# --- a bundle ---------------------------------------------------------------------------
 
 
 @weaver_test()
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_bundle_freezes_the_decision_and_install_carries_it_out(
-    life, engine, tmp_path
-):
+def test_a_bundle_freezes_the_row_and_install_publishes_it(life, engine, tmp_path):
     table = ORDER[engine]
     before = held(life, table)
     life.edit(table.path, table.write(cluster_by=CLUSTERED))
     bundle = tmp_path / "bundle"
     written = life.build(bundle_only=True, bundle_path=str(bundle))
     assert written.error is None and not written.calls, written.error
-    assert life.clustering(table.identity) is None
+    assert clustering(life, table) is None
 
     # The document moves on; the bundle still holds what it decided.
     life.edit(table.path, table.write(cluster_by=OTHER))
     step = life.install(bundle)
+
     assert step.error is None, step.error
-    assert step.calls == [f"cluster-{table.slug}", f"record-clustering-{table.slug}"]
-    assert json.loads(step.payloads[f"cluster-{table.slug}"])["cluster_by"] == [
-        "OrderDate",
-        "Region",
-    ]
-    assert life.clustering(table.identity) == CLUSTERED
+    assert step.calls == ["publish-catalogue"]
+    assert published(step, table) == [CLUSTERED]
+    no_cluster_action(step)
     untouched(life, before, table)
 
 
@@ -660,7 +870,7 @@ def test_a_bundle_freezes_the_decision_and_install_carries_it_out(
 
 
 @weaver_test()
-def test_the_dry_run_says_what_each_table_is_clustered_by_and_that_data_is_kept(life):
+def test_the_dry_run_says_what_each_tables_next_load_will_do(life):
     from weaver.dry_run import UPDATED
 
     lake, warehouse, vault = ORDER[LAKE], ORDER[WAREHOUSE], GUARD[WAREHOUSE]
@@ -670,53 +880,28 @@ def test_the_dry_run_says_what_each_table_is_clustered_by_and_that_data_is_kept(
     life.edit(vault.path, vault.write(cluster_by=OTHER))
     assert life.build(items=[REPORTING]).result.succeeded
     life.edit(warehouse.path, warehouse.write(cluster_by=CLUSTERED))
-    life.edit(vault.path, vault.write())
+    life.edit(vault.path, vault.write(cluster_by=""))
 
     preview = life.build(dry_run=True)
 
     assert preview.error is None and not preview.calls, preview.error
-    said = {
-        effect.name: (effect.consequence, effect.kind, effect.detail)
-        for effect in preview.result.preview.effects
-    }
-    assert said == {
-        "Sales.Order": (
-            UPDATED,
-            "table",
-            "clustered by OrderDate, Region; content kept",
-        ),
-        "Sales.Ledger": (
-            UPDATED,
-            "table",
-            "copied into a table clustered by OrderDate, Region; content kept",
-        ),
-        "Sales.Vault": (
-            UPDATED,
-            "table",
-            "copied into a table that is not clustered; content kept",
-        ),
+    assert said(preview) == {
+        "Sales.Order": (UPDATED, "table", NEXT_LOAD[LAKE][CLUSTERED]),
+        "Sales.Ledger": (UPDATED, "table", NEXT_LOAD[WAREHOUSE][CLUSTERED]),
+        "Sales.Vault": (UPDATED, "table", NEXT_LOAD[WAREHOUSE][""]),
     }
     text = preview.result.summary()
-    assert "clustered by OrderDate, Region; content kept" in text
+    assert NEXT_LOAD[LAKE][CLUSTERED] in text
     assert "Sales.Order" in text and "Sales.Vault" in text
 
+    # The plan holds the catalogue write and nothing that clusters a Table.
     mapping = preview.result.preview.to_mapping()
-    assert mapping["clustering"]["in_place"] == {
-        lake.identity: ["OrderDate", "Region"],
-        warehouse.identity: ["OrderDate", "Region"],
-        vault.identity: [],
-    }
-    by_id = {action["id"]: action for action in mapping["actions"]}
-    assert by_id[f"cluster-{lake.slug}"]["consequences"] == [
-        "Cluster the table as its document declares, keeping its rows"
-    ]
-    assert by_id[f"cluster-{warehouse.slug}"]["consequences"] == [
-        "Copy the table into one clustered as its document declares and swap it "
-        "into place, keeping its rows",
-        "Wait for OneLake to hold the swapped table",
-    ]
-    assert not by_id[f"cluster-{lake.slug}"]["destructive"]
-    assert by_id[f"cluster-{lake.slug}"]["table_shape"] is None
+    assert "clustering" not in mapping
+    assert [
+        action["id"]
+        for action in mapping["actions"]
+        if action["executor"] != "completion_gate"
+    ] == ["publish-catalogue"]
 
 
 # --- the cost guard ---------------------------------------------------------------------
@@ -754,44 +939,27 @@ def test_an_unchanged_estate_plans_what_it_plans_with_no_cluster_by_anywhere(
     estates = estate("plain"), estate("clustered", cluster_by=CLUSTERED)
     plain, clustered = (unchanged(one) for one in estates)
 
-    assert not work(clustered) and not clustered.calls
-    assert not cluster_actions(clustered)
-    assert "clustering" not in clustered.envelope
+    for step in (plain, clustered):
+        assert not work(step) and not step.calls
+        no_cluster_action(step)
+        frozen = json.dumps(_plan(step))
+        assert '"property"' not in frozen and "cluster" not in frozen.casefold()
     assert _plan(clustered) == _plan(plain)
 
 
 @weaver_test()
-def test_a_warehouse_only_clustering_change_needs_no_spark(life):
+def test_a_warehouse_only_change_plans_no_physical_action_and_no_spark(life):
     table = ORDER[WAREHOUSE]
     life.edit(table.path, table.write(cluster_by=CLUSTERED))
     step = life.build()
     assert step.result.succeeded, step.statuses
-    assert {action.executor for action in work(step)} == {
-        "cluster_warehouse_table",
-        "tsql_batch",
-    }
-    assert step.plan.execution.spark_home_target_id is None
-    resources = {r for a in work(step) for r in a.resources}
-    assert resources == {"warehouse:Reporting_WH", "warehouse:Weaver"}
-
-
-@weaver_test()
-@pytest.mark.parametrize("engine", ENGINES)
-def test_one_tables_change_adds_one_physical_action_and_one_catalogue_write(
-    life, engine
-):
-    table = ORDER[engine]
-    life.edit(table.path, table.write(cluster_by=CLUSTERED))
-    step = life.build()
-    actions = work(step)
     catalogue = step.plan.execution.catalogue_target_id
-    targets = {
-        action.id: batch.target_id
+    assert {
+        (action.id, action.executor, batch.target_id)
         for _, batch, action in step.plan.actions()
         if action.executor != "completion_gate"
+    } == {("publish-catalogue", "tsql_batch", catalogue)}
+    assert step.plan.execution.spark_home_target_id is None
+    assert {r for action in work(step) for r in action.resources} == {
+        "warehouse:Weaver"
     }
-    physical = [a.id for a in actions if targets[a.id] != catalogue]
-    writes = [a.id for a in actions if targets[a.id] == catalogue]
-    assert physical == [f"cluster-{table.slug}"]
-    assert writes == [f"record-clustering-{table.slug}"]
-    assert len(json.loads(step.payloads[writes[0]])) == 1

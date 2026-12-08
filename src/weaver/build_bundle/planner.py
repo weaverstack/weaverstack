@@ -253,6 +253,11 @@ def generate_item_build_bundle(
     materialised = {
         identity: catalogue.mirrors[identity] for identity in selection.materialised
     }
+    # A copy is clustered as the catalogue says its Table is, which for a
+    # mirror is its source's row; its document's applies at its next load.
+    copy_clustering = {
+        identity: catalogue.clustering(identity) or () for identity in materialised
+    }
     preserved = set(selection.kept_data)
     effects: list[PlannedEffect] = list(
         kept_effects(
@@ -355,8 +360,8 @@ def generate_item_build_bundle(
                 mirrored=catalogue.mirrors,
                 preserved=preserved,
                 materialised=materialised,
+                copy_clustering=copy_clustering,
                 checked=checked,
-                tracking=tracking,
             )
             layer_stages.extend(planned.stages)
             omitted.extend(planned.omitted)
@@ -377,12 +382,17 @@ def generate_item_build_bundle(
         for identity in selection.date_kept_on_insert
         if identity in catalogue.registered
     }
-    from .clustering import cluster_stages, clustering_effects, plan_clustering
+    from .clustering import clustering_effects
 
-    clustering = plan_clustering(
-        repository, catalogue, selection, documents=selected_documents
+    effects.extend(
+        clustering_effects(
+            repository,
+            catalogue,
+            selection,
+            documents=selected_documents,
+            target_by_item=target_by_item,
+        )
     )
-    effects.extend(clustering_effects(clustering, target_by_item=target_by_item))
     publication = planned_publication(
         repository,
         certifiable_ids,
@@ -393,7 +403,6 @@ def generate_item_build_bundle(
         materialised=set(selection.deregistered),
         kept_dates=kept_dates,
         warn=warn,
-        recorded_clustering=clustering.recorded,
     )
     published = [
         render_runtime_state_reconciliation(
@@ -429,15 +438,6 @@ def generate_item_build_bundle(
             stage.declaring(requires=(previous,), provides=(catalogue_step_key(index),))
         )
         previous = catalogue_step_key(index)
-    stages.extend(
-        cluster_stages(
-            repository,
-            clustering,
-            target_by_item=target_by_item,
-            catalogue_target=catalogue_target,
-            after=None if previous == PHYSICAL_COMPLETE else previous,
-        )
-    )
 
     sequences, payloads, target_changes, required = enumerate_stages(
         narrow_endpoint_refreshes(stages),
@@ -469,12 +469,10 @@ def generate_item_build_bundle(
     table_shapes = {}
     import json
 
-    from .in_place import CLUSTER_TABLE
-
     for stage in stages:
         for batch in stage.batches:
             for action in batch.actions:
-                if action.executor == "spark_table" and action.kind != CLUSTER_TABLE:
+                if action.executor == "spark_table":
                     assert action.payload is not None
                     payload = json.loads(stage.payloads[action.payload])
                     table_shapes[action.id] = {
@@ -520,9 +518,6 @@ def generate_item_build_bundle(
                 ).items()
             },
             "table_shapes": table_shapes,
-            # Only where the Build clusters or carries a record, so a plan
-            # that does neither is the plan it always was.
-            **({"clustering": clustering.to_mapping()} if clustering.recorded else {}),
         },
         protected_scopes=tuple(
             PhysicalScope(source.id, "")
@@ -744,17 +739,17 @@ def plan_item_build(
     mirrored=(),
     preserved=(),
     materialised=None,
+    copy_clustering=None,
     checked=(),
-    tracking=(),
 ) -> PlannedItem:
     """Plan one item's ordered physical stages from a selection and inventory.
 
     ``preserved`` are selected for build but never dropped or created: kept
     by Prohibit rebuild, or ``materialised``, which maps each mirror the Build
-    copies in to its ``_.Mirror`` row. ``checked`` are the objects altered
-    with their data kept whose documents changed: their declared Table shapes
-    are checked before any other action. ``tracking`` are those of them that
-    start tracking changes.
+    copies in to its ``_.Mirror`` row. ``copy_clustering`` maps each of those
+    to the columns the catalogue says it is clustered by. ``checked`` are the
+    objects altered with their data kept whose documents changed: their
+    declared Table shapes are checked before any other action.
     """
 
     arguments = dict(
@@ -775,8 +770,8 @@ def plan_item_build(
         mirrored=mirrored,
         preserved=set(preserved),
         materialised=dict(materialised or {}),
+        copy_clustering=dict(copy_clustering or {}),
         checked=set(checked),
-        tracking=set(tracking),
     )
     if item.item_type == SEMANTIC_MODEL:
         from .semantic import semantic_readback_stage, semantic_stage
@@ -854,7 +849,6 @@ def _plan_item(
     preserved,
     materialised,
     checked,
-    tracking,
     shortcut_planner,
     prune_planner,
     drop_planner,
@@ -862,6 +856,7 @@ def _plan_item(
     build_planner,
     runtime_destination,
     endpoint_planner,
+    copy_clustering=None,
 ) -> PlannedItem:
     from .materialisation import materialisation_stages
 
@@ -882,7 +877,13 @@ def _plan_item(
     )
     stages: list[PlannedStage] = []
     stages.extend(
-        materialisation_stages(repository, materialised, item=item, target=target)
+        materialisation_stages(
+            repository,
+            materialised,
+            item=item,
+            target=target,
+            clustering=copy_clustering or {},
+        )
     )
 
     # Prune sees every declared shortcut destination, not only selected ones; an
@@ -936,14 +937,11 @@ def _plan_item(
             target=target,
         )
     )
-    from .in_place import key_stage, verify_stage
+    from .in_place import verify_stage
 
     verified = verify_stage(repository, checked, item=item, target=target)
     if verified is not None:
         stages.append(verified)
-    keyed = key_stage(repository, tracking, item=item, target=target)
-    if keyed is not None:
-        stages.append(keyed)
 
     if endpoint_planner is not None:
         refresh = endpoint_planner(stages, item=item, target=target)

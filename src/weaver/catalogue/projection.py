@@ -39,6 +39,7 @@ from .tables import (
     DEPENDENCY,
     FOLDER_DICTIONARY,
     FOREIGN_KEY_DICTIONARY,
+    KEY_CLUSTER,
     KEY_DICTIONARY,
     KEY_PRIMARY,
     KEY_UNIQUE,
@@ -296,7 +297,6 @@ def project_item_catalogue(
                     "primary_key": column_set(source.document.primary_key),
                     "not_null_columns": column_set(source.document.declared_not_null),
                     "identity_column": source.document.identity,
-                    "cluster_by": column_set(source.document.cluster_by),
                     "comparison_columns": _comparison_columns(source.document),
                     "comparison_exclusions": _comparison_exclusions(source.document),
                     **_behaviour(source),
@@ -341,7 +341,23 @@ def project_item_catalogue(
                 {
                     **common,
                     "key_type": KEY_PRIMARY,
-                    "column_set": column_set(source.document.primary_key),
+                    # What identifies a row: a tracked table's key carries
+                    # its update datetime. A load repairs a Warehouse
+                    # table's constraint to this.
+                    "column_set": column_set(source.document.key_columns),
+                    "signature": signature,
+                }
+            )
+        # The clustering in effect. A stated header that names no column is a
+        # row of its own: the table is to be unclustered. A tracked table with
+        # no header takes its default. Otherwise no header is no row, and a
+        # load changes nothing about a table the dictionary is silent on.
+        if source.kind == TABLE and source.document.records_cluster_by:
+            rows[KEY_DICTIONARY.name].append(
+                {
+                    **common,
+                    "key_type": KEY_CLUSTER,
+                    "column_set": ", ".join(source.document.cluster_by),
                     "signature": signature,
                 }
             )

@@ -7,8 +7,15 @@ from typing import Any
 from ..errors import ConfigError
 
 #: TestDictionary supplies validation identity because validations have no own
-#: Registry row for a materialised object.
-ANCHOR_TABLES = ("Installation", "Registry", "Bookmark", "TestDictionary")
+#: Registry row for a materialised object. KeyDictionary holds the clustering a
+#: Table's load repairs.
+ANCHOR_TABLES = (
+    "Installation",
+    "Registry",
+    "Bookmark",
+    "TestDictionary",
+    "KeyDictionary",
+)
 
 
 def anchored(object: Any, catalogue: str) -> tuple[Any, Any]:

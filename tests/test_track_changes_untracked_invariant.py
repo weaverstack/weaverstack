@@ -4,7 +4,9 @@ The tracked load is a body of its own on a Warehouse and a branch of its own
 on a Lakehouse, so nothing an untracked Table generates or submits moves:
 its create definition, its load procedure or module, and the statements its
 Lakehouse load runs. Each is hashed here and held to the hash of what Weaver
-rendered for the same document before the header existed.
+rendered for the same document before the header existed: the branch this
+one is built on, whose load procedures call ``_.[Reconcile keys]`` and
+report a repair (``TSQL_LOAD_VERSION`` 27).
 
 A deliberate change to what an untracked Table renders moves
 ``TSQL_LOAD_VERSION`` or ``SPARK_LOAD_VERSION``, and these hashes with it.
@@ -230,28 +232,28 @@ RENDERED = {
         "32a62798374b1b036e5e25ac79d5c039995fc92d56cc579ead04b0a870e380de"
     ),
     "warehouse load: keyed": (
-        "052e87a4e5a51b5e55783649d175b79d1de08d7f6a01b5fe9e01332038c95a44"
+        "b42b554554e6e99070388c02f471734a56be9be64a9e87b65a95285d2df44793"
     ),
     "warehouse load: keyed, every option": (
-        "d87be9f188191aa48b1fbfc4be357302b6fa32ccda06bd02c6d5381be5d5e706"
+        "c8ae3590e7ea663209ed35f3dd6cc42e60ae511af94fd9b19e41b6ef59a46dc4"
     ),
     "warehouse load: keyed, incremental": (
-        "95892553ee273d4ef3520eefe1fccf1c4935aafc7714c24beff333e66a51acf5"
+        "f1f01f0fb68a59eb427a9ee997aae2bb537932d318eb92dd63d1aa782c7e51b0"
     ),
     "warehouse load: keyed, incremental, claiming deletes": (
-        "9610b82862dea9633faa65e1cd9c4f6b9afe515e1edc9718cae815f21e53994a"
+        "4365b3cc2b17e5935820f4161b1112489928cbcd1cdcb23255b002dfb323f09b"
     ),
     "warehouse load: keyed, incremental, unique key": (
-        "45c8f35bed1653191f63834fa5b2fdc1c8a6149c2ada84782fdc42ca3a99a98b"
+        "5d45da6f33650181d1e0224f39d8ad77ec38d083e6aa493c37ee9cdef1d084c2"
     ),
     "warehouse load: keyed, inferred": (
-        "ecf0ef358dfff995bdd23b723a92ff9f608edcf10cfb4eff6ea7d4c1e4d9ce80"
+        "4367d6060fcfd65dc657814074f94940f612fe402ef7188707224b5a91f0e946"
     ),
     "warehouse load: unkeyed": (
-        "d77705734b92d65290368e58d95fe4baab42b384025c879e37fee6e9d4282b27"
+        "e6ad20cba847cfcaf041eae0572abb4b828d7341703f16482ce896a75baf8179"
     ),
     "warehouse load: unkeyed, incremental": (
-        "68d4dacbf6732a9793ede381e3d2b7e741c775ba0f68f5c65ae06bda62accca8"
+        "70d379ed1cb7a4f075644c2a2d31f6b1db7fa761a5d67998c360f57bf8af526d"
     ),
 }
 
@@ -327,4 +329,4 @@ def test_every_rendering_is_held_to_its_hash():
 
 @weaver_test()
 def test_no_implementation_version_moved():
-    assert (TSQL_LOAD_VERSION, SPARK_LOAD_VERSION, KEYED_TABLE_VERSION) == (25, 9, 1)
+    assert (TSQL_LOAD_VERSION, SPARK_LOAD_VERSION, KEYED_TABLE_VERSION) == (27, 9, 1)

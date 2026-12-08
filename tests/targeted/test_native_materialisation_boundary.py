@@ -130,7 +130,12 @@ def native_case(
         sql=SimpleNamespace(execute_script=lambda statement: calls.append(statement)),
     )
     instruction = {
-        "identity": f"{source_type}/Sales/{area}/Raw.{name}",
+        # A Warehouse identity names no area.
+        "identity": (
+            f"Warehouse/Sales/Raw.{name}"
+            if warehouse
+            else f"Lakehouse/Sales/{area}/Raw.{name}"
+        ),
         "physical_type": kind,
         "area": area,
         "schema": "Raw",
@@ -506,6 +511,15 @@ def test_a_retried_build_after_a_failed_copy_completes_it(tmp_path, left):
     assert lakehouse.local
 
 
+#: The copy has its source's rows and no key constraint, so the item's own
+#: ``_.[Reconcile keys]`` gives it the key its dictionary row records.
+WAREHOUSE_COPY = [
+    "DROP VIEW [Raw].[Retained];",
+    "CREATE TABLE [Raw].[Retained] AS SELECT * FROM [Source].[Raw].[Retained];",
+    "EXEC [_].[Reconcile keys] @object_name = N'Raw.Retained', @item_name = N'Sales';",
+]
+
+
 @weaver_test()
 def test_warehouse_table_replaces_local_wrapper_view_with_source_rows_via_ctas(
     tmp_path,
@@ -514,14 +528,13 @@ def test_warehouse_table_replaces_local_wrapper_view_with_source_rows_via_ctas(
         tmp_path, kind="table", warehouse=True
     )
     default_executors()["materialise_mirror"].execute(action, payload, context)
-    assert calls == [
-        "DROP VIEW [Raw].[Retained];",
-        "CREATE TABLE [Raw].[Retained] AS SELECT * FROM [Source].[Raw].[Retained];",
-    ]
+    assert calls == WAREHOUSE_COPY
 
 
 @weaver_test()
-def test_warehouse_copy_is_created_clustered_as_its_document_declares(tmp_path):
+def test_warehouse_copy_is_created_clustered_as_the_catalogue_says(tmp_path):
+    """So the key reconciliation that follows the copy finds nothing to change."""
+
     context, action, payload, calls, *_ = native_case(
         tmp_path, kind="table", warehouse=True, cluster_by=["Customer name", "Id"]
     )
@@ -530,101 +543,33 @@ def test_warehouse_copy_is_created_clustered_as_its_document_declares(tmp_path):
         "DROP VIEW [Raw].[Retained];",
         "CREATE TABLE [Raw].[Retained] with (cluster by ([Customer name], [Id])) "
         "AS SELECT * FROM [Source].[Raw].[Retained];",
+        WAREHOUSE_COPY[-1],
     ]
 
 
-def clustering_spark(calls, statement, *, source_clustered):
-    """Spark over a source Table that is, or is not, clustered by ``Id``.
+@weaver_test()
+@pytest.mark.parametrize("source_clustered", [False, True])
+def test_lakehouse_copy_takes_its_sources_clustering_and_no_other(source_clustered):
+    """The copy is created from its source's statement. What its own document
+    declares applies at its next load."""
 
-    The local Table is created from the source's statement, so it starts
-    clustered as the source is.
-    """
+    from weaver.build_bundle.executors.materialise_mirror import copy_delta_table
 
     created = CREATED.format(name=SOURCE_TABLE).replace(
         "PARTITIONED BY (`Customer name`)",
         "CLUSTER BY (`Id`)" if source_clustered else "",
     )
-    if statement.startswith("DESCRIBE DETAIL"):
-        calls.append(statement)
-        return [{"clusteringColumns": ["Id"] if source_clustered else []}]
-    if statement.startswith("DESCRIBE TABLE"):
-        calls.append(statement)
-        return [
-            {"col_name": "Id", "data_type": "bigint"},
-            {"col_name": "Customer name", "data_type": "string"},
-            {"col_name": "Row insert datetime", "data_type": "timestamp"},
-        ]
-    return spark(calls, statement, created)
-
-
-@weaver_test()
-@pytest.mark.parametrize(
-    "source_clustered, declared, aligned",
-    [
-        pytest.param(
-            False,
-            ["Customer name"],
-            [
-                f"DESCRIBE DETAIL {LOCAL_TABLE}",
-                f"DESCRIBE TABLE {LOCAL_TABLE}",
-                f"ALTER TABLE {LOCAL_TABLE} CLUSTER BY (`Customer name`)",
-            ],
-            id="declared-over-an-unclustered-source",
-        ),
-        pytest.param(
-            True,
-            [],
-            [
-                f"DESCRIBE DETAIL {LOCAL_TABLE}",
-                f"ALTER TABLE {LOCAL_TABLE} CLUSTER BY NONE",
-            ],
-            id="none-declared-over-a-clustered-source",
-        ),
-        pytest.param(
-            True,
-            ["Id"],
-            [f"DESCRIBE DETAIL {LOCAL_TABLE}"],
-            id="declared-as-the-source",
-        ),
-    ],
-)
-def test_lakehouse_copy_is_clustered_as_its_document_declares_before_rows_arrive(
-    source_clustered, declared, aligned
-):
-    from weaver.build_bundle.executors.materialise_mirror import copy_delta_table
-
     calls = []
     copy_delta_table(
-        lambda statement, **options: clustering_spark(
-            calls, statement, source_clustered=source_clustered
-        ),
+        lambda statement, **options: spark(calls, statement, created),
         SOURCE_TABLE,
         LOCAL_TABLE,
-        cluster_by=declared,
     )
-    created, *between, inserted, synced = calls[1:]
-    assert created.startswith(f"CREATE TABLE {LOCAL_TABLE} (")
-    assert between == aligned
+    shown, made, inserted, synced = calls
+    assert made.startswith(f"CREATE TABLE {LOCAL_TABLE} (")
+    assert ("CLUSTER BY (`Id`)" in made) is source_clustered
     assert inserted == f"INSERT INTO {LOCAL_TABLE} SELECT * FROM {SOURCE_TABLE}"
     assert synced == f"ALTER TABLE {LOCAL_TABLE} ALTER COLUMN `Id` SYNC IDENTITY"
-
-
-@weaver_test()
-def test_lakehouse_copy_executor_passes_its_documents_clustering(tmp_path):
-    context, action, payload, calls, *_ = native_case(
-        tmp_path, kind="table", cluster_by=["Customer name"]
-    )
-    context = replace(
-        context,
-        spark_sql=lambda statement, **options: clustering_spark(
-            calls, statement, source_clustered=False
-        ),
-    )
-    default_executors()["materialise_mirror"].execute(action, payload, context)
-    assert f"ALTER TABLE {LOCAL_TABLE} CLUSTER BY (`Customer name`)" in calls
-    assert calls.index(
-        f"ALTER TABLE {LOCAL_TABLE} CLUSTER BY (`Customer name`)"
-    ) < calls.index(f"INSERT INTO {LOCAL_TABLE} SELECT * FROM {SOURCE_TABLE}")
 
 
 @weaver_test()
@@ -662,10 +607,7 @@ def test_warehouse_ctas_uses_resolved_workspace_when_bound_target_omits_id(tmp_p
         ),
     )
     default_executors()["materialise_mirror"].execute(action, payload, context)
-    assert calls == [
-        "DROP VIEW [Raw].[Retained];",
-        "CREATE TABLE [Raw].[Retained] AS SELECT * FROM [Source].[Raw].[Retained];",
-    ]
+    assert calls == WAREHOUSE_COPY
 
 
 class NotebookFs:

@@ -28,8 +28,8 @@ against this estate, at no extra Livy cost:
 - a failed build takes the certification and the bookmark of the table it was
   replacing, leaves a protected table's alone, and the repaired build and the
   load after it put the first pair back;
-- a changed ``Cluster by`` is deployed in place on each engine, and the other
-  engine still reads the clustered table;
+- a changed ``Cluster by`` is recorded by a Build and applied by each Table's
+  next load, and the other engine reads the clustered table in the same run;
 - a tracked Table keeps the rows its loads replace and retire, a View gives
   its readers the current rows, and a Warehouse table loads from it
   incrementally, by its own bookmark, through the SQL endpoint.
@@ -1463,7 +1463,7 @@ def test_the_rebuilt_estate_still_loads_and_validates(acceptance):
     assert tested.totals()["invalid"] == 0, tested.to_mapping()
 
 
-# --- Scenario G, continued: a property moves ---------------------------------
+# --- Scenario G, continued: clustering moves ----------------------------------
 
 #: ``Cluster by`` on two loaded Tables nothing else is changing, each read from
 #: the other engine. The Warehouse reads ``CUR.Transaction`` through the SQL
@@ -1575,8 +1575,8 @@ def _clustering_evidence(journey) -> dict:
             for row in _catalogue_rows(
                 journey,
                 "select [Item name] as item, [Schema name] as [schema], "
-                "[Object name] as [object], [Cluster by] as cluster_by "
-                "from [_].[TableDictionary] where [Cluster by] is not null",
+                "[Object name] as [object], [Column set] as cluster_by "
+                "from [_].[KeyDictionary] where [Key type] = N'Cluster by'",
             )
         },
         "stale": sorted(
@@ -1589,19 +1589,18 @@ def _clustering_evidence(journey) -> dict:
 
 
 @weaver_test(integration=True, resources=BUILDING)
-def test_a_changed_cluster_by_is_deployed_in_place(acceptance):
+def test_a_changed_cluster_by_is_recorded_by_a_build(acceptance):
     """
-    Intent: ``Cluster by`` is a property. A Build deploys it to a loaded Table
-    where it stands, on each engine, and nothing about the estate's
-    certification or load state moves.
+    Intent: ``Cluster by`` is no part of a Table's signature. A Build records
+    it in the catalogue, and nothing about the Table, the estate's
+    certification or its load state moves.
 
     Proof: the header is added to one Lakehouse Table and one Warehouse table
-    and the estate is built. Both are clustered as declared with the rows they
-    held. The Warehouse table is a new table under its name with its key
-    constraint. Every Registry signature and build instant, every LoadStatus
-    and Bookmark, and what a stale load would select are as they were, and the
-    catalogue records the clustering of those two Tables beside the tracked
-    Table's.
+    and the estate is built. The catalogue holds a ``Cluster by`` row for
+    those two Tables beside the tracked Table's. Neither is clustered yet,
+    and the Warehouse table is the table it was. Every Registry signature and
+    build instant, every LoadStatus and Bookmark, and what a stale load would
+    select are as they were.
     """
 
     acceptance.require("test-changed")
@@ -1624,42 +1623,41 @@ def test_a_changed_cluster_by_is_deployed_in_place(acceptance):
     step.observation = _clustering_evidence(acceptance)
     held, seen = before.result, step.observation
 
-    # Neither was clustered, and each now is, by the Build's two actions.
-    assert held["lake_clustering"] == held["house_clustering"] == []
     assert held["recorded"] == TRACKED
-    assert seen["lake_clustering"] == ["CustomerId"]
-    assert seen["house_clustering"] == ["CustomerId"]
+    assert seen["recorded"] == {**TRACKED, **CLUSTERED}
     ran = {
         action.action_id: action.status
         for action in step.result.installation_report.action_results()
-        if action.action_id.startswith("cluster-")
     }
-    assert len(ran) == 2 and set(ran.values()) == {"succeeded"}, ran
+    assert ran.get("publish-catalogue") == "succeeded", ran
 
-    # The rows are the ones each held. A Warehouse table is clustered by a
-    # copy swapped into its place, so it is another table with the same key.
+    # Neither Table was touched: clustering waits for each one's next load.
+    assert held["lake_clustering"] == held["house_clustering"] == []
+    assert seen["lake_clustering"] == seen["house_clustering"] == []
     assert seen["transaction"] == held["transaction"] != []
     assert seen["reporting"] == held["reporting"] != []
-    assert seen["house_table"] != held["house_table"]
+    assert seen["house_table"] == held["house_table"]
     assert seen["house_constraints"] == held["house_constraints"] != []
 
     # Nothing was rebuilt, decertified or set to load, the two Tables included.
     assert seen["registry"] == held["registry"]
     assert seen["state"] == held["state"]
     assert seen["stale"] == held["stale"]
-    assert seen["recorded"] == {**TRACKED, **CLUSTERED}
 
 
 @weaver_test(integration=True, resources=RUNNING)
-def test_the_other_engine_still_loads_from_each_clustered_table(acceptance):
+def test_a_load_clusters_each_table_and_the_other_engine_reads_it(acceptance):
     """
-    Intent: A Table clustered in place is still what its readers on the other
-    engine read, with no Build or refresh of theirs in between.
+    Intent: A Table's next load clusters it as the catalogue says before it
+    loads it, and its readers on the other engine read it in the same run.
 
-    Proof: the Warehouse table that reads the clustered Lakehouse Table through
-    the SQL endpoint, and the Lakehouse Table that reads the swapped Warehouse
-    table through its shortcut, are loaded. Both loads succeed and leave the
-    rows their sources hold, and both sources are still clustered.
+    Proof: both Tables and their readers are loaded in one run. Each Table's
+    load reports the repair and leaves it clustered with the rows it held; the
+    Warehouse table is a new table under its name with its key constraint.
+    The Warehouse table that reads the clustered Lakehouse Table through the
+    SQL endpoint, and the Lakehouse Table that reads the swapped Warehouse
+    table through its shortcut, succeed and hold their sources' rows, which
+    the second can only do once OneLake has published the copy.
     """
 
     acceptance.require("cluster")
@@ -1667,21 +1665,45 @@ def test_the_other_engine_still_loads_from_each_clustered_table(acceptance):
         "load-clustered",
         lambda: weaver.load(
             acceptance.items,
-            names=["SERVE.Transaction", "PUB.Reporting"],
+            names=[
+                "CUR.Transaction",
+                "SERVE.Reporting",
+                "SERVE.Transaction",
+                "PUB.Reporting",
+            ],
             session=acceptance.session,
         ),
     )
     acceptance.require("load-clustered")
     report = acceptance["load-clustered"].result
     _assert_load_status(acceptance, report)
-    assert {("SERVE", "Transaction"), ("Tables/PUB", "Reporting")} <= _run_identities(
-        report
-    )
+    assert {
+        ("Tables/CUR", "Transaction"),
+        ("SERVE", "Reporting"),
+        ("SERVE", "Transaction"),
+        ("Tables/PUB", "Reporting"),
+    } <= _run_identities(report)
+    repaired = {
+        str(node.logical_id).rsplit("/", 1)[-1]: node.result.repaired
+        for node in report.nodes
+        if node.logical_id and getattr(node.result, "repaired", None)
+    }
+    assert repaired == {
+        "CUR.Transaction": "clustering",
+        "SERVE.Reporting": "clustering",
+    }
 
     step = acceptance.steps["load-clustered"]
     step.observation = _clustering_evidence(acceptance)
     seen = step.observation
     held = acceptance["cluster"].observation
+    assert seen["lake_clustering"] == seen["house_clustering"] == ["CustomerId"]
+    # The rows are the ones each held. A Warehouse table is clustered by a
+    # copy swapped into its place, so it is another table with the same key.
+    assert seen["transaction"] == held["transaction"] != []
+    assert seen["reporting"] == held["reporting"] != []
+    assert seen["house_table"] != held["house_table"]
+    assert seen["house_constraints"] == held["house_constraints"] != []
     # Each reader holds what it held, and that is its source's rows, key for
     # key. The values cross two engines' types, so the keys are compared.
     assert seen["serve_transaction"] == held["serve_transaction"] != []
@@ -1692,7 +1714,6 @@ def test_the_other_engine_still_loads_from_each_clustered_table(acceptance):
     assert [row["CustomerId"] for row in seen["pub_reporting"]] == [
         row["CustomerId"] for row in seen["reporting"]
     ]
-    assert seen["lake_clustering"] == seen["house_clustering"] == ["CustomerId"]
     assert seen["recorded"] == {**TRACKED, **CLUSTERED}
 
 

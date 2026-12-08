@@ -530,8 +530,9 @@ class WeaverDocument:
     #: and when it is written with no column. See :attr:`cluster_by`.
     declared_cluster_by: tuple[str, ...] = ()
     #: True when the document wrote a ``Cluster by`` header at all. An empty
-    #: header says the table is not clustered, where an absent one takes the
-    #: default.
+    #: header says the table is not clustered. An absent one takes the
+    #: tracked default, and says nothing about an untracked installed
+    #: table's clustering.
     declares_cluster_by: bool = False
     #: A DAX Test's expected side: a logical Warehouse or Lakehouse and the
     #: query run there.
@@ -557,10 +558,11 @@ class WeaverDocument:
         """The table's clustering columns, by their physical names.
 
         A stated header is the value, and an empty one says the table is not
-        clustered. With no header an untracked table is not clustered, and a
-        tracked one is clustered by its delete datetime, which keeps its
-        ended rows apart from its current rows. A Weaver column is named in
-        either spelling and resolves to the one this table's engine stores.
+        clustered. With no header an untracked table Build creates is not
+        clustered, and a tracked one is clustered by its delete datetime,
+        which keeps its ended rows apart from its current rows. A Weaver
+        column is named in either spelling and resolves to the one this
+        table's engine stores.
         """
 
         if not self.declares_cluster_by:
@@ -571,6 +573,34 @@ class WeaverDocument:
             _managed_column_name(name, self.language) or name
             for name in self.declared_cluster_by
         )
+
+    @property
+    def records_cluster_by(self) -> bool:
+        """Whether the document says anything about the table's clustering.
+
+        A stated header does, empty or not, and so does ``Track changes`` by
+        its default. Otherwise an installed table's clustering is left as it
+        is.
+        """
+
+        return self.declares_cluster_by or self.tracked
+
+    @property
+    def key_columns(self) -> tuple[str, ...]:
+        """The columns that identify one row of the table.
+
+        A tracked table holds a key's ended rows beside its current row, so
+        the declared primary key identifies a row only with the instant the
+        row was written. This is a Warehouse table's key constraint, and on
+        both engines the key ``_.KeyDictionary`` records.
+        """
+
+        if self.tracked and self.primary_key:
+            return (
+                *self.primary_key,
+                audit_column_name(AUDIT_UPDATE, self.language),
+            )
+        return tuple(self.primary_key)
 
     @property
     def qualified(self) -> str:
@@ -1516,7 +1546,7 @@ def _parse_cluster_by(raw: dict[str, Any]) -> tuple[str, ...]:
     if CLUSTER_BY not in raw:
         return ()
     value = raw[CLUSTER_BY]
-    if isinstance(value, str) and not value.strip():
+    if value is None or (isinstance(value, str) and not value.strip()):
         return ()
     columns = _parse_column_set(value, CLUSTER_BY)
     if len(columns) > MAX_CLUSTER_COLUMNS:

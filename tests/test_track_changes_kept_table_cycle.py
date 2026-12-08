@@ -6,16 +6,19 @@ row of it, on each engine and for each way of keeping a Table's data:
     Situation                                    What Build does
     ───────────────────────────────────────────  ─────────────────────────────
     Kept Table, switched on                      altered with its data kept and
-                                                 set to load; a Warehouse table
-                                                 takes its tracked key first, a
-                                                 Lakehouse Table nothing physical
-      with no Cluster by header                  clustered by its delete
-                                                 datetime, in place
-      with a stated or an empty Cluster by       that value
+                                                 set to load; nothing physical.
+                                                 Its Primary key row becomes its
+                                                 tracked key, which its first
+                                                 tracked load gives a Warehouse
+                                                 table
+      with no Cluster by header                  a Cluster by row on its delete
+                                                 datetime, applied at its next
+                                                 load
+      with a stated or an empty Cluster by       that row
     Kept Table, switched off                     refused before any work
-    Kept tracked Table, another change           altered as ever; no key change
+    Kept tracked Table, another change           altered as ever; its rows stay
     Table that is not kept, switched either way  rebuilt as its document declares
-    A borrowed mirror kept and switched on       copied in, then keyed
+    A borrowed mirror kept and switched on       copied in; its rows as above
     Nothing switched                             nothing planned
 
 Every case drives the public ``weaver.build`` over one settled estate
@@ -38,10 +41,10 @@ from test_cluster_by_property_cycle import (
     TARGETS,
     WAREHOUSE,
     Table,
-    cluster_actions,
+    clustering,
     created_clustered,
     held,
-    in_place,
+    no_cluster_action,
     of,
     work,
 )
@@ -60,6 +63,9 @@ GUARDED_TRACKED = {
 INSTALLED_TRACKED = {*TRACKED.values(), *GUARDED_TRACKED.values()}
 TABLES = (*PLAIN.values(), *GUARDED.values(), *INSTALLED_TRACKED)
 DELETE_DATETIME = {LAKE: "row_delete_datetime", WAREHOUSE: "Row delete datetime"}
+#: A Table's ``Primary key`` row: the declared key, and a tracked Table's.
+KEY = {LAKE: "Id", WAREHOUSE: "Id"}
+TRACKED_KEY = {LAKE: "Id, row_update_datetime", WAREHOUSE: "Id, Row update datetime"}
 
 #: Each direction: the Table it starts from, and what its document then says.
 SWITCHES = {
@@ -133,26 +139,34 @@ def everything(life):
     return copy.deepcopy((life.rows, life.physical, life.contents))
 
 
-def key_actions(step) -> list[str]:
-    return sorted(a.id for a in work(step) if a.kind == "key_table")
+def key(life, table) -> str | None:
+    """The column set of the Table's ``Primary key`` row in ``_.KeyDictionary``."""
+
+    from weaver.catalogue.tables import KEY_DICTIONARY, KEY_PRIMARY
+
+    schema = "Tables/Sales" if table.engine == LAKE else "Sales"
+    (found,) = [
+        row["column_set"]
+        for row in life.table_rows(KEY_DICTIONARY.name)
+        if row["key_type"] == KEY_PRIMARY
+        and (row["item_type"], row["item_name"]) == tuple(table.item.split("/"))
+        and (row["schema_name"], row["object_name"]) == (schema, table.name)
+    ]
+    return found
+
+
+def nothing_physical(step, table) -> None:
+    """Build has no action that changes the Table's key or its clustering."""
+
+    no_cluster_action(step)
+    for action in work(step):
+        assert action.kind != "key_table", action.id
+        assert not action.id.startswith("key-"), action.id
+    assert not {"build_table", "drop_table"} & set(of(step, table))
 
 
 def actions(step) -> dict:
     return {action.id: action for _, _, action in step.plan.actions()}
-
-
-def before(step, action_id) -> set[str]:
-    """Every action that ``action_id`` runs after, by either kind of edge."""
-
-    planned = actions(step)
-    found, waiting = set(), [action_id]
-    while waiting:
-        action = planned[waiting.pop()]
-        for earlier in (*action.depends_on, *action.settle_after):
-            if earlier not in found:
-                found.add(earlier)
-                waiting.append(earlier)
-    return found
 
 
 def procedure(table) -> str:
@@ -161,23 +175,18 @@ def procedure(table) -> str:
     return f"runtime-Warehouse--Reporting--procedure-_--Load-{table.qualified}"
 
 
-def declared(text: str) -> str:
-    """A Warehouse Table's file with its columns declared, so its shape is checked."""
-
-    return text.replace(
-        "Dependencies: []\n\n",
-        "Dependencies: []\n\nSchema:\n  Id: int\n  OrderDate: date\n"
-        "  Region: varchar(20)\n\n",
-    )
-
-
 # --- the estate as it starts --------------------------------------------------------
 
 
 @weaver_test()
 def test_the_catalogue_records_which_tables_track_changes(life):
     for table in TABLES:
-        assert recorded(life, table) == (True if table in INSTALLED_TRACKED else None)
+        tracked = table in INSTALLED_TRACKED
+        assert recorded(life, table) == (True if tracked else None)
+        assert key(life, table) == (TRACKED_KEY if tracked else KEY)[table.engine]
+        assert clustering(life, table) == (
+            DELETE_DATETIME[table.engine] if tracked else None
+        )
 
 
 # --- a kept Table, switched on --------------------------------------------------------
@@ -198,7 +207,7 @@ def test_a_kept_table_switched_on_is_altered_with_its_data_kept(life, engine, ke
     # Kept: never dropped or created. Its rows and its Bookmark stay, it is
     # set to load, and its Registry row moves to its document.
     assert table.identity in {str(identity) for identity in step.selection.kept}
-    assert not {"build_table", "drop_table"} & set(of(step, table))
+    nothing_physical(step, table)
     assert life.content(table.target, "tables", table.qualified) == "loaded"
     assert was["status"] == ("succeeded", was["status"][1])
     assert life.status(table.identity) == ("pending", was["status"][1])
@@ -206,22 +215,22 @@ def test_a_kept_table_switched_on_is_altered_with_its_data_kept(life, engine, ke
     assert life.registered(table.identity)["signature"] != was["registry"]["signature"]
     # The record moves with the document's publication.
     assert recorded(life, table) is True
-    # A Warehouse table takes its tracked key; a Lakehouse Table has none.
-    keyed = [f"key-{table.slug}"] if engine == WAREHOUSE else []
-    assert key_actions(step) == keyed
-    assert [call for call in step.calls if call.startswith("key-")] == keyed
-    # With no Cluster by header its default changed too, and is deployed.
-    in_place(step, table, [DELETE_DATETIME[engine]])
-    assert life.clustering(table.identity) == DELETE_DATETIME[engine]
+    # So do its key rows: the tracked key, and with no Cluster by header its
+    # default clustering. Its next load makes the table match them.
+    assert key(life, table) == TRACKED_KEY[engine]
+    assert clustering(life, table) == DELETE_DATETIME[engine]
+    # A Warehouse table's load procedure is the tracked one.
+    if engine == WAREHOUSE:
+        assert procedure(table) in step.calls
     # Settled: the next Build plans nothing.
     assert not work(life.build())
 
 
 @weaver_test()
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("stated, clustered", [("", []), (OTHER, [OTHER])])
+@pytest.mark.parametrize("stated", ["", OTHER])
 def test_a_stated_or_an_empty_cluster_by_is_kept_when_the_table_is_switched_on(
-    life, engine, stated, clustered
+    life, engine, stated
 ):
     table = GUARDED[engine]
     life.edit(table.path, table.write(tracked=True, cluster_by=stated))
@@ -230,190 +239,14 @@ def test_a_stated_or_an_empty_cluster_by_is_kept_when_the_table_is_switched_on(
 
     assert step.error is None and step.result.succeeded, step.statuses
     assert recorded(life, table) is True
-    if clustered:
-        in_place(step, table, clustered)
-    else:
-        assert not cluster_actions(step)
-    assert life.clustering(table.identity) == (", ".join(clustered) or None)
+    nothing_physical(step, table)
+    assert key(life, table) == TRACKED_KEY[engine]
+    assert clustering(life, table) == stated
     assert not work(life.build())
 
 
 @weaver_test()
-def test_a_warehouse_tables_key_change_compares_first_and_writes_in_one_transaction(
-    life,
-):
-    table = GUARDED[WAREHOUSE]
-    life.edit(table.path, table.write(tracked=True))
-
-    step = life.build()
-
-    assert step.payloads[f"key-{table.slug}"].decode() == (
-        """/* weaver generated key change. */
-set nocount on;
-
-declare @weaver_constraint sysname;
-declare @weaver_key nvarchar(max);
-declare @weaver_drop nvarchar(max);
-
-select @weaver_constraint = max(k.name),
-    @weaver_key = string_agg(convert(nvarchar(max), quotename(c.name)), N', ')
-        within group (order by ic.key_ordinal)
-from sys.key_constraints as k
-inner join sys.index_columns as ic
-    on ic.[object_id] = k.parent_object_id
-    and ic.index_id = k.unique_index_id
-inner join sys.columns as c
-    on c.[object_id] = ic.[object_id]
-    and c.column_id = ic.column_id
-where k.parent_object_id = object_id(N'[Sales].[Vault]')
-    and k.[type] = 'PK';
-
-if coalesce(@weaver_key, N'') <> N'[Id], [Row update datetime]'
-begin
-    begin try
-        begin transaction;
-        if @weaver_constraint is not null
-        begin
-            set @weaver_drop = N'alter table [Sales].[Vault] drop constraint '
-                + quotename(@weaver_constraint) + N';';
-            exec sys.sp_executesql @weaver_drop;
-        end;
-        alter table [Sales].[Vault] add constraint [PK_Vault] primary key \
-nonclustered ([Id], [Row update datetime]) not enforced;
-        commit transaction;
-    end try
-    begin catch
-        if @@trancount > 0 rollback transaction;
-        throw;
-    end catch;
-end;
-"""
-    )
-
-
-@weaver_test()
-def test_the_key_change_script_quotes_what_it_names():
-    from weaver.build_bundle.in_place import warehouse_key_change
-    from weaver.declaration.source import read_source_document
-
-    text = (
-        "/*\nTable ID: Sales.It's [here]\n\nDescription: A table.\n\n"
-        "Lineage: Inline.\n\nPrimary key: Order ID, Line\n\nTrack changes: true\n\n"
-        "Dependencies: []\n*/\nselect 1 as [Order ID], 2 as Line\n"
-    )
-    document = read_source_document(
-        "Sales.It's [here].sql", text.encode(), "Warehouse"
-    ).document
-
-    script = warehouse_key_change(document)
-
-    name = "[Sales].[It''s [here]]]"
-    assert f"where k.parent_object_id = object_id(N'{name}')" in script
-    assert f"set @weaver_drop = N'alter table {name} drop constraint '" in script
-    assert (
-        "<> N'[Order ID], [Line], [Row update datetime]'\n" in script
-        and "primary key nonclustered ([Order ID], [Line], [Row update datetime])"
-        in script
-    )
-    # Compared, then dropped only where there is a constraint, then added.
-    order = [
-        script.index(marker)
-        for marker in (
-            "from sys.key_constraints",
-            "if coalesce(@weaver_key, N'') <>",
-            "begin transaction;",
-            "if @weaver_constraint is not null",
-            "drop constraint",
-            "add constraint",
-            "commit transaction;",
-            "if @@trancount > 0 rollback transaction;",
-            "throw;",
-        )
-    ]
-    assert order == sorted(order)
-
-
-@weaver_test()
-def test_the_key_change_follows_the_checks_and_precedes_the_load_procedure(life):
-    table = GUARDED[WAREHOUSE]
-    life.edit(table.path, declared(table.write(tracked=True)))
-
-    step = life.build()
-
-    assert step.error is None and step.result.succeeded, step.statuses
-    planned = actions(step)
-    key = planned[f"key-{table.slug}"]
-    assert (key.kind, key.executor) == ("key_table", "tsql")
-    # After every preparation step and its own shape check.
-    assert set(key.depends_on) == {
-        f"verify-{table.slug}",
-        "catalogue-before-build",
-        "runtime-state-reconciliation",
-    }
-    # The load procedure is installed on a table that has its key.
-    assert key.id in planned[procedure(table)].depends_on
-    # Inside the physical gate: publication waits on the key change.
-    assert key.id in before(step, "complete-physical-work")
-    assert "complete-physical-work" in planned["publish-catalogue"].depends_on
-    # It occupies its Warehouse's lane, as any T-SQL action does.
-    assert key.resources == ("warehouse:Reporting_WH",)
-    for earlier, later in (
-        (f"verify-{table.slug}", key.id),
-        (key.id, procedure(table)),
-        (procedure(table), "publish-registry"),
-    ):
-        assert step.calls.index(earlier) < step.calls.index(later)
-
-
-@weaver_test()
-def test_the_key_change_precedes_the_swap_that_clusters_the_same_table(life):
-    """The swap adds the key again, so the two never touch the table at once."""
-
-    table = GUARDED[WAREHOUSE]
-    life.edit(table.path, table.write(tracked=True))
-
-    step = life.build()
-
-    key, swap = f"key-{table.slug}", f"cluster-{table.slug}"
-    assert actions(step)[swap].executor == "cluster_warehouse_table"
-    # The swap settles after the last publication, which needs the key change.
-    assert "publish-registry" in actions(step)[swap].settle_after
-    assert key in before(step, "publish-registry")
-    assert key in before(step, swap) and swap not in before(step, key)
-    assert step.calls.index(key) < step.calls.index(swap)
-    # A Warehouse-only switch needs no Spark.
-    assert step.plan.execution.spark_home_target_id is None
-
-
-@weaver_test()
-def test_a_failed_key_change_certifies_nothing_and_is_planned_again(life):
-    table = GUARDED[WAREHOUSE]
-    was = held(life, table)
-    life.edit(table.path, table.write(tracked=True))
-
-    step = life.build(fail=lambda action: action == f"key-{table.slug}")
-
-    assert not step.result.succeeded
-    assert step.statuses[f"key-{table.slug}"] == "failed"
-    # The procedure is not installed on a table without its key, and nothing
-    # is published: the record and the Registry row stay as they were.
-    assert procedure(table) not in step.calls
-    assert not {"publish-catalogue", "publish-registry"} & set(step.calls)
-    assert recorded(life, table) is None
-    assert life.registered(table.identity)["signature"] == was["registry"]["signature"]
-    assert life.content(table.target, "tables", table.qualified) == "loaded"
-
-    # The next Build plans the key change again, and finishes the switch.
-    again = life.build()
-    assert again.error is None and again.result.succeeded, again.statuses
-    assert key_actions(again) == [f"key-{table.slug}"]
-    assert procedure(table) in again.calls
-    assert recorded(life, table) is True
-    assert not work(life.build())
-
-
-@weaver_test()
-def test_a_bundle_carries_the_key_change_to_install(life, tmp_path):
+def test_a_bundle_carries_the_switch_to_install(life, tmp_path):
     table = PLAIN[WAREHOUSE]
     life.edit(table.path, table.write(tracked=True))
     bundle = tmp_path / "bundle"
@@ -426,8 +259,9 @@ def test_a_bundle_carries_the_key_change_to_install(life, tmp_path):
     step = life.install(bundle)
 
     assert step.error is None, step.error
-    assert f"key-{table.slug}" in step.calls
+    assert not [call for call in step.calls if call.startswith("key-")]
     assert recorded(life, table) is True
+    assert key(life, table) == TRACKED_KEY[WAREHOUSE]
     assert life.content(table.target, "tables", table.qualified) == "loaded"
 
 
@@ -461,8 +295,9 @@ def borrow(life, table) -> None:
 
 
 @weaver_test()
-def test_a_borrowed_mirror_switched_on_is_copied_in_and_then_keyed(life):
-    """The copy has no key constraint, so the key change adds one."""
+def test_a_borrowed_mirror_switched_on_is_copied_in_and_its_rows_published(life):
+    """The copy is keyed and clustered as the catalogue said when the Build
+    was planned. Its first tracked load gives it its tracked key."""
 
     table = GUARDED[WAREHOUSE]
     borrow(life, table)
@@ -472,20 +307,18 @@ def test_a_borrowed_mirror_switched_on_is_copied_in_and_then_keyed(life):
     step = life.build()
 
     assert step.error is None and step.result.succeeded, step.statuses
-    copy_in, key = f"materialise-{table.slug}", f"key-{table.slug}"
+    copy_in = f"materialise-{table.slug}"
     assert table.identity in {str(i) for i in step.selection.materialised}
-    assert key_actions(step) == [key]
-    # The key is added to the copy, and the procedure is installed after it.
-    assert copy_in in actions(step)[key].depends_on
-    assert {copy_in, key} <= set(actions(step)[procedure(table)].depends_on)
-    assert step.calls.index(copy_in) < step.calls.index(key)
-    assert step.calls.index(key) < step.calls.index(procedure(table))
+    no_cluster_action(step)
+    assert not [call for call in step.calls if call.startswith("key-")]
+    # The procedure is installed after the copy.
+    assert copy_in in actions(step)[procedure(table)].depends_on
+    assert step.calls.index(copy_in) < step.calls.index(procedure(table))
     assert life.content(table.target, "tables", table.qualified) == "copied"
     assert recorded(life, table) is True
-    # The copy was created clustered, so nothing is clustered in place.
-    assert not cluster_actions(step)
-    assert life.clustering(table.identity) == DELETE_DATETIME[WAREHOUSE]
-    assert not key_actions(life.build())
+    assert key(life, table) == TRACKED_KEY[WAREHOUSE]
+    assert clustering(life, table) == DELETE_DATETIME[WAREHOUSE]
+    assert not work(life.build())
 
 
 # --- a kept Table, switched off --------------------------------------------------------
@@ -532,7 +365,7 @@ def test_a_kept_table_named_in_rebuild_is_rebuilt_as_its_document_declares(
     step = life.build(rebuild=[table.qualified], confirm=lambda *_: True)
 
     assert step.error is None and step.result.succeeded, step.statuses
-    assert not key_actions(step)
+    no_cluster_action(step)
     assert life.content(table.target, "tables", table.qualified) == "empty"
     assert recorded(life, table) == (True if tracked else None)
     assert not work(life.build())
@@ -545,7 +378,7 @@ def test_a_kept_table_named_in_rebuild_is_rebuilt_as_its_document_declares(
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("kept", KEEPS)
 def test_a_kept_tracked_table_is_altered_for_any_other_change(life, engine, kept):
-    """The header as it was recorded refuses nothing and changes no key."""
+    """The header as it was recorded refuses nothing and changes no key row."""
 
     _untracked, tracked, asked = KEEPS[kept]
     table = tracked[engine]
@@ -555,26 +388,27 @@ def test_a_kept_tracked_table_is_altered_for_any_other_change(life, engine, kept
     step = life.build(**asked(table))
 
     assert step.error is None and step.result.succeeded, step.statuses
-    assert not key_actions(step)
+    nothing_physical(step, table)
     assert life.content(table.target, "tables", table.qualified) == "loaded"
     assert was["content"] == "loaded"
     assert recorded(life, table) is True
-    assert life.clustering(table.identity) == DELETE_DATETIME[engine]
+    assert key(life, table) == TRACKED_KEY[engine]
+    assert clustering(life, table) == DELETE_DATETIME[engine]
 
 
 @weaver_test()
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_kept_untracked_table_altered_for_another_change_gets_no_key_change(
-    life, engine
-):
+def test_a_kept_untracked_table_altered_for_another_change_keeps_its_rows(life, engine):
     table = GUARDED[engine]
     life.edit(table.path, table.write(edited=True))
 
     step = life.build()
 
     assert step.error is None and step.result.succeeded, step.statuses
-    assert not key_actions(step) and not cluster_actions(step)
+    nothing_physical(step, table)
     assert recorded(life, table) is None
+    assert key(life, table) == KEY[engine]
+    assert clustering(life, table) is None
 
 
 @weaver_test()
@@ -601,13 +435,14 @@ def test_a_table_that_is_not_kept_is_rebuilt_as_its_document_now_declares(
 
     assert step.error is None and step.result.succeeded, step.statuses
     # Dropped and created: its rows went, ended rows among them, and it is
-    # set to load from the start. It is created with its key, so none changes.
-    assert not key_actions(step)
+    # set to load from the start. It is created with its key and clustering.
+    no_cluster_action(step)
     assert life.content(table.target, "tables", table.qualified) == "empty"
     assert is_sentinel(life.status(table.identity)[1])
     clustered = DELETE_DATETIME[engine] if tracked else None
     assert created_clustered(step, table) == clustered
-    assert life.clustering(table.identity) == clustered
+    assert clustering(life, table) == clustered
+    assert key(life, table) == (TRACKED_KEY if tracked else KEY)[engine]
     assert recorded(life, table) == (True if tracked else None)
     assert not work(life.build())
 
@@ -640,13 +475,15 @@ def test_the_dry_run_says_which_tables_start_tracking_changes(life):
             "Sales.Ledger",
             UPDATED,
             "table",
-            "copied into a table clustered by Row delete datetime; content kept",
+            "copied into a table clustered by Row delete datetime at its next load; "
+            "content kept",
         ),
         (
             "Sales.Ledger",
             UPDATED,
             "table",
-            "starts tracking changes, keyed by Id, Row update datetime; content kept",
+            "starts tracking changes, keyed by Id, Row update datetime at its next "
+            "load; content kept",
         ),
     ]
     text = preview.result.summary()
@@ -655,14 +492,10 @@ def test_the_dry_run_says_which_tables_start_tracking_changes(life):
         "      Sales.Guard (changed)\n"
     ) in text
     assert (
-        "    1 table, starts tracking changes, keyed by Id, Row update datetime; "
-        "content kept\n      Sales.Ledger (changed)\n"
+        "    1 table, starts tracking changes, keyed by Id, Row update datetime at "
+        "its next load; content kept\n      Sales.Ledger (changed)\n"
     ) in text
 
-    by_id = {a["id"]: a for a in preview.result.preview.to_mapping()["actions"]}
-    key = by_id[f"key-{warehouse.slug}"]
-    assert key["consequences"] == [
-        "Give the table the key its document declares, keeping its rows"
-    ]
-    assert not key["destructive"] and key["classification"] == "update"
-    assert f"key-{lake.slug}" not in by_id
+    # Neither Table's key or clustering is an action of the Build.
+    planned = [a["id"] for a in preview.result.preview.to_mapping()["actions"]]
+    assert not [name for name in planned if name.startswith(("key-", "cluster-"))]

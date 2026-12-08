@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import json
 
-from ..declaration.metadata import TABLE
-from ..declaration.model import LAKEHOUSE, WAREHOUSE
+from ..catalogue.builtin import standard_surface_references
+from ..catalogue.tables import (
+    CATALOGUE_SCHEMA,
+    KEY_DICTIONARY,
+    RECONCILE_KEYS_PROCEDURE,
+)
+from ..declaration.metadata import ObjectId
+from ..declaration.model import (
+    LAKEHOUSE,
+    PROCEDURE_SHAPE,
+    WAREHOUSE,
+    WeaverDocumentId,
+)
 from .changes import added
 from .dependencies import dropped_key, object_key
 from .documents import document_requirements
@@ -40,7 +51,37 @@ def materialisable(repository, registered, selected, mirrored) -> set:
     }
 
 
-def materialisation_stage(repository, protected, *, item, target):
+def _key_requirements(item) -> tuple[str, ...]:
+    """What a Warehouse copy's call to ``_.[Reconcile keys]`` uses.
+
+    A mirror of a source built before the procedure existed has neither it nor
+    the dictionary view until this Build deploys them.
+    """
+
+    if item.item_type != WAREHOUSE:
+        return ()
+    procedure = WeaverDocumentId(
+        item,
+        ObjectId(CATALOGUE_SCHEMA, RECONCILE_KEYS_PROCEDURE),
+        shape=PROCEDURE_SHAPE,
+    )
+    keys = [object_key(procedure)]
+    for pair in standard_surface_references(item)[1]:
+        if pair.destination.object_id.object == KEY_DICTIONARY.name:
+            keys.extend((object_key(pair.destination), object_key(pair.source)))
+    return tuple(keys)
+
+
+def materialisation_stage(repository, protected, *, item, target, clustering=None):
+    """One action per mirror the Build copies in.
+
+    ``clustering`` maps a Table to the columns ``_.KeyDictionary`` says it is
+    clustered by. A Warehouse copy is created clustered so, and the key
+    reconciliation that follows it then finds nothing to change. A Lakehouse
+    copy takes its source's clustering with its source's definition. The
+    document's own ``Cluster by`` applies at the copy's next load.
+    """
+
     actions, payloads, changes, provides, requires = [], {}, [], {}, {}
     for identity, mirror in sorted(protected.items(), key=lambda pair: str(pair[0])):
         if identity.item != item:
@@ -48,12 +89,9 @@ def materialisation_stage(repository, protected, *, item, target):
         kind = "folder" if identity.is_files else "table"
         slug = str(identity).replace("/", "--")
         filename = slug + ".materialise-mirror.json"
-        source = repository.source_documents.get(identity)
-        # The copy is clustered as its document declares, not as its source
-        # happens to be.
         cluster_by = (
-            list(source.document.cluster_by)
-            if getattr(source, "kind", None) == TABLE
+            list((clustering or {}).get(identity) or ())
+            if kind == "table" and item.item_type == WAREHOUSE
             else []
         )
         content = json.dumps(
@@ -87,7 +125,7 @@ def materialisation_stage(repository, protected, *, item, target):
             key
             for key in document_requirements(repository, identity, target_id=target.id)
             if key != dropped_key(identity)
-        )
+        ) + (_key_requirements(item) if kind == "table" else ())
     if not actions:
         return None
     return PlannedStage(
@@ -108,7 +146,7 @@ def materialisation_stage(repository, protected, *, item, target):
     )
 
 
-def materialisation_stages(repository, protected, *, item, target):
+def materialisation_stages(repository, protected, *, item, target, clustering=None):
     groups = {}
     for identity, mirror in protected.items():
         if identity.item == item:
@@ -116,6 +154,8 @@ def materialisation_stages(repository, protected, *, item, target):
                 identity
             ] = mirror
     return tuple(
-        materialisation_stage(repository, group, item=item, target=target)
+        materialisation_stage(
+            repository, group, item=item, target=target, clustering=clustering
+        )
         for _key, group in sorted(groups.items(), key=lambda pair: str(pair[0]))
     )

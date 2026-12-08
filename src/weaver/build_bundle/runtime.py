@@ -70,10 +70,13 @@ def item_runtime_stages(
     actions = []
     changes = []
     requires = {}
+    provides = {}
     for artefact in sorted(selected, key=lambda value: str(value.identity)):
         rendered = render_runtime_build_action(artefact)
         payloads.update(rendered.payloads)
         actions.append(rendered.action)
+        if not artefact.is_file:
+            provides[rendered.action.id] = (object_key(artefact.identity),)
         requires[rendered.action.id] = _runtime_requirements(
             artefact, repository=repository, target_id=target.id
         )
@@ -98,6 +101,7 @@ def item_runtime_stages(
                     id=f"{_slug(item)}", target_id=target.id, actions=tuple(actions)
                 ),
             ),
+            provides=provides,
             requires=requires,
             # A removed artefact never shares a path with an installed one, but
             # ordering after removal keeps a case-folded collision safe. A prune

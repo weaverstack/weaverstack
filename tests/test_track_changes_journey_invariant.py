@@ -140,9 +140,7 @@ def test_switching_the_twins_on_changes_their_header_alone(tmp_path):
 
 
 @weaver_test()
-def test_the_seventh_step_keys_the_warehouse_twin_and_creates_nothing(
-    tmp_path, monkeypatch
-):
+def test_the_seventh_step_creates_nothing_and_touches_no_table(tmp_path, monkeypatch):
     """The actions the journey reads its seventh Build by, planned without a tenant."""
 
     targets = {journey.LAKE: "Sales_LH", journey.HOUSE: "Reporting_WH"}
@@ -164,12 +162,9 @@ def test_the_seventh_step_keys_the_warehouse_twin_and_creates_nothing(
         for _, _, action in step.plan.actions()
         if action.executor != "completion_gate"
     ]
-    house = f"{journey.HOUSE}/{journey.SCHEMA}.{journey.TWIN}".replace("/", "--")
-    assert [name for name in ids if name.startswith("key-")] == [f"key-{house}"]
-    assert not [name for name in ids if name.startswith("object-")]
-    assert sorted(name for name in ids if name.startswith("cluster-")) == sorted(
-        f"cluster-{name}".replace("/", "--") for name in journey.NO_REBUILD
-    )
+    assert not [
+        name for name in ids if name.startswith(("key-", "cluster-", "object-"))
+    ]
 
 
 @weaver_test()

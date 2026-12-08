@@ -26,11 +26,14 @@ loads the twins are switched on with their data kept, and loaded once more.
     4  Load, unchanged             nothing is written
     5  Load a removal too large    refused, and nothing is written
     6  Reload                      the ended rows go; the bookmark starts again
-    7  Build, the twins switched   each twin keeps every row and its Bookmark,
-       on and named in no_rebuild  is set to load, and is keyed and clustered
-                                   as the Table tracked all along
-    8  Load a change, a removal    each twin ends the replaced and the removed
-       and a new key               row at one instant and keeps them
+    7  Build, the twins switched   each twin keeps every row and its Bookmark
+       on and named in no_rebuild  and is set to load; the Build touches no
+                                   table and records the tracked key and
+                                   clustering
+    8  Load a change, a removal    each twin is first clustered, and a
+       and a new key               Warehouse twin keyed; it then ends the
+                                   replaced and the removed row at one instant
+                                   and keeps them
 
 A desktop calls it with its ``ConsoleSession``; Fabric is sent this module's
 source and calls it with a ``NotebookSession``. It imports only Weaver and the
@@ -497,6 +500,7 @@ def _catalogue_evidence(session, catalogue):
         f"{{other}}.[{column}] = s.[{column}]"
         for column in ("Item type", "Item name", "Schema name", "Object name")
     )
+    key = same.replace("s.[", "d.[")
     state, dictionary = session.query_tsql_sets(
         [
             "select s.[Item type] as item, s.[Object name] as o, "
@@ -509,9 +513,15 @@ def _catalogue_evidence(session, catalogue):
             f"left join [_].[LoadStatistic] as l on {same.format(other='l')} "
             "and l.[Workflow ID] = s.[Workflow ID] "
             f"where s.[Item name] in {items}",
-            "select [Item type] as item, [Object name] as o, "
-            "[Cluster by] as cluster_by, [Track changes] as track_changes "
-            f"from [_].[TableDictionary] where [Item name] in {items}",
+            "select d.[Item type] as item, d.[Object name] as o, "
+            "d.[Track changes] as track_changes, "
+            "p.[Column set] as primary_key, c.[Column set] as cluster_by "
+            "from [_].[TableDictionary] as d "
+            f"left join [_].[KeyDictionary] as p on {key.format(other='p')} "
+            "and p.[Key type] = N'Primary key' "
+            f"left join [_].[KeyDictionary] as c on {key.format(other='c')} "
+            "and c.[Key type] = N'Cluster by' "
+            f"where d.[Item name] in {items}",
         ],
         target=WarehouseTarget(ItemRef(catalogue)),
     )
@@ -525,7 +535,11 @@ def _catalogue_evidence(session, catalogue):
             for row in state
         },
         "dictionary": {
-            f"{row['item']}/{row['o']}": [row["cluster_by"], row["track_changes"]]
+            f"{row['item']}/{row['o']}": [
+                row["cluster_by"],
+                row["track_changes"],
+                row["primary_key"],
+            ]
             for row in dictionary
         },
     }
@@ -714,13 +728,17 @@ def _counted(node):
 def assert_journey(seen):
     steps = seen["steps"]
     pairs = (
-        (LAKE, "lake", "Lakehouse", "row_delete_datetime", PAIR),
-        (LAKE, "lake", "Lakehouse", "row_delete_datetime", WINDOW_PAIR),
-        (HOUSE, "house", "Warehouse", "Row delete datetime", PAIR),
+        (LAKE, "lake", "Lakehouse", "row_{}_datetime", PAIR),
+        (LAKE, "lake", "Lakehouse", "row_{}_datetime", WINDOW_PAIR),
+        (HOUSE, "house", "Warehouse", "Row {} datetime", PAIR),
     )
 
-    for item, engine, item_type, delete_datetime, names in pairs:
+    for item, engine, item_type, audit, names in pairs:
         kept, twinned = names
+        delete_datetime, update_datetime = (
+            audit.format("delete"),
+            audit.format("update"),
+        )
 
         def table(step, name, engine=engine):
             return steps[step][engine]["tables"][name]
@@ -757,8 +775,12 @@ def assert_journey(seen):
 
         # 1. Declared as tracked, keyed and clustered for it; the twin is neither.
         dictionary = steps["1"]["catalogue"]["dictionary"]
-        assert dictionary[f"{item_type}/{kept}"] == [delete_datetime, True]
-        assert dictionary[f"{item_type}/{twinned}"] == [None, None]
+        assert dictionary[f"{item_type}/{kept}"] == [
+            delete_datetime,
+            True,
+            f"OrderId, {update_datetime}",
+        ]
+        assert dictionary[f"{item_type}/{twinned}"] == [None, None, "OrderId"]
         assert table("1", kept)["clustering"] == [delete_datetime]
         assert table("1", twinned)["clustering"] == []
         first = table("1", kept)["rows"]
@@ -820,23 +842,35 @@ def assert_journey(seen):
 
         # 7. Switched on with its data kept, the twin holds every row it held,
         # with every datetime and identity value, and keeps its Bookmark. It
-        # is set to load, and recorded and clustered as the Table that was
-        # tracked all along, which the Build leaves as it was.
+        # is set to load, and recorded as the Table that was tracked all
+        # along, which the Build leaves as it was. The Build does not touch
+        # the twin: it is clustered, and keyed, by its next load.
         was, now = table("6", twinned), table(SWITCH, twinned)
         where = (seen["position"], engine, twinned, SWITCH)
         assert now["rows"] == was["rows"] and len(now["rows"]) == 24, where
         assert state(SWITCH, twinned)["bookmark"] == state("6", twinned)["bookmark"]
         assert state(SWITCH, twinned)["result"] == "Pending", state(SWITCH, twinned)
         dictionary = steps[SWITCH]["catalogue"]["dictionary"]
-        assert dictionary[f"{item_type}/{twinned}"] == [delete_datetime, True]
-        assert dictionary[f"{item_type}/{kept}"] == [delete_datetime, True]
-        assert now["clustering"] == [delete_datetime], (engine, twinned)
+        tracked_rows = [delete_datetime, True, f"OrderId, {update_datetime}"]
+        assert dictionary[f"{item_type}/{twinned}"] == tracked_rows
+        assert dictionary[f"{item_type}/{kept}"] == tracked_rows
+        assert now["clustering"] == [], (engine, twinned)
         assert table(SWITCH, kept) == table("6", kept), (engine, kept)
         assert state(SWITCH, kept) == state("6", kept), (engine, kept)
 
-        # 8. Every Table is tracked. One instant ends the row the twin's load
-        # replaces and the row it removes, and begins the new ones. The ended
-        # rows are the rows its untracked loads wrote, kept.
+        # 8. Every Table is tracked. The twin's load first makes the table
+        # match its rows in the key dictionary, and says so; the Table tracked
+        # all along has nothing to repair.
+        repair = "clustering, primary key" if engine == "house" else "clustering"
+        twin_node = _node(steps[AFTER]["loaded"], item, twinned)
+        kept_node = _node(steps[AFTER]["loaded"], item, kept)
+        assert twin_node["result"]["repaired"] == repair, (engine, twin_node)
+        assert twin_node["result"]["repair_error"] is None, (engine, twin_node)
+        assert kept_node["result"]["repaired"] is None, (engine, kept_node)
+        assert table(AFTER, twinned)["clustering"] == [delete_datetime], engine
+        # One instant ends the row the twin's load replaces and the row it
+        # removes, and begins the new ones. The ended rows are the rows its
+        # untracked loads wrote, kept.
         for name in names:
             rows = table(AFTER, name)["rows"]
             where = (seen["position"], engine, name, AFTER)
@@ -883,18 +917,19 @@ def assert_journey(seen):
     for name, loads in (
         (TRACKED, (("1", "2"), ("2", "3"), (SWITCH, AFTER))),
         (WINDOW, (("1", "2"), ("2", "3"), (SWITCH, AFTER))),
-        (TWIN, ((SWITCH, AFTER),)),
-        (WINDOW_TWIN, ((SWITCH, AFTER),)),
     ):
         for earlier, later in loads:
             commits = added(name, earlier, later)
             assert commits[0] == "MERGE", (name, commits)
             assert set(commits[1:]) <= {"OPTIMIZE"}, (name, commits)
-    # Switched on, a Lakehouse twin is only clustered: no commit writes a row.
+    # The Build that switches a Lakehouse twin on adds no commit. Its first
+    # tracked load clusters it, then ends and opens rows in one commit.
     for name in TWINS:
-        commits = added(name, "6", SWITCH)
+        assert added(name, "6", SWITCH) == [], name
+        commits = added(name, SWITCH, AFTER)
         assert commits[0] == "CLUSTER BY", (name, commits)
-        assert set(commits[1:]) <= {"OPTIMIZE"}, (name, commits)
+        assert commits.count("MERGE") == 1, (name, commits)
+        assert set(commits) <= {"CLUSTER BY", "OPTIMIZE", "MERGE"}, (name, commits)
 
     # The Warehouse key is the primary key with the update datetime, which
     # tells one key's rows apart.
@@ -903,27 +938,22 @@ def assert_journey(seen):
     assert house[TWIN]["key"] == ["OrderId"]
     for name in PAIR:
         assert steps["6"]["house"]["tables"][name]["key"] == house[name]["key"]
-    # Switched on, the twin takes that key, and its loads keep it.
+    # Switched on, the twin keeps its key through the Build and takes the
+    # tracked key at its first tracked load.
+    assert steps[SWITCH]["house"]["tables"][TWIN]["key"] == house[TWIN]["key"]
+    assert steps[AFTER]["house"]["tables"][TWIN]["key"] == house[TRACKED]["key"]
     for step in (SWITCH, AFTER):
-        for name in PAIR:
-            assert steps[step]["house"]["tables"][name]["key"] == house[TRACKED]["key"]
+        assert steps[step]["house"]["tables"][TRACKED]["key"] == house[TRACKED]["key"]
 
-    # 7. The Build that switches the twins on creates no Table. It changes the
-    # Warehouse twin's key in an action of its own, before the swap that
-    # clusters the same table, and a Lakehouse twin has no key to change.
+    # 7. The Build that switches the twins on creates no Table, and has no
+    # action that keys or clusters one.
     built = steps[SWITCH]["built"]
     actions = built["actions"]
     failed = {name: result for name, result in actions.items() if result[0] == "failed"}
     assert built["succeeded"] and not failed, failed
-    slug = f"{HOUSE}/{SCHEMA}.{TWIN}".replace("/", "--")
-    changes = [name for name in actions if name.startswith(("key-", "cluster-"))]
-    assert sorted(changes) == sorted(
-        [f"key-{slug}", *(f"cluster-{name}".replace("/", "--") for name in NO_REBUILD)]
-    )
-    assert {actions[name][0] for name in changes} == {"succeeded"}, actions
-    assert not [name for name in actions if name.startswith("object-")], sorted(actions)
-    keyed, clustered = actions[f"key-{slug}"][3], actions[f"cluster-{slug}"][2]
-    assert keyed and clustered and keyed <= clustered, (keyed, clustered)
+    assert not [
+        name for name in actions if name.startswith(("key-", "cluster-", "object-"))
+    ], sorted(actions)
 
 
 def times(seen) -> dict:

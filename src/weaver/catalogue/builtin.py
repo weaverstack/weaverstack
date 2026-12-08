@@ -28,11 +28,16 @@ def standard_surface_references(item: WeaverItemId):
         RepositoryShortcut,
         ShortcutDeclaration,
     )
-    from .tables import STANDARD_SURFACE_TABLES
+    from .tables import STANDARD_SURFACE_TABLES, WAREHOUSE_SURFACE_TABLES
 
     declarations = []
     pairs = []
-    for table in STANDARD_SURFACE_TABLES:
+    surface = (
+        WAREHOUSE_SURFACE_TABLES
+        if item.item_type == WAREHOUSE
+        else STANDARD_SURFACE_TABLES
+    )
+    for table in surface:
         object_id = ObjectId(CATALOGUE_SCHEMA, table.name)
         destination = WeaverDocumentId(item, object_id)
         source = WeaverDocumentId(BUILTIN_ITEM, object_id)

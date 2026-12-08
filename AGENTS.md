@@ -90,11 +90,11 @@ fails preflight for missing targets. No execution Environment is required.
 Bundle-only writes an executable local bundle. A dry-run preview is immutable;
 its temporary local bundle is removed before return. CLI `--json` writes the
 preview mapping to stdout. The dry-run text is what the planner decided: where it
-classifies an authored object, where prune removes one, and where it clusters
-a Table in place, it emits a `PlannedEffect` (`weaver.build_bundle.effects`),
-and `weaver.build_bundle.preview` only groups them into the shared frame of
-`weaver.dry_run`. Runtime artefacts and the catalogue emit none. Every
-command's result follows `weaver.dry_run.DryRunText`:
+classifies an authored object, where prune removes one, and where a kept
+Table's next load will cluster it, it emits a `PlannedEffect`
+(`weaver.build_bundle.effects`), and `weaver.build_bundle.preview` only groups
+them into the shared frame of `weaver.dry_run`. Runtime artefacts and the
+catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
 a dry run's `summary()` and `str()` are its plan, and an executed result's are its
 `repr`.
 Canonical planning records the observed physical types, deferred SQL table shape
@@ -657,13 +657,13 @@ a docstring disagrees, the rules win.
   it to a table as it stands, so it is outside every signature
   (`declaration.source.signed_hash`): a document that differs only in it is
   not changed, R3 does not apply, and no directive bears on it. R2 still
-  holds. What is installed is one recorded value,
-  `_.TableDictionary.[Cluster by]`, and a Build clusters in place each
-  installed Table whose header differs from it (table 5). This is the one
-  exception to R6, and it infers nothing: one declared header is compared
-  with one recorded value, and a clustering change cannot need a data change.
-  `Cluster by` is the only such header. Descriptions, notes and every other
-  header stay definition, and the mechanism is not to be widened to them.
+  holds. Build creates a Table clustered as declared and publishes the header
+  as the Table's `Cluster by` row in `_.KeyDictionary`; it changes no
+  existing table's clustering. The Table's next load does (Key
+  reconciliation at load). This infers nothing, so R6 stands: a clustering
+  change cannot need a data change. `Cluster by` is the only such header.
+  Descriptions, notes and every other header stay definition, and the
+  mechanism is not to be widened to them.
 
 **Two questions, three directives.** Each directive answers one question
 about an object X.
@@ -744,35 +744,32 @@ fresh. A mirror copied in or built fresh stops being borrowed
 (`deregistered`). Below an object whose change goes no further nothing is
 reached, so an unchanged View or shortcut there is not recreated.
 
-*5. `Cluster by` (R7).* `build_bundle.clustering.plan_clustering` compares
-each selected, installed Table's header with its recorded clustering, from
-catalogue rows already in memory. It reads nothing from the table, and where
-nothing differs the plan is the one the same documents make without the
-header. The header is read as its value (`WeaverDocument.cluster_by`): the
-columns it states, none where it is empty, and with no header the delete
-datetime of a Table that declares `Track changes: true`. So a tracked Table
-is created clustered by its default, a header removed from it deploys the
-default in place, and an emptied one removes its clustering.
+*5. `Cluster by` (R7).* Build plans no action on an installed Table for its
+clustering, and where nothing else differs the plan is the one the same
+documents make without the header, apart from the catalogue write. What is
+published is the header's value (`WeaverDocument.cluster_by`) wherever the
+document says anything (`records_cluster_by`): the columns it states, none
+where it is empty, and with no header the delete datetime of a Table that
+declares `Track changes: true`. So a tracked Table is created clustered by
+its default, a header removed from it publishes the default, and an emptied
+one publishes no column.
 `tests/test_cluster_by_property_cycle.py` is this table, row for row.
 
 | Table | What Build does about `Cluster by` |
 |---|---|
-| New, rebuilt (tables 1 to 3), or a mirror copied in | created clustered as declared, and publication records it |
-| Installed, and only its recorded clustering differs | one `cluster_table` action, then one catalogue write of the record. Not dropped, decertified or set to load: Registry row, build date, Bookmark, LoadStatus and TestStatus stay, and its readers are not impacted. No directive is needed, and none changes this |
-| Altered with its data kept for another change, and its recorded clustering differs too | altered as table 4 says, and clustered in place in the same Build |
-| Borrowed mirror | nothing: it holds no data, and its record stays its source's until it is copied in |
-| Recorded clustering agrees | no action, and nothing read from the table |
+| New or rebuilt (tables 1 to 3) | created clustered as declared, and publication writes its row |
+| Installed, and only its header differs | publication writes the row, and nothing else: not dropped, altered, decertified or set to load, and its readers are not impacted. The dry run says what its next load will do |
+| Altered with its data kept for another change | altered as table 4 says; publication writes the row |
+| Header deleted | the row is removed, which says nothing about the table: its clustering stays. An empty `Cluster by:` is the row that removes it |
+| Borrowed mirror | no action: it holds no data. Publication writes its row from the development document, like its `Primary key` row |
+| Warehouse mirror copied in | the CTAS is clustered as the catalogue's row says when the Build is planned (`copy_clustering`), which is the source's until a Build publishes the document's |
+| Lakehouse mirror copied in | the copy takes its source's definition, clustering included |
 
-The record moves only once its own action has succeeded. Publication leaves a
-differing record as the catalogue holds it (`with_recorded_clustering`), and
-each `cluster_table` action has one write that depends on it
-(`record_statement`), so a failed or uncertain action is planned again by the
-next Build. Both follow publication and stand outside the physical gate:
-clustering certifies nothing, so its failure withholds no object's
-certification. The Build envelope's `clustering` freezes the decision, so a
-bundle-only Build carries it to install. The dry run says what each Table
-will be clustered by, or that its clustering is removed, that its content is
-kept, and on a Warehouse that the table is copied (`clustering_effects`).
+Publication always writes the document's row; a superseded row goes with it,
+since `_.KeyDictionary` is keyed by column set too. The dry run says, for a
+kept Table whose row will change, what it will be clustered by at its next
+load, that its content is kept, and on a Warehouse that the table is copied
+then (`build_bundle.clustering.clustering_effects`).
 
 **What a Build records, and when.** A Build records its decisions in its first
 catalogue step, before any physical work, so a failed Build cannot lose them.
@@ -948,10 +945,8 @@ through the endpoint syncs every table. A completed refresh does not mean the
 endpoint lists a new table yet, so a Warehouse waits until it lists every
 Lakehouse table it reads, asking Fabric to sync what is missing.
 Publication certifies objects, not endpoint metadata, so the physical gate
-excludes refreshes. It excludes the `PROPERTY` phase too, the `cluster_table`
-actions and the catalogue write that records each (Build selection, R7): they
-wait for the plan's preparation and settle after publication. The Build
-completes only once every refresh it started is current. A known
+excludes refreshes. The Build completes only once every refresh it started is
+current. A known
 failure blocks only its dependents; independent branches continue, and
 publication, which needs every physical success, does not run. The final gate
 over every success sink is the required completion.
@@ -1122,6 +1117,80 @@ Source Tests remain serial by default. Explicit `concurrency` runs the parsed
 validations through Runner with the configured lanes and total cap; concurrent
 Spark validations each use an isolated Spark session. No catalogue is read or written.
 
+## Key reconciliation at load
+
+Build creates a Table with its key and its clustering. After that a load
+makes the table's key and clustering match what is declared before it writes,
+and Build repairs neither on an existing table. `_.KeyDictionary` is the one
+source of what is declared: a `Primary key` row and a `Cluster by` row per
+Table that declares one.
+
+Every Warehouse item carries `_.[Reconcile keys]`, a Weaver fragment beside
+`_.Load` and `_.Test`, and a `_.KeyDictionary` view in its `_` surface
+(`WAREHOUSE_SURFACE_TABLES`; a Lakehouse's surface has no such shortcut). The
+procedure reads the object's two rows in one statement, reads the constraint
+and the clustering the table has from the system views, and changes the table
+only where they differ. Each side is read into variables, because Fabric
+refuses a statement that joins a system view to a user table. The dictionary
+is reached through the view, so the procedure's text names no catalogue and a
+mirror copies it as it is.
+
+Every generated load procedure calls it as its first statement
+(`tsql_load._reconcile_keys`), for every Table, keyed or not: the dictionary
+decides, and nothing about the key or the clustering is rendered into the
+load. The call precedes any transaction the load opens, because a constraint
+changed inside a transaction that also writes rows is many times slower. A
+load whose table matches gains about 60 ms, most of it the one read of a user
+table. The system views are read through `sp_executesql`: a procedure whose
+own statements read both a user table and a system view costs every call
+about 30 ms more.
+
+A Warehouse has no statement that alters clustering, so one transaction
+copies the table into one clustered as the row says, renames the table away
+and the copy into its place, drops the table and adds the key constraint
+again: the declared key, or the one the table had. A wrong key constraint
+alone is dropped and added in one transaction. The swap keeps every column,
+identity values included, and the views that read the table.
+
+A Lakehouse Table is repaired where its load runs. `Table._load` asks
+`Catalogue.clustering` for the row, from the catalogue the run already
+holds (`_.KeyDictionary` is an anchor table), and
+`runtime.clustering.reconcile_clustering` compares it with `DESCRIBE DETAIL`.
+Where they differ the Table is altered and optimised once, in full when it
+was already clustered, because a plain `OPTIMIZE` leaves files clustered
+otherwise where they are. A Lakehouse Table's primary key is no constraint,
+so there is nothing else to repair.
+
+An object with no row of a type is left as it is in that respect, so a
+dictionary that lost its rows strips no key and no clustering, and a deleted
+`Cluster by` header changes nothing. An address that is not a table, such as
+a mirror's view, is left alone. A key repair that fails raises 51040 before
+the load writes anything. A clustering repair that fails changes nothing and
+the load goes on, since clustering changes no row and no query result.
+
+A repair is reported, never silent. The load result carries `repaired`
+(`clustering`, `primary key` or both) and `repair_error`, as two more output
+parameters of every load procedure and of `_.[Reconcile keys]`
+(`REPAIR_PARAMETERS`; only the reconcile call sets them). The run report
+appends the repair to the node's counts and adds an info or a warning
+(`outcome._repair_messages`), which reaches `_.Log.[Message]` where the load
+said nothing else. A procedure built before these parameters is refused with
+advice to rebuild its item (`dispatch._refuse_outdated_procedure`).
+
+A swap replaces the table's OneLake folder: the old Delta table is gone at
+once, and OneLake publishes the copy as another table some tens of seconds
+later, with the copy's rows in its first commit and the load's own rows in
+its second. So the run's publication wait behind a load that swapped
+(`PublicationLedger`, `publication.Replaced`) waits for the folder's first
+commit to name another table than the one it held before the load, and for a
+second commit where the load wrote rows. The ledger reads the table id once
+per awaited Warehouse load. A reader in another catalogue's run, which waits
+by the producer's last load time, has no such signal after a load that
+swapped and wrote nothing.
+
+A Table with `Has load procedure: false` has no load to repair it;
+`exec [_].[Reconcile keys] @object_name = 'Schema.Object'` does it by hand.
+
 ## Architecture invariants
 
 Enforced by `tests/test_core_boundary.py`:
@@ -1197,48 +1266,31 @@ Enforceable as the corresponding code lands:
   Spark creation use reader 3/writer 7 by default; schema features are per Table.
   Explicit minima may be raised by features required by that Table. The direct
   profile verifies the committed protocol, schema and properties before publishing.
-- **A Table's clustering is its `Cluster by` header, recorded in the
-  catalogue and compared with the table where it is deployed.** `Cluster by`
-  is a column set of up to four columns of a Lakehouse or Warehouse Table, comma-separated as `Primary key` is, a Weaver audit
-  column in either spelling among them (`weaver.declaration.clustering`). An
-  empty header, `Cluster by:`, says the Table is not clustered. With no header
-  a Table is not clustered either, unless it declares `Track changes: true`,
-  when it is clustered by its delete datetime: the default is the header's
-  value (`WeaverDocument.cluster_by`), so everything below reads one value.
-  Absent and empty are told apart when the document is parsed
-  (`declares_cluster_by`), and the header's line is outside the signature in
-  both forms. A declared Schema refuses a column it lacks, or one of a type the engine does
-  not cluster, when the document is parsed; an inferred one refuses in the
-  creation action, before the table exists. A Warehouse table is created
-  `with (cluster by (…))`. A Lakehouse Table is clustered by `ALTER TABLE …
-  CLUSTER BY` once either route has created it, so the direct profile and its
-  verification cover the commit delta-rs wrote, and clustering is the commit
-  after. Delta then reports reader 2 with the same table features, which the
-  in-place shape check accepts for a declared reader 3. A clustering column
-  beyond Delta's first 32 is named in `delta.dataSkippingStatsColumns`, with
-  the leading columns Delta gathers statistics for.
-  `_.TableDictionary.[Cluster by]` records the installed clustering, null for
-  none. It is a nullable introduced column, so Build's catalogue upgrade adds
-  it to an older catalogue and a Mirror of an older source leaves it null.
-  Planning reads only that record (Build selection, R7). A `cluster_table`
-  action still compares the physical table's clustering (`DESCRIBE DETAIL`,
-  `sys.index_columns.data_clustering_ordinal`) with the declared one, in
-  order, and writes nothing when they agree, so a table clustered by hand
-  costs one read. Otherwise a
-  Lakehouse Table is altered and optimised once, in full when it was already
-  clustered, because a plain `OPTIMIZE` leaves files clustered otherwise where
-  they are. A Warehouse table cannot be altered, so one transaction copies it
-  into a table clustered as declared, renames the table away and the copy into
-  its place, drops the table and adds the key constraint again
-  (`in_place.warehouse_cluster_swap`); a failure rolls back to the table as it
-  was. The swap replaces the table's OneLake folder, which OneLake publishes
-  again up to half a minute later, and its Delta history starts again. The
-  action returns `Waiting`, holding no Warehouse lane, until the folder's
-  first commit names another table than the one it replaced
-  (`executors.cluster_warehouse`), so a Build ends only once a Lakehouse can
-  read the table through a shortcut. A mirror's copy is clustered as its
-  document declares: the Warehouse CTAS takes the clause, and a Delta copy,
-  created from its source's statement, is aligned before its rows arrive.
+- **A Table's clustering is its `Cluster by` header, published as a
+  `_.KeyDictionary` row and applied at load.** `Cluster by` is a column set
+  of up to four columns of a Lakehouse or Warehouse Table, comma-separated as
+  `Primary key` is, a Weaver audit column in either spelling among them
+  (`weaver.declaration.clustering`). An empty header declares the Table
+  unclustered. No header declares nothing, unless the Table declares
+  `Track changes: true`, when it is clustered by its delete datetime: the
+  default is the header's value (`WeaverDocument.cluster_by`), and
+  `records_cluster_by` says whether the document says anything. Absent and
+  empty are told apart when the document is parsed (`declares_cluster_by`),
+  and the header's line is outside the signature in both forms. A declared
+  Schema refuses a column
+  it lacks, or one of a type the engine does not cluster, when the document
+  is parsed; an inferred one refuses in the creation action, before the table
+  exists. A Warehouse table is created `with (cluster by (…))`. A Lakehouse
+  Table is clustered by `ALTER TABLE … CLUSTER BY` once either route has
+  created it, so the direct profile and its verification cover the commit
+  delta-rs wrote, and clustering is the commit after. Delta then reports
+  reader 2 with the same table features, which the in-place shape check
+  accepts for a declared reader 3. A clustering column beyond Delta's first
+  32 is named in `delta.dataSkippingStatsColumns`, with the leading columns
+  Delta gathers statistics for. The row's key type is `Cluster by`
+  (`KEY_CLUSTER`) and its column set the physical names, empty for
+  unclustered. An installed Table is clustered only by its load (Key
+  reconciliation at load).
 - **A tracked Table keeps the rows its loads replace and remove.**
   `Track changes: true` on a Table with a primary key, on either engine, is
   one boolean (`WeaverDocument.tracked`, `LoadContract.tracked`) that every
@@ -1263,11 +1315,15 @@ Enforceable as the corresponding code lands:
   byte (`tests/test_track_changes_untracked_invariant.py`): a change to the
   tracked load that moved it would redeploy every installed procedure.
 
-  A tracked Warehouse table's key is its primary key with
-  `[Row update datetime]` (`tsql_ddl.key_columns`), at creation and where a
-  cluster swap adds the key again. `_.TableDictionary.[Track changes]`
-  records true, and null otherwise; it is a nullable introduced column, as
-  `Cluster by` is. The header is definition, so changing it rebuilds the
+  A tracked table's key is its primary key with its update datetime
+  (`WeaverDocument.key_columns`): the constraint a Warehouse table is
+  created with, and on both engines the `Primary key` row of
+  `_.KeyDictionary`, which holds what identifies a row and is what a load
+  repairs a Warehouse table to (Key reconciliation at load).
+  `_.TableDictionary.[Primary key]` stays the declared key, which the kept
+  Table's shape check compares. `_.TableDictionary.[Track changes]`
+  records true, and null otherwise; it is a nullable introduced column. The
+  header is definition, so changing it rebuilds the
   Table by the ordinary rule, and on a Table whose data is kept the Build is
   refused (Build selection).
 
@@ -1450,7 +1506,12 @@ when a failed Build has already removed the shortcut, drops the local Table an
 earlier attempt left, never while a shortcut is listed there, so a retried
 Build completes a half-made copy.
 Warehouse Tables drop the local wrapper View and CTAS source rows into a local
-Table, using the qualified source Warehouse in the same workspace. Views use
+Table, using the qualified source Warehouse in the same workspace, clustered
+as the catalogue's `Cluster by` row says. The copy has its source's rows and
+no key constraint, so the action then calls the item's
+`_.[Reconcile keys]`. Where the mirrored source was built before that procedure
+existed, the action waits for this Build to deploy it and the `_.KeyDictionary`
+view. Views use
 ordinary definition Build. Retained bookmarks stay unchanged, and the object
 becomes Pending. A kept mirror's Registry row stays certified, like any kept
 object's; until the copy succeeds `_.Mirror` still records it as borrowed. Unchanged mirrors remain borrowed; a mirror `rebuild` names is

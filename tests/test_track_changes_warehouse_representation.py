@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 from support.weaver_test import weaver_test
 
-from weaver.build_bundle.in_place import warehouse_cluster_swap
 from weaver.declaration.model import WAREHOUSE
 from weaver.declaration.source import read_source_document
 
@@ -82,18 +81,3 @@ def test_tracking_changes_only_the_key_and_the_default_clustering(shape):
         added = "\n      , (3, N'Row update datetime')"
         marker = "(2, N'Region')"
         assert script == plain.replace(marker, marker + added, 1)
-
-
-@weaver_test()
-def test_the_cluster_swap_adds_a_tracked_tables_key_again():
-    tracked = _source(TRACKED + "Cluster by: Region\n").document
-    script = warehouse_cluster_swap(tracked)
-    assert (
-        "alter table [Sales].[Order] add constraint [PK_Order] primary key "
-        "nonclustered ([OrderId], [Region], [Row update datetime]) not enforced;"
-    ) in script
-    assert script.index("drop table") < script.index("add constraint")
-    # The default clustering is swapped in the same way.
-    default = warehouse_cluster_swap(_source(TRACKED).document)
-    assert "<> N'[Row delete datetime]'\nbegin" in default
-    assert "with (cluster by ([Row delete datetime])) as" in default

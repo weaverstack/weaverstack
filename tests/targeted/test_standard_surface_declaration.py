@@ -21,6 +21,7 @@ from weaver.catalogue.tables import (
     LOG,
     STANDARD_SURFACE_TABLES,
     TEST_STATUS,
+    WAREHOUSE_SURFACE_TABLES,
 )
 from weaver.declaration import parse_item_repository
 from weaver.declaration.model import LAKEHOUSE, WAREHOUSE, WeaverItemId
@@ -57,20 +58,30 @@ def _surface(repository, item_text: str):
 
 
 @pytest.mark.parametrize(
-    "item_text,document",
+    "item_text,document,surface",
     [
-        (ITEM, {"Tables/DWG__Customer.py": lakehouse_table("DWG.Customer")}),
-        (WAREHOUSE_ITEM, {"DWG.Customer.sql": warehouse_table("DWG.Customer")}),
+        (
+            ITEM,
+            {"Tables/DWG__Customer.py": lakehouse_table("DWG.Customer")},
+            STANDARD_SURFACE_TABLES,
+        ),
+        (
+            WAREHOUSE_ITEM,
+            {"DWG.Customer.sql": warehouse_table("DWG.Customer")},
+            WAREHOUSE_SURFACE_TABLES,
+        ),
     ],
 )
 @weaver_test()
-def test_every_normal_item_presents_the_whole_surface(tmp_path, item_text, document):
+def test_every_normal_item_presents_the_whole_surface(
+    tmp_path, item_text, document, surface
+):
     repository = single_document_repository(
         tmp_path / "repo", item=item_text, documents=document
     )
     declarations, pairs = _surface(repository, item_text)
 
-    expected = {table.name for table in STANDARD_SURFACE_TABLES}
+    expected = {table.name for table in surface}
     assert {each.destination.object_id.object for each in declarations} == expected
     assert pairs == expected
     assert INSTALLATION.name in pairs
@@ -91,11 +102,11 @@ def test_an_item_with_nothing_to_run_still_carries_the_surface(tmp_path):
     )
     _declarations, pairs = _surface(repository, WAREHOUSE_ITEM)
 
-    assert pairs == {table.name for table in STANDARD_SURFACE_TABLES}
+    assert pairs == {table.name for table in WAREHOUSE_SURFACE_TABLES}
 
 
 @weaver_test()
-def test_a_warehouse_receives_weavers_schema_and_the_two_entry_points(tmp_path):
+def test_a_warehouse_receives_weavers_schema_and_its_three_procedures(tmp_path):
     repository = single_document_repository(
         tmp_path / "repo",
         item=WAREHOUSE_ITEM,
@@ -104,15 +115,15 @@ def test_a_warehouse_receives_weavers_schema_and_the_two_entry_points(tmp_path):
     item = repository[WAREHOUSE_ITEM]
 
     assert "_" in {schema.schema for schema in item.schemas}
-    entry_points = {
+    procedures = {
         programmable.identity.object_id.object: programmable
         for programmable in item.programmables
         if programmable.role == "programmable"
     }
-    assert set(entry_points) == {"Load", "Test"}
+    assert set(procedures) == {"Load", "Test", "Reconcile keys"}
     # Weaver's own content, so no item signature moves when it changes.
-    assert all(each.relative_path is None for each in entry_points.values())
-    assert all(each.origin is None for each in entry_points.values())
+    assert all(each.relative_path is None for each in procedures.values())
+    assert all(each.origin is None for each in procedures.values())
 
 
 @weaver_test()

@@ -36,7 +36,6 @@ RUNTIME_STATE_EXECUTOR = "runtime_state"
 LAKEHOUSE_WIPE_EXECUTOR = "lakehouse_wipe"
 COPY_FILES_EXECUTOR = "copy_files"
 ENDPOINT_OBJECTS_EXECUTOR = "await_endpoint_objects"
-CLUSTER_WAREHOUSE_TABLE_EXECUTOR = "cluster_warehouse_table"
 #: Executors accepted in a bundle manifest. Batch executors preserve statement
 #: order; target-only executors carry no payload.
 VALID_EXECUTORS = frozenset(
@@ -60,7 +59,6 @@ VALID_EXECUTORS = frozenset(
         "report_definition",
         "report_readback",
         ENDPOINT_OBJECTS_EXECUTOR,
-        CLUSTER_WAREHOUSE_TABLE_EXECUTOR,
         "semantic_wipe",
     }
 )
@@ -86,7 +84,6 @@ _EXECUTOR_EXTENSION = {
     COPY_FILES_EXECUTOR: ".copy-files.json",
     "materialise_mirror": ".materialise-mirror.json",
     ENDPOINT_OBJECTS_EXECUTOR: ".endpoint-objects.json",
-    CLUSTER_WAREHOUSE_TABLE_EXECUTOR: ".cluster-table.json",
 }
 _PAYLOADLESS_EXECUTORS = frozenset({FOLDER_EXECUTOR, LAKEHOUSE_WIPE_EXECUTOR})
 #: Payloadless exceptions for executors that otherwise require one.

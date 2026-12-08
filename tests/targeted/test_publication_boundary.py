@@ -19,7 +19,12 @@ from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.load_plan import OneLakeReadiness
 from weaver.locations import Location
 from weaver.run.graph import RunNode
-from weaver.run.publication import await_publication, published_commits
+from weaver.run.publication import (
+    Replaced,
+    await_publication,
+    published_commits,
+    published_table,
+)
 from weaver.run.resolution import ONELAKE_PUBLICATION
 from weaver.run.result import RunError
 from weaver.store import FilesystemStore
@@ -193,3 +198,124 @@ def test_files_that_stay_unreadable_name_the_shortcut_that_cannot_open_them(tmp_
 
     assert "not readable through its Lakehouse shortcuts" in str(raised.value)
     assert "PermissionError: 403" in str(raised.value)
+
+
+# --- a load that swapped its table for a copy ---------------------------------
+#
+# A load that changes a Warehouse table's clustering replaces the table, and
+# OneLake publishes the copy as another Delta table whose commits are numbered
+# from zero again.
+
+
+def _commit(table: str, *files: str) -> bytes:
+    lines = [f'{{"metaData":{{"id":"{table}"}}}}']
+    lines += [f'{{"add":{{"path":"{path}"}}}}' for path in files]
+    return "\n".join(lines).encode()
+
+
+FIRST = "00000000000000000000.json"
+SECOND = "00000000000000000001.json"
+
+
+def _await_copy(node, session, replaced, **options):
+    await_publication(
+        node,
+        session,
+        None,
+        # The replaced table's commit names say nothing about the copy's.
+        before=frozenset({FIRST, SECOND}),
+        readiness=READINESS,
+        poll=0.0,
+        replaced=replaced,
+        **options,
+    )
+
+
+@weaver_test()
+def test_the_table_a_log_belongs_to_is_read_from_its_first_commit(tmp_path):
+    node, log, store, session = _estate(tmp_path)
+
+    assert published_table(store, log) == ""
+    store.write(log / FIRST, _commit("table-1", "a.parquet"))
+    assert published_table(store, log) == "table-1"
+    store.delete(log, recursive=True)
+    assert published_table(store, log) is None
+
+
+@weaver_test()
+def test_a_swapped_table_is_waited_for_until_onelake_holds_the_copy(tmp_path):
+    """The copy's every file is opened: all of it is new to a reader."""
+
+    statements: list = []
+    node, log, store, session = _estate(tmp_path, statements=statements)
+    store.write(log / FIRST, _commit("copy", "one.parquet", "two.parquet"))
+
+    _await_copy(node, session, Replaced(table="replaced", wrote=False))
+
+    root = "abfss://workspace/Published_LH/Tables/WH/Reporting"
+    assert statements == [
+        (
+            f"select * from parquet.`{root}/one.parquet` limit 1",
+            f"select * from parquet.`{root}/two.parquet` limit 1",
+        )
+    ]
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "held",
+    ["the replaced table", "no folder", "a first commit not readable yet"],
+)
+def test_what_onelake_holds_before_the_copy_is_not_taken_for_it(tmp_path, held):
+    statements: list = []
+    node, log, store, session = _estate(tmp_path, statements=statements)
+    if held == "the replaced table":
+        store.write(log / FIRST, _commit("replaced", "old.parquet"))
+        store.write(log / SECOND, b'{"add":{"path":"older.parquet"}}')
+    elif held == "no folder":
+        store.delete(log, recursive=True)
+    else:
+        store.write(log / SECOND, b'{"add":{"path":"late.parquet"}}')
+
+    with pytest.raises(RunError, match="No new OneLake Delta commit appeared"):
+        _await_copy(node, session, Replaced(table="replaced", wrote=False), timeout=0.0)
+
+    assert statements == []
+
+
+@weaver_test()
+def test_a_load_that_wrote_after_the_swap_waits_for_a_commit_after_the_copy(tmp_path):
+    """OneLake can publish the copy before the load behind it has finished."""
+
+    statements: list = []
+    node, log, store, session = _estate(tmp_path, statements=statements)
+    store.write(log / FIRST, _commit("copy", "copied.parquet"))
+    replaced = Replaced(table="replaced", wrote=True)
+
+    with pytest.raises(RunError, match="No new OneLake Delta commit appeared"):
+        _await_copy(node, session, replaced, timeout=0.0)
+    assert statements == []
+
+    store.write(log / SECOND, b'{"add":{"path":"loaded.parquet"}}')
+    _await_copy(node, session, replaced)
+
+    root = "abfss://workspace/Published_LH/Tables/WH/Reporting"
+    assert statements == [
+        (
+            f"select * from parquet.`{root}/copied.parquet` limit 1",
+            f"select * from parquet.`{root}/loaded.parquet` limit 1",
+        )
+    ]
+
+
+@weaver_test()
+def test_a_table_onelake_did_not_hold_before_the_load_is_waited_for_too(tmp_path):
+    """Nothing was held to tell the copy from, so the first table seen is it."""
+
+    statements: list = []
+    node, log, store, session = _estate(tmp_path, statements=statements)
+    store.write(log / FIRST, _commit("copy", "copied.parquet"))
+
+    _await_copy(node, session, Replaced(table=None, wrote=False))
+
+    assert len(statements) == 1

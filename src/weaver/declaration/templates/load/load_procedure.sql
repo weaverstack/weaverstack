@@ -14,6 +14,8 @@ as
 begin
     set nocount on;
 
+$reconcile_keys
+
     declare @weaver_load_datetime datetime2(6) = sysutcdatetime();
     declare @weaver_live_datetime datetime2(6) = convert(datetime2(6), '$live_delete_datetime');
     set @weaver_rows_read = 0;

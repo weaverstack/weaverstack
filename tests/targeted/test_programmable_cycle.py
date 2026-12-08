@@ -116,6 +116,7 @@ def test_a_programmable_is_discovered_with_its_procedure_identity(tmp_path):
     assert [str(each) for each in repository.programmables] == [
         "Warehouse/Reporting/procedure:_/Load",
         "Warehouse/Reporting/procedure:_/Load DWG.Customer",
+        "Warehouse/Reporting/procedure:_/Reconcile keys",
         "Warehouse/Reporting/procedure:_/Test",
         "Warehouse/Reporting/procedure:dbo/RefreshSummary",
     ]

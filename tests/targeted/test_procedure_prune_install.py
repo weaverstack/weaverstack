@@ -4,7 +4,7 @@ A claimed procedure the repository no longer declares is removed through its
 Registry row. A procedure the Warehouse holds without a claim, whether left
 behind after a rename whose claims were lost or written by hand, is pruned
 against the inventory as tables and views are, within the same scope. Weaver's
-fixed ``_.Load`` and ``_.Test`` are spared.
+fixed ``_.Load``, ``_.Test`` and ``_.[Reconcile keys]`` are spared.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ SCHEMA = "Schema ID: Sales\nDescription: Sales objects.\n"
 #: an item schema.
 HAND_WRITTEN = ("_.RefreshCache", "Sales.Recalculate")
 
-#: Weaver's fixed entry points.
-FIXED = ("_.Load", "_.Test")
+#: Weaver's fixed procedures.
+FIXED = ("_.Load", "_.Test", "_.Reconcile keys")
 
 
 def _table(name: str) -> str:
@@ -127,7 +127,7 @@ def _plan(
     """Plan ``repository`` against the Warehouse ``installed`` left.
 
     ``strays`` adds the hand-written procedures, and ``schemas`` schemas the
-    Warehouse holds that nothing declares. The fixed entry points are always
+    Warehouse holds that nothing declares. The fixed procedures are always
     there.
     """
 

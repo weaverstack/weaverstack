@@ -461,6 +461,7 @@ def _catalogue_evidence(session, catalogue):
         f"{{other}}.[{column}] = s.[{column}]"
         for column in ("Item type", "Item name", "Schema name", "Object name")
     )
+    key = same.replace("s.[", "d.[")
     state, dictionary = session.query_tsql_sets(
         [
             "select s.[Item type] as item, s.[Object name] as o, "
@@ -473,9 +474,15 @@ def _catalogue_evidence(session, catalogue):
             f"left join [_].[LoadStatistic] as l on {same.format(other='l')} "
             "and l.[Workflow ID] = s.[Workflow ID] "
             f"where s.[Item name] in {items}",
-            "select [Item type] as item, [Object name] as o, "
-            "[Cluster by] as cluster_by, [Track changes] as track_changes "
-            f"from [_].[TableDictionary] where [Item name] in {items}",
+            "select d.[Item type] as item, d.[Object name] as o, "
+            "d.[Track changes] as track_changes, "
+            "p.[Column set] as primary_key, c.[Column set] as cluster_by "
+            "from [_].[TableDictionary] as d "
+            f"left join [_].[KeyDictionary] as p on {key.format(other='p')} "
+            "and p.[Key type] = N'Primary key' "
+            f"left join [_].[KeyDictionary] as c on {key.format(other='c')} "
+            "and c.[Key type] = N'Cluster by' "
+            f"where d.[Item name] in {items}",
         ],
         target=WarehouseTarget(ItemRef(catalogue)),
     )
@@ -489,7 +496,11 @@ def _catalogue_evidence(session, catalogue):
             for row in state
         },
         "dictionary": {
-            f"{row['item']}/{row['o']}": [row["cluster_by"], row["track_changes"]]
+            f"{row['item']}/{row['o']}": [
+                row["cluster_by"],
+                row["track_changes"],
+                row["primary_key"],
+            ]
             for row in dictionary
         },
     }
@@ -633,13 +644,17 @@ def _counted(node):
 def assert_journey(seen):
     steps = seen["steps"]
     pairs = (
-        (LAKE, "lake", "Lakehouse", "row_delete_datetime", PAIR),
-        (LAKE, "lake", "Lakehouse", "row_delete_datetime", WINDOW_PAIR),
-        (HOUSE, "house", "Warehouse", "Row delete datetime", PAIR),
+        (LAKE, "lake", "Lakehouse", "row_{}_datetime", PAIR),
+        (LAKE, "lake", "Lakehouse", "row_{}_datetime", WINDOW_PAIR),
+        (HOUSE, "house", "Warehouse", "Row {} datetime", PAIR),
     )
 
-    for item, engine, item_type, delete_datetime, names in pairs:
+    for item, engine, item_type, audit, names in pairs:
         kept, twinned = names
+        delete_datetime, update_datetime = (
+            audit.format("delete"),
+            audit.format("update"),
+        )
 
         def table(step, name, engine=engine):
             return steps[step][engine]["tables"][name]
@@ -676,8 +691,12 @@ def assert_journey(seen):
 
         # 1. Declared as tracked, keyed and clustered for it; the twin is neither.
         dictionary = steps["1"]["catalogue"]["dictionary"]
-        assert dictionary[f"{item_type}/{kept}"] == [delete_datetime, True]
-        assert dictionary[f"{item_type}/{twinned}"] == [None, None]
+        assert dictionary[f"{item_type}/{kept}"] == [
+            delete_datetime,
+            True,
+            f"OrderId, {update_datetime}",
+        ]
+        assert dictionary[f"{item_type}/{twinned}"] == [None, None, "OrderId"]
         assert table("1", kept)["clustering"] == [delete_datetime]
         assert table("1", twinned)["clustering"] == []
         first = table("1", kept)["rows"]

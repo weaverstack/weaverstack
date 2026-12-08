@@ -87,6 +87,8 @@ ROW = {
     "bookmark_datetime": BEGAN,
     "is_static_skip": False,
     "is_refusal": False,
+    "repaired": None,
+    "repair_error": None,
 }
 
 
@@ -274,6 +276,65 @@ def test_a_barrier_behind_a_load_that_moved_nothing_reaches_no_spark(tmp_path):
     assert result.succeeded
     assert not ledger.moved(producer.node_id)
     assert events == ["procedure"]
+
+
+@weaver_test()
+def test_a_barrier_behind_a_load_that_swapped_its_table_waits_for_the_copy(tmp_path):
+    """A load that changed the clustering and moved no row still left a new
+    table in OneLake, which a reader through a shortcut has to find."""
+
+    from weaver.declaration.tsql_load import (
+        PROCEDURE_RESULT_PARAMETERS,
+        RESULT_PARAMETERS,
+    )
+    from weaver.run.publication import PublicationLedger, Replaced
+
+    swapped = dict(
+        ROW, rows_inserted=0, rows_updated=0, rows_deleted=0, repaired="clustering"
+    )
+    row = {
+        physical_name: swapped[logical_name]
+        for (logical_name, _logical_type), (physical_name, _physical_type) in zip(
+            RESULT_PARAMETERS, PROCEDURE_RESULT_PARAMETERS, strict=True
+        )
+    }
+    producer, barrier, session, events = _publication_estate(tmp_path, row)
+    store = session.transport_store()
+    log = (
+        session.resolver()
+        .external_root(None)
+        .join("Tables", "Sales", "Customer", "_delta_log")
+    )
+    store.write(
+        log / "00000000000000000000.json",
+        b'{"metaData":{"id":"replaced"}}\n{"add":{"path":"settled.parquet"}}',
+    )
+    ledger = PublicationLedger(frozenset({producer.node_id}))
+
+    dispatch_primitive(producer, session=session, publication=ledger)
+
+    assert ledger.moved(producer.node_id)
+    assert ledger.replaced(producer.node_id) == Replaced(table="replaced", wrote=False)
+
+    # OneLake now holds the copy: another table, its commits numbered from zero.
+    store.delete(log, recursive=True)
+    store.make_directory(log)
+    store.write(
+        log / "00000000000000000000.json",
+        b'{"metaData":{"id":"copy"}}\n{"add":{"path":"copied.parquet"}}',
+    )
+    dispatch_primitive(barrier, session=session, publication=ledger)
+
+    assert events[1:] == [
+        (
+            "spark",
+            (
+                "select * from parquet."
+                "`abfss://workspace/Published_LH/Tables/WH/Reporting"
+                "/copied.parquet` limit 1",
+            ),
+        )
+    ]
 
 
 @weaver_test()

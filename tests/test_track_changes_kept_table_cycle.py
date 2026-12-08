@@ -24,6 +24,7 @@ from test_cluster_by_property_cycle import (
     TARGETS,
     WAREHOUSE,
     Table,
+    clustering,
     created_clustered,
     held,
     work,
@@ -195,7 +196,7 @@ def test_a_kept_tracked_table_is_altered_for_any_other_change(life, engine, kept
     assert life.content(table.target, "tables", table.qualified) == "loaded"
     assert before["content"] == "loaded"
     assert recorded(life, table) is True
-    assert life.clustering(table.identity) == DELETE_DATETIME[engine]
+    assert clustering(life, table) == DELETE_DATETIME[engine]
 
 
 # --- a Table that is rebuilt ----------------------------------------------------------
@@ -220,6 +221,6 @@ def test_a_table_that_is_not_kept_is_rebuilt_as_its_document_now_declares(
     assert is_sentinel(life.status(table.identity)[1])
     clustered = DELETE_DATETIME[engine] if tracked else None
     assert created_clustered(step, table) == clustered
-    assert life.clustering(table.identity) == clustered
+    assert clustering(life, table) == clustered
     assert recorded(life, table) == (True if tracked else None)
     assert not work(life.build())

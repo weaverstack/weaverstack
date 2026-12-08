@@ -84,7 +84,6 @@ def test_tables_a_released_catalogue_predates_start_empty():
     "table, predated, held",
     [
         (SEMANTIC_MODEL_TABLE, "Table ordinal", "Table name"),
-        (TABLE_DICTIONARY, "Cluster by", "Primary key"),
         (TABLE_DICTIONARY, "Track changes", "Primary key"),
     ],
 )

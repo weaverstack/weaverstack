@@ -57,10 +57,13 @@ RUNTIME_ROLES = (ROLE_LOAD, ROLE_TEST, ROLE_ASSUMPTION, ROLE_PROGRAMMABLE)
 #: The roles a validation carries, by the kind that declares it.
 VALIDATION_ROLES = (ROLE_TEST, ROLE_ASSUMPTION)
 
-#: How a logical key is classified. Both are declared, neither is built.
+#: How a column set of a Table is classified. A Warehouse builds the primary
+#: key as a constraint, and both engines build the clustering. A unique key is
+#: declared only.
 KEY_PRIMARY = "primary_key"
 KEY_UNIQUE = "unique"
-KEY_TYPES = (KEY_PRIMARY, KEY_UNIQUE)
+KEY_CLUSTER = "cluster_by"
+KEY_TYPES = (KEY_PRIMARY, KEY_UNIQUE, KEY_CLUSTER)
 
 #: Public spellings written and read at the persistence boundary.
 OBJECT_TYPE_VOCABULARY = {
@@ -85,7 +88,11 @@ OBJECT_ROLE_VOCABULARY = {
     ROLE_SOURCE: "Source",
 }
 
-KEY_TYPE_VOCABULARY = {KEY_PRIMARY: "Primary key", KEY_UNIQUE: "Unique"}
+KEY_TYPE_VOCABULARY = {
+    KEY_PRIMARY: "Primary key",
+    KEY_UNIQUE: "Unique",
+    KEY_CLUSTER: "Cluster by",
+}
 
 SHORTCUT_TYPE_VOCABULARY = {
     "table": "Table",
@@ -567,14 +574,6 @@ TABLE_DICTIONARY = CatalogueTable(
             description="Weaver's managed surrogate column, when one is declared.",
         ),
         CatalogueColumn(
-            "cluster_by",
-            sql_type=LIST_TYPE,
-            description=(
-                "The columns the installed table is clustered by, in order. Null "
-                "where it is not clustered."
-            ),
-        ),
-        CatalogueColumn(
             "comparison_columns",
             sql_type=WIDE_LIST_TYPE,
             description=(
@@ -660,8 +659,10 @@ COLUMN_DICTIONARY = CatalogueTable(
 KEY_DICTIONARY = CatalogueTable(
     name="KeyDictionary",
     description=(
-        "Declared primary and alternate keys. They identify rows logically but "
-        "are not built or enforced."
+        "Declared primary and alternate keys, and the columns a Table is "
+        "clustered by. A Warehouse table's primary key is built as a constraint "
+        "that is not enforced. A load makes the table's key and clustering match "
+        "its rows before it writes. Alternate keys are not built."
     ),
     key=(
         SCOPE_ITEM_TYPE,
@@ -678,13 +679,16 @@ KEY_DICTIONARY = CatalogueTable(
             "key_type",
             not_null=True,
             vocabulary=KEY_TYPE_VOCABULARY,
-            description="Primary key or Unique.",
+            description="Primary key, Unique or Cluster by.",
         ),
         CatalogueColumn(
             "column_set",
             not_null=True,
             sql_type=LIST_TYPE,
-            description="The key's columns, comma-separated in declared order.",
+            description=(
+                "The columns, comma-separated in declared order. Empty for a "
+                "Cluster by row that says the table is not clustered."
+            ),
         ),
         _signature("the object's source file"),
     ),
@@ -1688,6 +1692,14 @@ RUNTIME_TABLES = (LOG, BOOKMARK, LOAD_STATUS, LOAD_STATISTIC, TEST_STATUS)
 #: Catalogue views in Warehouses and OneLake shortcuts in Lakehouses.
 #: Installation lets ``_.Load`` and ``_.Test`` recover an omitted item name.
 STANDARD_SURFACE_TABLES = (INSTALLATION,) + RUNTIME_TABLES
+
+#: A Warehouse's ``_`` views. ``_.[Reconcile keys]`` reads the key dictionary
+#: through its view, so a load procedure's text names no catalogue Warehouse.
+WAREHOUSE_SURFACE_TABLES = STANDARD_SURFACE_TABLES + (KEY_DICTIONARY,)
+
+#: Weaver's own procedure in every Warehouse item, from
+#: ``fragments/standard/Warehouse/programmables``.
+RECONCILE_KEYS_PROCEDURE = "Reconcile keys"
 
 #: The runtime tables describing one object's state now. A build ends the
 #: incarnation these describe; the rest is history and survives it.

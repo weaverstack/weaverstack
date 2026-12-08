@@ -1,16 +1,21 @@
-"""``Cluster by`` added to installed Tables, as whole Builds, from both positions.
+"""``Cluster by`` added to installed Tables, as whole Builds and Loads.
 
-One journey (``support.cluster_by_journey``) builds and loads the four Tables
-whose clustering path differs, with a View on each engine reading one of them,
-adds ``Cluster by`` to all four and builds, and builds once more unchanged.
+One journey (``support.cluster_by_journey``) builds and loads the Tables whose
+clustering path differs, with a View on each engine reading one of them and a
+Lakehouse Table reading a Warehouse table through a shortcut. It adds
+``Cluster by`` to every Table and builds, which writes the catalogue alone;
+loads, which clusters each Table before loading it and reports it; loads
+again, which repairs nothing; and builds once more unchanged.
 The desktop drives it through its ``ConsoleSession``; Fabric is sent the same
 source and drives it through a ``NotebookSession``. Each fixture runs the
 journey once over the emptied estate, and its test asserts against what it saw.
 
-The rule is AGENTS.md's, Build selection. The fast tests
-(``tests/test_cluster_by_property_cycle.py``) prove what Weaver plans; this
-proves what Fabric does with it, and how long it takes. Changing and removing
-clustering are ``test_cluster_by_boundary.py``'s.
+The fast tests (``tests/test_cluster_by_property_cycle.py`` and
+``tests/test_cluster_at_load_boundary.py``) prove what Weaver plans and
+reports; this proves what Fabric does with it, and that a Lakehouse reads a
+Warehouse table a load swapped only once OneLake has published the copy.
+Changing and removing clustering are ``test_cluster_by_boundary.py``'s and
+``test_key_reconciliation_primitive.py``'s.
 
 ``WEAVER_CLUSTER_BY_JOURNEY_RESULT`` names a file to write each position's
 evidence and times to.
@@ -155,12 +160,12 @@ def hosted_journey(estate, fabric_workspace, weaver_session):
 
 
 @weaver_test(remote=True)
-def test_installed_tables_are_clustered_in_place_by_a_build_from_a_desktop(
+def test_a_build_records_clustering_and_a_load_applies_it_from_a_desktop(
     remote_journey,
 ):
     journey.assert_journey(remote_journey)
 
 
 @weaver_test(hosted=True)
-def test_installed_tables_are_clustered_in_place_by_a_build_in_fabric(hosted_journey):
+def test_a_build_records_clustering_and_a_load_applies_it_in_fabric(hosted_journey):
     journey.assert_journey(hosted_journey)

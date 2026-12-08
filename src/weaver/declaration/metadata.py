@@ -1576,6 +1576,9 @@ def _validate_cluster_by(
     types = {column.name: column.type for column in declared_columns}
     if identity is not None:
         types[identity] = IDENTITY_TYPE
+    resolved = [_managed_column_name(name, language) or name for name in cluster_by]
+    if len(set(resolved)) != len(resolved):
+        raise MetadataError(f"{CLUSTER_BY} must not repeat columns")
     for name in cluster_by:
         managed = _managed_column_name(name, language)
         if managed == signature_column_name(language):

@@ -212,12 +212,12 @@ class Sales__Country(_Country):
     pass
 
 
-def _loaded(tmp_path, catalogue, spark):
+def _loaded(tmp_path, catalogue, spark, **load):
     lakehouse = replace(
         mounted_lakehouse("LH", tmp_path), destination=FabricSparkTarget("Demo", "LH")
     )
     table = Sales__Country(spark, lakehouse=lakehouse)
-    return table.with_catalogue(catalogue)._load(), table
+    return table.with_catalogue(catalogue)._load(**load), table
 
 
 @weaver_test()
@@ -266,6 +266,26 @@ def test_a_load_repairs_the_clustering_before_it_reads_and_says_so(tmp_path):
     assert result.repaired_clustering()
     # A repair does not keep a clean load from establishing its bookmark.
     assert result.bookmark_datetime is not None
+
+
+@weaver_test()
+def test_a_reload_empties_the_table_before_it_repairs_the_clustering(tmp_path):
+    """OPTIMIZE then rewrites no row the reload deletes."""
+
+    spark = _Spark([], columns=COUNTRY_COLUMNS)
+
+    result, table = _loaded(
+        tmp_path, _catalogue((KEY_CLUSTER, "Name")), spark, reload=True
+    )
+
+    target = table.lakehouse.qualify("Sales", "Country")
+    assert spark.statements == [
+        f"DELETE FROM {target}",
+        f"DESCRIBE DETAIL {target}",
+        f"ALTER TABLE {target} CLUSTER BY (`Name`)",
+        f"OPTIMIZE {target}",
+    ]
+    assert result.succeeded and result.repaired == "clustering"
 
 
 @weaver_test()

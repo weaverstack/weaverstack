@@ -4,13 +4,18 @@ function metadata(m) {
   if (m.meta) return m.meta;
   var t = function (name) { return m.tables[name] || []; };
   function keep(r) { return !isInternal(m, r.item, r.schema); }
-  var md = { tables: new Map(), folders: new Map(), schemas: [], columns: new Map(), keys: new Map(), validations: new Map(),
+  var md = { tables: new Map(), folders: new Map(), schemas: [], columns: new Map(), keys: new Map(), clustering: new Map(), validations: new Map(),
     foreignKeys: [], references: new Map(), referencedBy: new Map(), models: new Map(), hasMetadata: !!m.tables.tables, hasSemantic: !!m.tables.models };
   t("tables").filter(keep).forEach(function (r) { md.tables.set(identityKey(r.item, r.schema, r.object), r); });
   t("folders").filter(keep).forEach(function (r) { md.folders.set(identityKey(r.item, r.schema, r.object), r); });
   md.schemas = t("schemas").filter(keep);
   t("columns").filter(keep).forEach(function (r) { addTo(md.columns, identityKey(r.item, r.schema, r.object), r); });
-  t("keys").filter(keep).forEach(function (r) { addTo(md.keys, identityKey(r.item, r.schema, r.object), r); });
+  // A Cluster by row is a property of its Table, not a key; an empty column set clusters nothing.
+  t("keys").filter(keep).forEach(function (r) {
+    var id = identityKey(r.item, r.schema, r.object);
+    if (r.type === "Cluster by") { if (r.columns) md.clustering.set(id, r.columns); }
+    else addTo(md.keys, id, r);
+  });
   t("validations").filter(keep).forEach(function (r) { md.validations.set(identityKey(r.item, r.schema, r.object), r); });
   t("foreignkeys").filter(keep).forEach(function (r) {
     var fk = { from: identityKey(r.item, r.schema, r.object), to: identityKey(r.primaryitem, r.primaryschema, r.primaryobject),
@@ -295,6 +300,7 @@ function entryDetail(panel, m, md, e, select) {
     if (declared) {
       var facts2 = el("dl", { "class": "wd-facts" });
       [["Primary key", declared.primarykey], ["Not null", declared.notnull], ["Identity column", declared.identity], ["File key", declared.filekey],
+        ["Cluster by", md.clustering.get(n.id)],
         ["Incremental", declared.incremental ? "Yes" : null], ["Prohibit rebuild", declared.prohibitrebuild ? "Yes" : null]].forEach(function (f) {
         if (f[1]) { facts2.appendChild(el("dt", { text: f[0] })); facts2.appendChild(el("dd", { "class": "wd-mono", text: f[1] })); }
       });

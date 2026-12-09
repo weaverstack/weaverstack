@@ -90,7 +90,7 @@
       <section class="section">
         <div class="wrap">
           <h2>When your work involves complex data engineering</h2>
-          <p>In dbt, core loading safeguards are split across object types or run <em>after</em> the table changes: data tests check rows after publish, row comparison and audit timestamps exist only in separate snapshots, incremental merges overwrite unchanged rows and miss source deletes, and model contracts do not cover Python. Weaver implements the practices in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a> as one load contract for every table—Python, Spark SQL or T-SQL, full or incremental—checked before a single row reaches the target.</p>
+          <p>In dbt, core loading safeguards are split across object types or run <em>after</em> the table changes: data tests check rows after publish, row comparison and audit timestamps exist only in separate snapshots, incremental merges overwrite unchanged rows and miss source deletes, and model contracts do not cover Python. Weaver implements the practices in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a> as one load contract for every keyed table—Python, Spark SQL or T-SQL, full or incremental—checked before a single row reaches the target.</p>
           <div class="capability-index">
             <div class="capability-row">
               <h3>Validation before the table changes</h3>
@@ -193,7 +193,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Write only the rows that actually changed</th>
-                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Row signatures skip unchanged rows on every table (with optional excluded columns)</span></td>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Row signatures skip unchanged rows on every keyed table (with optional excluded columns)</span></td>
                   <td class="v-part"><span class="mark part">◐</span> <span class="note">Incremental <code>merge</code> overwrites every matched row whether it changed or not; row comparison exists only in snapshots</span></td>
                 </tr>
                 <tr>
@@ -203,7 +203,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Detect and propagate deletes through incremental loads</th>
-                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Full loads detect deletes by key; incremental loads take explicit delete keys and record delete timestamps for downstream tables</span></td>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Full loads detect deletes by key; incremental loads take explicit delete keys</span></td>
                   <td class="v-part"><span class="mark part">◐</span> <span class="note">Table/view rebuilds recompute from source; incremental models (including microbatch) do not detect source deletes and propagation is by hand</span></td>
                 </tr>
                 <tr>
@@ -231,7 +231,7 @@
                   <td class="v-no"><span class="mark no">✕</span> <span class="note">SQL models only on Fabric Lakehouse (no Python models), and dbt model contracts do not cover Python</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Track raw files as managed objects (content hashing, dependencies and bookmarks)</th>
+                  <th scope="row">Track raw files as managed objects (content comparison, dependencies and bookmarks)</th>
                   <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Folders track added, changed and removed files from APIs, SFTP or archives and trigger dependent tables</span></td>
                   <td class="v-no"><span class="mark no">✕</span> <span class="note">Starts from tables; file acquisition and change tracking happen outside dbt</span></td>
                 </tr>

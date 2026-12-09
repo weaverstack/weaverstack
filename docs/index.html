@@ -20,7 +20,7 @@
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=6eb822288b">
+<link rel="stylesheet" href="/assets/site.css?v=0150651d60">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -150,8 +150,8 @@
 </section>
 <section class="section" id="project-at-a-glance">
 <div class="wrap">
-<h2>What a Weaver project looks like</h2>
-<p>Your Report needs a model, the model reads a Warehouse, and the Warehouse depends on a Lakehouse table. Keep the Python, SQL and Power BI files together; Weaver connects the work and orders the loads. The Parcel delivery example shows how.</p>
+<h2>Built from the ground up for serious data engineering</h2>
+<p>Fabric estates quickly turn into tangled notebooks, hand-wired pipelines and disconnected Power BI files. With Weaver, you write natural Python, SQL and native Power BI TMDL; Weaver handles the staging, incremental loading, testing and deployment around them in a single dependency graph.</p>
 <div class="project-glance">
 <div class="code plain">
 <div class="code-bar"><span>Parcel example project</span></div>
@@ -190,7 +190,7 @@
 </g>
 <g data-project-band="Semantic Model" class="parcel-band band-2">
 <rect x="651" y="1" width="143" height="332" rx="10"/>
-<text class="parcel-band-title" x="666" y="28">Semantic<tspan x="666" dy="22"> Model</tspan></text>
+<text class="parcel-band-title" x="666" y="28">Semantic <tspan x="666" dy="22">Model</tspan></text>
 <text class="parcel-band-sub" x="666" y="78">Parcel</text>
 </g>
 <g data-project-band="Report" class="parcel-band band-3">
@@ -252,34 +252,6 @@
 </div>
 </div>
 </section>
-<section class="section principles-band" id="principles">
-<div class="wrap principles-grid">
-<div>
-<h2>Built on Principles of Data Engineering</h2>
-<p>Weaver implements the practices set out in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>, an open book written from nearly a decade of running a large production data warehouse.</p>
-<p>The book documents the engineering reasoning independently of the tool, so your team can inspect how Weaver handles change, failure and scale before adopting it.</p>
-<p class="principles-links"><a class="text-link" href="https://principlesofdataengineering.org/">Read the book →</a><span class="principles-sep" aria-hidden="true">·</span><a class="text-link" href="https://docs.weaverstack.dev/getting-started/how-weaver-works/design-principles/">Design principles →</a><span class="principles-sep" aria-hidden="true">·</span><a class="text-link" href="/story/">The story →</a></p>
-</div>
-<ul class="principles-list">
-<li>
-<strong>Row-level change tracking</strong>
-<span>Detect changed rows by signature and optionally retain replaced and removed rows as history in the same load.</span>
-</li>
-<li>
-<strong>Incremental loading</strong>
-<span>Consumer bookmarks, audit timestamps and explicit deletes support late-arriving transactions and multiple consumers.</span>
-</li>
-<li>
-<strong>Fault containment</strong>
-<span>Quarantine invalid rows with their reasons, stop unexpectedly large changes and keep independent branches running.</span>
-</li>
-<li>
-<strong>Verifiable builds and operational state</strong>
-<span>Preview planned changes before applying them and record every deployed definition, load and test in a Fabric Warehouse catalogue.</span>
-</li>
-</ul>
-</div>
-</section>
 <section class="section" id="who-its-for">
 <div class="wrap">
 <h2>Who Weaver is for</h2>
@@ -312,6 +284,34 @@
 <span>50-workspace cross-team failure traced in 11s — <a href="/guides/organising-microsoft-fabric-workspaces/#results">Workspace guide →</a></span>
 <span>Included Power BI Dashboard — <a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#the-pages">Interactive demo →</a></span>
 </div>
+</div>
+</section>
+<section class="section principles-band" id="principles">
+<div class="wrap principles-grid">
+<div>
+<h2>Built on Principles of Data Engineering</h2>
+<p>Weaver implements the practices set out in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>, an open book written from nearly a decade of running a large production data warehouse.</p>
+<p>The book documents the engineering reasoning independently of the tool, so your team can inspect how Weaver handles change, failure and scale before adopting it.</p>
+<p class="principles-links"><a class="text-link" href="https://principlesofdataengineering.org/">Read the book →</a><span class="principles-sep" aria-hidden="true">·</span><a class="text-link" href="https://docs.weaverstack.dev/getting-started/how-weaver-works/design-principles/">Design principles →</a><span class="principles-sep" aria-hidden="true">·</span><a class="text-link" href="/story/">The story →</a></p>
+</div>
+<ul class="principles-list">
+<li>
+<strong>Row-level change tracking</strong>
+<span>Detect changed rows by signature and optionally retain replaced and removed rows as history in the same load.</span>
+</li>
+<li>
+<strong>Incremental loading</strong>
+<span>Consumer bookmarks, audit timestamps and explicit deletes support late-arriving transactions and multiple consumers.</span>
+</li>
+<li>
+<strong>Fault containment</strong>
+<span>Quarantine invalid rows with their reasons, stop unexpectedly large changes and keep independent branches running.</span>
+</li>
+<li>
+<strong>Verifiable builds and operational state</strong>
+<span>Preview planned changes before applying them and record every deployed definition, load and test in a Fabric Warehouse catalogue.</span>
+</li>
+</ul>
 </div>
 </section>
 <section class="section weaver-promise" id="promise">

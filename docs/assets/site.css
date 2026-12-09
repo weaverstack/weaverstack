@@ -566,7 +566,7 @@ table.matrix .note code { padding: 1px 4px; font-size: 12px; }
 .homepage .section + .section { border-top: 0; }
 .homepage #project-at-a-glance { background: var(--paper-deep); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .homepage #who-its-for { background: var(--white); }
-.homepage .weaver-promise { background: var(--paper-deep); border-top: 1px solid var(--line); }
+.homepage .weaver-promise { background: var(--white); }
 .homepage .principles-band {
   background: var(--surface-dark);
   color: #f8fafc;

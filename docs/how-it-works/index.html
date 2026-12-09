@@ -92,6 +92,8 @@
 <div class="ti-write"><p class="ti-label">You write a T-SQL query</p>
 <div class="code"><div class="code-bar"><span>Parcel.StatusEvent.sql</span></div><pre><code><span class="c-dim">/*
 Table ID: Parcel.StatusEvent
+Description: Parcel status events.
+Lineage: The carrier's status feed.
 Primary key: Parcel ID, Event sequence
 */</span>
 <span class="c-key">select</span> [Parcel ID], [Event sequence],
@@ -105,6 +107,8 @@ Primary key: Parcel ID, Event sequence
 <div class="ti-row">
 <div class="ti-write"><p class="ti-label">You write a Python class</p>
 <div class="code"><div class="code-bar"><span>Parcel__Event.py</span></div><pre><code><span class="c-str">"""Table ID: Parcel.Event
+Description: One row per parcel tracking event.
+Lineage: Parcel event files in this Lakehouse.
 Primary key: Parcel ID, Event sequence
 Schema: …
 """</span>

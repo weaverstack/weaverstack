@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f7f7f6">
+<meta name="theme-color" content="#ffffff">
 <title>Microsoft Fabric data engineering with Weaver</title>
 <meta name="description" content="Build with native Microsoft Fabric Lakehouses, Warehouses and Power BI. Weaver handles the loading, testing and deployment around familiar Python and SQL.">
 <meta name="robots" content="index, follow, max-image-preview:large">
@@ -20,7 +20,7 @@
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=9c7615ebbf">
+<link rel="stylesheet" href="/assets/site.css?v=6eb822288b">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -61,58 +61,55 @@
       }
     </script>
 <style>
-/* Homepage spacing accommodates the reviewed copy without changing shared layouts. */
-.homepage .section { padding: 40px 0; }
-.homepage .section > .wrap > p { margin-bottom: 12px; }
-.homepage .page-head .actions { margin: 24px 0 12px; }
-.homepage .page-head .button { padding-inline: 16px; }
-.homepage .hero-note { margin: 0; color: var(--muted); font-size: 15px; }
+/* Homepage local spacing and architectural project diagram. */
+.homepage .section > .wrap > p { margin-bottom: 14px; }
+.homepage .page-head .actions { margin: 28px 0 16px; }
+.homepage .hero-note { margin: 0; color: var(--muted); font-size: 14.5px; }
+.homepage .hero-note a { color: var(--ink-soft); text-underline-offset: 3px; }
+.homepage .hero-note a:hover { color: var(--blue-dark); }
 @media (max-width: 600px) {
-  .homepage .section { padding: 26px 0; }
+  .homepage .page-head { padding: 52px 0 40px; }
+  .homepage .section { padding: 48px 0; }
   .homepage .cards { margin: 20px 0; }
   .homepage .card { padding: 18px; }
 }
 /* The restored project illustration stays local to the homepage. */
 .homepage .project-glance {
-  --pv-paper: var(--paper);
-  --pv-band: var(--white);
-  --pv-surface: var(--white);
+  --pv-paper: #f8fafc;
+  --pv-band: #ffffff;
+  --pv-surface: #ffffff;
   --pv-ink: var(--ink);
   --pv-muted: var(--muted);
-  --pv-line: var(--line);
+  --pv-line: #cbd5e1;
   --pv-blue: var(--blue);
   --pv-blue-soft: var(--blue-soft);
-  --pv-green: var(--green);
-  --pv-green-soft: var(--green-soft);
-  --pv-amber: var(--amber);
-  --pv-amber-soft: var(--amber-soft);
   --pv-sans: var(--sans);
   display: grid;
   grid-template-columns: 340px minmax(0, 1fr);
   gap: 28px;
   align-items: center;
-  margin-top: 26px;
+  margin-top: 28px;
 }
 .homepage .project-glance > * { min-width: 0; }
 .homepage .project-glance .code { margin: 0; }
 .homepage .project-glance .code pre { padding: 16px; font-size: 11.5px; line-height: 1.8; }
 .homepage .project-glance figure { margin: 0; }
 .homepage .project-glance .project-diagram-scroll { overflow-x: auto; }
-.homepage .project-glance h3 { margin: 0 0 16px; font-size: 18px; }
+.homepage .project-glance h3 { margin: 0 0 14px; font-size: 17px; }
 .homepage .project-glance figcaption { margin-top: 14px; color: var(--muted); font-size: 14px; }
 .parcel-diagram { display: block; width: 100%; min-width: 700px; height: auto; font-family: var(--pv-sans); }
 .parcel-diagram .parcel-band rect { fill: var(--pv-band); stroke: var(--pv-line); stroke-width: 1; }
 .parcel-diagram .band-1 rect, .parcel-diagram .band-3 rect { fill: var(--pv-paper); }
-.parcel-diagram .parcel-band-title { fill: var(--pv-ink); font-size: 19px; font-weight: 650; }
+.parcel-diagram .parcel-band-title { fill: var(--pv-ink); font-size: 19px; font-weight: 600; }
 .parcel-diagram .parcel-band-sub { fill: var(--pv-muted); font-size: 15px; }
-.parcel-diagram .parcel-node rect { fill: var(--pv-surface); stroke: var(--pv-blue); stroke-width: 1.2; }
-.parcel-diagram .parcel-file rect { fill: var(--pv-green-soft); stroke: var(--pv-green); }
-.parcel-diagram .parcel-shortcut rect { fill: var(--pv-amber-soft); stroke: var(--pv-amber); }
-.parcel-diagram .parcel-model rect, .parcel-diagram .parcel-report rect { fill: var(--pv-blue-soft); }
+.parcel-diagram .parcel-node rect { fill: #ffffff; stroke: #334155; stroke-width: 1.2; }
+.parcel-diagram .parcel-file rect { fill: #f8fafc; stroke: #64748b; }
+.parcel-diagram .parcel-shortcut rect { fill: #f8fafc; stroke: #64748b; stroke-dasharray: 4 3; }
+.parcel-diagram .parcel-model rect, .parcel-diagram .parcel-report rect { fill: var(--pv-blue-soft); stroke: var(--pv-blue); }
 .parcel-diagram .parcel-node-title { fill: var(--pv-ink); text-anchor: middle; font-weight: 600; }
-.parcel-diagram .parcel-node-sub { fill: var(--pv-muted); text-anchor: middle; font-size: 17px; }
-.parcel-diagram .parcel-edge { fill: none; stroke: var(--pv-blue); stroke-width: 1.5; }
-.parcel-diagram .parcel-binding { stroke-dasharray: 4 3; }
+.parcel-diagram .parcel-node-sub { fill: var(--pv-muted); text-anchor: middle; font-size: 16px; }
+.parcel-diagram .parcel-edge { fill: none; stroke: #475569; stroke-width: 1.4; }
+.parcel-diagram .parcel-binding { stroke-dasharray: 4 3; stroke: var(--pv-blue); }
 .parcel-diagram .parcel-binding-label { fill: var(--pv-muted); text-anchor: middle; font-size: 12px; }
 @media (max-width: 1050px) {
   .homepage .project-glance { grid-template-columns: minmax(0, 1fr); gap: 24px; }
@@ -148,7 +145,7 @@
 <a class="button blue" href="/get-started/">Get started →</a>
 <a class="button ghost" href="/features/">Explore features →</a>
 </div>
-<p class="hero-note">Free and open source. Installs with pip. No new language to learn.</p>
+<p class="hero-note">Free and open source. Installs with pip. Built on <a href="#principles">Principles of Data Engineering</a>.</p>
 </div>
 </section>
 <section class="section" id="project-at-a-glance">
@@ -180,7 +177,7 @@
 <div class="project-diagram-scroll" tabindex="0" role="region" aria-label="Illustrative Fabric project; scroll horizontally on narrow screens">
 <svg class="parcel-diagram" viewBox="0 0 960 340" role="img" aria-labelledby="product-project-flow parcel-product-desc">
 <desc id="parcel-product-desc">An illustrative project: Python files and Tables in a Lakehouse feed Warehouse SQL through a Shortcut, then a native semantic model and Report. A Spark SQL transformation branches from the Lakehouse Table.</desc>
-<defs><marker id="parcel-product-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="var(--pv-blue)"/></marker></defs>
+<defs><marker id="parcel-product-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#475569"/></marker></defs>
 <g data-project-band="Lakehouse" class="parcel-band band-0">
 <rect x="1" y="1" width="358" height="332" rx="10"/>
 <text class="parcel-band-title" x="16" y="32">Lakehouse</text>
@@ -255,81 +252,32 @@
 </div>
 </div>
 </section>
-<section class="section" id="what-it-solves">
-<div class="wrap">
-<h2>Write the logic; Weaver handles the plumbing</h2>
-<p>Every table in a Fabric estate needs the same surrounding work: staging, primary-key matching, change detection, bad-row handling, bookmarks and run history. Declare the table in a short comment on an ordinary query or Python method, and Weaver supplies the rest.</p>
-<div class="home-code-pair">
-<div class="code"><div class="code-bar"><span>Warehouse/Operations/Parcel.StatusEvent.sql</span></div><pre><code><span class="c-dim">/*
-Table ID: Parcel.StatusEvent
-Primary key: Parcel ID, Event sequence
-*/</span>
-<span class="c-key">select</span> [Parcel ID], [Event sequence],
-       [Status], [Depot]
-<span class="c-key">from</span> …</code></pre></div>
-<div class="home-handles">
-<h3>What Weaver builds around it</h3>
-<ul>
-<li>The physical Warehouse table and merge procedure—or the matching Delta load in Spark</li>
-<li>Row-level change detection, optional change history, rejected-row quarantine and large-change guards</li>
-<li>Automatic dependency ordering across Python, Spark SQL, T-SQL and Power BI</li>
-<li>Queryable run history, row counts and Estate Health in a Fabric Warehouse catalogue</li>
-</ul>
-<p style="margin-top: 14px; margin-bottom: 0;"><a class="text-link" href="/how-it-works/">See how Build, Load, Test and Health work →</a></p>
+<section class="section principles-band" id="principles">
+<div class="wrap principles-grid">
+<div>
+<h2>Built on Principles of Data Engineering</h2>
+<p>Weaver implements the practices set out in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>, an open book written from nearly a decade of running a large production data warehouse.</p>
+<p>The book documents the engineering reasoning independently of the tool, so your team can inspect how Weaver handles change, failure and scale before adopting it.</p>
+<p class="principles-links"><a class="text-link" href="https://principlesofdataengineering.org/">Read the book →</a><span class="principles-sep" aria-hidden="true">·</span><a class="text-link" href="https://docs.weaverstack.dev/getting-started/how-weaver-works/design-principles/">Design principles →</a><span class="principles-sep" aria-hidden="true">·</span><a class="text-link" href="/story/">The story →</a></p>
 </div>
-</div>
-<div class="home-problems">
-<div class="home-problem">
-<h3><a href="/features/#data-engineering">Incremental loads and change history</a></h3>
-<p>Consumer bookmarks, audit timestamps and explicit deletes support late-arriving transactions and multiple consumers, with optional row history turned on without losing existing data.</p>
-</div>
-<div class="home-problem">
-<h3><a href="/features/#scale">Cross-engine timing handled for you</a></h3>
-<p>When a Warehouse reads a Lakehouse table, Weaver refreshes the SQL endpoint before the reader runs—and waits for OneLake publication across shortcuts.</p>
-</div>
-<div class="home-problem">
-<h3><a href="/features/#development">Develop on production data without copying it</a></h3>
-<p>Mirror borrows unchanged Warehouse and Lakehouse tables through views and shortcuts, so Build only materialises the objects you actually changed.</p>
-</div>
-<div class="home-problem">
-<h3><a href="/features/#power-bi">Native Power BI standards and DAX unit tests</a></h3>
-<p>Keep standard PBIP and TMDL files, apply shared modelling rules, test DAX measures against SQL results and rebind Reports to the right model in each workspace.</p>
-</div>
-<div class="home-problem">
-<h3><a href="/features/#data-engineering">Localised failures and safe recovery</a></h3>
-<p>Quarantine bad rows with their reasons, stop unexpectedly large updates or deletes, keep unrelated branches running and rerun only what needs attention.</p>
-</div>
-<div class="home-problem">
-<h3><a href="/features/#scale">Multiple teams, no central scheduler</a></h3>
-<p>Each team keeps its own workspace and catalogue. Health, Load and Test read several catalogues together to trace upstream failures and coordinate reloads.</p>
-</div>
-</div>
-</div>
-</section>
-<section class="section" id="in-practice">
-<div class="wrap">
-<h2>Visible in Fabric, measured at scale</h2>
-<p>Deployment state, dependencies, run timings and test outcomes live in ordinary Fabric Warehouse tables—ready to query with SQL or explore in the included Power BI Dashboard, with no separate service to host.</p>
-<div class="home-proof">
-<figure>
-<a href="/features/#visibility"><img src="/assets/images/catalogue-dashboard/items.webp" width="1440" height="900" loading="lazy" alt="Catalogue Dashboard Items page showing deployed Fabric items, load status and Health."></a>
-<figcaption>The included Catalogue Dashboard: Health, lineage, run timings, Gantt timelines and an ER diagram from declared keys. <a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#the-pages">Try the interactive demo →</a></figcaption>
-</figure>
-<ul class="home-metrics">
+<ul class="principles-list">
 <li>
-<strong>3,000 objects · ~4 billion rows</strong>
-<span>Stress-tested on an F64 Fabric capacity with parallel Spark and Warehouse lanes. <a href="/guides/fabric-performance-optimisation/">Performance guide →</a></span>
+<strong>Row-level change tracking</strong>
+<span>Detect changed rows by signature and optionally retain replaced and removed rows as history in the same load.</span>
 </li>
 <li>
-<strong>50 workspaces · 11 seconds to root cause</strong>
-<span>A business team traced stale data back to a failed central table in seconds and reloaded only its own two tables. <a href="/guides/organising-microsoft-fabric-workspaces/#results">Workspace guide →</a></span>
+<strong>Incremental loading</strong>
+<span>Consumer bookmarks, audit timestamps and explicit deletes support late-arriving transactions and multiple consumers.</span>
 </li>
 <li>
-<strong>Nearly a decade of production design</strong>
-<span>Rebuilt for Fabric from years of running a 30-developer production data warehouse with thousands of objects. <a href="/story/">Read the story →</a></span>
+<strong>Fault containment</strong>
+<span>Quarantine invalid rows with their reasons, stop unexpectedly large changes and keep independent branches running.</span>
+</li>
+<li>
+<strong>Verifiable builds and operational state</strong>
+<span>Preview planned changes before applying them and record every deployed definition, load and test in a Fabric Warehouse catalogue.</span>
 </li>
 </ul>
-</div>
 </div>
 </section>
 <section class="section" id="who-its-for">
@@ -359,24 +307,22 @@ Primary key: Parcel ID, Event sequence
 </blockquote>
 </article>
 </div>
+<div class="home-evidence">
+<span>Tested at 3,000 objects (~4B rows) on F64 — <a href="/guides/fabric-performance-optimisation/">Performance guide →</a></span>
+<span>50-workspace cross-team failure traced in 11s — <a href="/guides/organising-microsoft-fabric-workspaces/#results">Workspace guide →</a></span>
+<span>Included Power BI Dashboard — <a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#the-pages">Interactive demo →</a></span>
 </div>
-</section>
-<section class="section" id="principles">
-<div class="wrap">
-<h2>Built on Principles of Data Engineering</h2>
-<p>Weaver implements the practices set out in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>, an open book written from nearly a decade of running a large production data warehouse.</p>
-<p>Row-level change tracking, incremental loading, fault containment and verifiable builds are documented there independently of the tool, so your team can inspect the reasoning behind Weaver's design before adopting it.</p>
-<p><a class="text-link" href="https://principlesofdataengineering.org/">Read Principles of Data Engineering →</a><span aria-hidden="true"> · </span><a class="text-link" href="https://docs.weaverstack.dev/getting-started/how-weaver-works/design-principles/">Weaver's design principles →</a><span aria-hidden="true"> · </span><a class="text-link" href="/story/">The story behind Weaver →</a></p>
 </div>
 </section>
 <section class="section weaver-promise" id="promise">
 <div class="wrap">
-<h2>Start with one Fabric item</h2>
-<p class="promise-lead">Bring a single Warehouse query, a Python Lakehouse load or an existing Power BI project, and add more items as you need them.</p>
-<p class="promise-note">Free and open source under MPL 2.0. Uses your existing Fabric workspaces, compute and permissions—no separate platform or service to host.</p>
+<h2>Making Fabric easier to use, and safer to scale.</h2>
+<p class="promise-lead">A code-first workflow for native Fabric Lakehouses, Warehouses, Power BI models and Reports.</p>
+<p>Start with one Fabric item—a Lakehouse pipeline, a Warehouse query or an existing Power BI project—and connect more as you need them.</p>
+<p class="promise-note">Free and open source under MPL 2.0. Uses your existing Fabric workspaces, compute and permissions, with no separate service to host.</p>
 <div class="actions">
 <a class="button blue" href="/get-started/">Get started <span aria-hidden="true">→</span></a>
-<a class="button ghost" href="/features/">Explore all features <span aria-hidden="true">→</span></a>
+<a class="button ghost" href="/features/">Explore the features <span aria-hidden="true">→</span></a>
 </div>
 </div>
 </section>

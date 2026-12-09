@@ -20,7 +20,7 @@
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=9c7615ebbf">
+<link rel="stylesheet" href="/assets/site.css?v=6eb822288b">
 <style>
 .features-showcase .dag-spotlight {
   --pv-paper: var(--paper); --pv-band: var(--white); --pv-surface: var(--white);
@@ -31,18 +31,18 @@
 }
 .features-showcase .dag-spotlight .project-diagram-scroll { overflow-x: auto; padding-bottom: 4px; scrollbar-gutter: stable; }
 .features-showcase .dag-spotlight .parcel-diagram { display: block; width: 100%; min-width: 760px; height: auto; font-family: var(--pv-sans); }
-.features-showcase .dag-spotlight .parcel-band rect { fill: var(--pv-band); stroke: var(--pv-line); stroke-width: 1; }
-.features-showcase .dag-spotlight .band-1 rect, .features-showcase .dag-spotlight .band-3 rect { fill: var(--pv-paper); }
-.features-showcase .dag-spotlight .parcel-band-title { fill: var(--pv-ink); font-size: 19px; font-weight: 650; }
+.features-showcase .dag-spotlight .parcel-band rect { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+.features-showcase .dag-spotlight .band-1 rect, .features-showcase .dag-spotlight .band-3 rect { fill: #f8fafc; }
+.features-showcase .dag-spotlight .parcel-band-title { fill: var(--pv-ink); font-size: 19px; font-weight: 600; }
 .features-showcase .dag-spotlight .parcel-band-sub { fill: var(--pv-muted); font-size: 15px; }
-.features-showcase .dag-spotlight .parcel-node rect { fill: var(--pv-surface); stroke: var(--pv-blue); stroke-width: 1.2; }
-.features-showcase .dag-spotlight .parcel-file rect { fill: var(--pv-green-soft); stroke: var(--pv-green); }
-.features-showcase .dag-spotlight .parcel-shortcut rect { fill: var(--pv-amber-soft); stroke: var(--pv-amber); }
-.features-showcase .dag-spotlight .parcel-model rect, .features-showcase .dag-spotlight .parcel-report rect { fill: var(--pv-blue-soft); }
+.features-showcase .dag-spotlight .parcel-node rect { fill: #ffffff; stroke: #334155; stroke-width: 1.2; }
+.features-showcase .dag-spotlight .parcel-file rect { fill: #f8fafc; stroke: #64748b; }
+.features-showcase .dag-spotlight .parcel-shortcut rect { fill: #f8fafc; stroke: #64748b; stroke-dasharray: 4 3; }
+.features-showcase .dag-spotlight .parcel-model rect, .features-showcase .dag-spotlight .parcel-report rect { fill: #eef2ff; stroke: var(--pv-blue); }
 .features-showcase .dag-spotlight .parcel-node-title { fill: var(--pv-ink); text-anchor: middle; font-weight: 600; }
-.features-showcase .dag-spotlight .parcel-node-sub { fill: var(--pv-muted); text-anchor: middle; font-size: 17px; }
-.features-showcase .dag-spotlight .parcel-edge { fill: none; stroke: var(--pv-blue); stroke-width: 1.5; }
-.features-showcase .dag-spotlight .parcel-binding { stroke-dasharray: 4 3; }
+.features-showcase .dag-spotlight .parcel-node-sub { fill: var(--pv-muted); text-anchor: middle; font-size: 16px; }
+.features-showcase .dag-spotlight .parcel-edge { fill: none; stroke: #475569; stroke-width: 1.4; }
+.features-showcase .dag-spotlight .parcel-binding { stroke-dasharray: 4 3; stroke: var(--pv-blue); }
 </style>
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -97,7 +97,7 @@
 <div class="project-diagram-scroll" tabindex="0" role="region" aria-label="Different Fabric objects in one dependency graph; scroll horizontally on narrow screens">
 <svg class="parcel-diagram" viewBox="0 0 960 340" role="img" aria-labelledby="dag-title feature-dag-desc">
 <desc id="feature-dag-desc">One dependency graph branches from Python files and Tables in a Lakehouse into Spark SQL and a Warehouse Shortcut, then continues through T-SQL to a semantic model and Report.</desc>
-<defs><marker id="feature-dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="var(--pv-blue)"/></marker></defs>
+<defs><marker id="feature-dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#475569"/></marker></defs>
 <g data-project-band="Lakehouse" class="parcel-band band-0">
 <rect x="1" y="1" width="358" height="332" rx="10"/>
 <text class="parcel-band-title" x="16" y="32">Lakehouse</text>

@@ -21,7 +21,7 @@
     <meta name="twitter:image" content="https://weaverstack.dev/og.png">
     <link rel="icon" type="image/png" sizes="128x128" href="../favicon.png">
     <link rel="manifest" href="../site.webmanifest">
-    <link rel="stylesheet" href="../assets/site.css?v=321a72741a">
+    <link rel="stylesheet" href="../assets/site.css?v=9c7615ebbf">
   <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -31,8 +31,8 @@
 <style>
 .how-weaver-works .catalogue-section { background: var(--paper-deep); }
 .how-weaver-works .operation-sequence { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; list-style: none; padding: 0; margin: 28px 0; }
-.how-weaver-works .operation-sequence li { position: relative; max-width: none; margin: 0; border-top: 2px solid var(--blue); padding-top: 16px; }
-.how-weaver-works .operation-sequence li:not(:last-child)::after { content: '→'; position: absolute; top: 16px; right: 0; color: var(--blue); }
+.how-weaver-works .operation-sequence li { position: relative; max-width: none; margin: 0; border-top: 1px solid var(--line-strong); padding-top: 16px; }
+.how-weaver-works .operation-sequence li:not(:last-child)::after { content: '→'; position: absolute; top: 16px; right: 0; color: var(--muted); }
 .how-weaver-works .operation-sequence strong { display: block; color: var(--ink); font-size: clamp(21px, 2.3vw, 29px); letter-spacing: -.02em; }
 .how-weaver-works .operation-sequence span { display: block; max-width: 21ch; font-size: 15px; margin-top: 8px; }
 @media (max-width: 600px) {
@@ -42,16 +42,16 @@
 .how-weaver-works .turns-into { margin: 26px 0 0; border-top: 1px solid var(--line); }
 .how-weaver-works .ti-row { display: grid; grid-template-columns: minmax(0, 6fr) 40px minmax(0, 5fr); gap: 20px; align-items: center; padding: 28px 0; border-bottom: 1px solid var(--line); }
 .how-weaver-works .ti-row > * { min-width: 0; }
-.how-weaver-works .ti-label { margin: 0 0 10px; color: var(--blue); font: 700 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.how-weaver-works .ti-label { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; font-weight: 600; }
 .how-weaver-works .ti-write .code { margin: 0; max-width: 100%; }
 .how-weaver-works .ti-write pre { font-size: 13px; line-height: 1.6; }
-.how-weaver-works .ti-arrow { color: var(--blue-dark); font-size: 30px; text-align: center; }
+.how-weaver-works .ti-arrow { color: var(--muted); font-size: 24px; text-align: center; }
 .how-weaver-works .ti-get p { font-size: 16px; }
 .how-weaver-works .ti-note { max-width: var(--measure); margin-top: 24px; }
 .how-weaver-works .agent-list { max-width: var(--measure); }
 .how-weaver-works .agent-list li { margin: 8px 0; }
 .how-weaver-works .catalogue-shot { margin: 26px 0 18px; }
-.how-weaver-works .catalogue-shot img { display: block; width: 100%; max-width: 960px; height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.how-weaver-works .catalogue-shot img { display: block; width: 100%; max-width: 960px; height: auto; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 1px 3px rgba(12, 21, 32, .06); }
 .how-weaver-works .catalogue-shot figcaption { margin-top: 10px; color: var(--muted); font-size: 14px; }
 @media (max-width: 900px) { .how-weaver-works .ti-row { grid-template-columns: 1fr; gap: 10px; } .how-weaver-works .ti-arrow { transform: rotate(90deg); width: 30px; } }
 </style>
@@ -81,8 +81,8 @@
     <main id="main" class="how-weaver-works">
 <section class="page-head"><div class="wrap">
 <h1>How Weaver works</h1>
-<p class="lead">Weaver is designed to be easy to use. It is also built from the ground up for AI agents to steer.</p>
-<p>You write each table as a SQL query or a Python method, and keep your Power BI files as they are. One command deploys them to Microsoft Fabric and another loads the data. Weaver writes the loading code, works out the order and records each run.</p>
+<p class="lead">You write each table as a SQL query or a Python method, and keep your Power BI files as they are. One command deploys them to Microsoft Fabric and another loads the data.</p>
+<p>Weaver writes the loading code, works out the order and records each run—whether you work from your editor, a Fabric Notebook, or let an AI coding agent steer the CLI.</p>
 </div></section>
 
 <section class="section" id="what-you-write"><div class="wrap">

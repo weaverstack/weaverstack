@@ -133,6 +133,11 @@ selection file:
 
 ### Fixed
 
+- Build now orders SQL Tables and Views after the physical shortcuts and `_`
+  surface views their queries reference (and the catalogue table behind the
+  surface), even when an explicit `Dependencies` declaration replaces
+  discovery, preventing first-build races such as `Invalid object name
+  '_.Bookmark'`.
 - Warehouse `Table ID:` shape guards no longer inject `where 1=0` or `INTO`
   inside `WITHIN GROUP (...)` or `NEXT VALUE FOR`.
 - Warehouse objects reading an uninstalled shortcut now report the missing

@@ -461,8 +461,8 @@ table.matrix thead th { background: #131b26; color: var(--white); font-size: 14p
 .dag .highlight .n-title { fill: var(--blue-dark); }
 .dag .highlight .n-sub { fill: var(--ink-soft); }
 
-table.matrix td { width: 190px; }
-table.matrix .note { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.4; }
+table.matrix td { width: 31%; }
+table.matrix .note { display: block; margin-top: 4px; color: var(--ink-soft); font-size: 13.5px; font-weight: 400; line-height: 1.5; }
 table.matrix .note code { padding: 1px 4px; font-size: 12px; }
 
 .visually-hidden {

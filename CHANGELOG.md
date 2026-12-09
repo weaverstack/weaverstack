@@ -36,7 +36,12 @@ selection file:
   replaced and removed rows as ended rows (setting `Row delete datetime` to the
   load's instant) beside current rows, in a single commit (`MERGE` on Lakehouse,
   one transaction on Warehouse). Kept Tables (`Prohibit rebuild` or
-  `--no-rebuild`) can switch `Track changes` on in place without losing data.
+  `--no-rebuild`) can switch `Track changes` on in place without losing data;
+  switching it off there is refused. A tracked Table's key is its primary key
+  with `Row update datetime`, and with no `Cluster by` header it is clustered
+  by `Row delete datetime`. A reload or rebuild drops the ended rows.
+  `Table.dataframe(is_current=True)`, and the same argument on a Shortcut
+  reader, returns only the current rows.
 - **`Cluster by`** on Lakehouse and Warehouse Tables accepts up to four columns
   (including Weaver's audit columns). Build records the declaration in
   `_.KeyDictionary`, and the Table's next load applies or removes clustering
@@ -53,9 +58,11 @@ selection file:
   prunes downstream loads beneath the failure (`pruned` outcome; pruned nodes
   record nothing), and Health reports pruned chains as Amber
   `load_ancestor_unestablished` naming the failed ancestor in `detail.caused_by`.
-  The run-level fault-tolerance option caps per-object declarations.
+  A declaration acts in a fault-tolerant run; without `--fault-tolerant`, any
+  failure stops the run.
 - **`Comparison exclusions`** on Tables names columns that change detection
-  ignores, so changes to those columns alone do not rewrite a row.
+  ignores, so changes to those columns alone do not rewrite a row. It needs a
+  primary key and cannot be combined with `Comparison columns`.
 
 ### Unified dry runs and Health details
 
@@ -78,7 +85,9 @@ selection file:
 
 - Every Warehouse item gains `_.[Reconcile keys]` and a `_.KeyDictionary` view.
   Every generated Warehouse load procedure checks and repairs the table's
-  primary key and clustering against `_.KeyDictionary` before writing.
+  primary key and clustering against `_.KeyDictionary` before writing, and the
+  load reports any repair it made. `exec [_].[Reconcile keys] @object_name =
+  'Schema.Object'` repairs a Table declared `Has load procedure: false`.
 - Copying a protected borrowed Warehouse Table into a mirror restores its
   source's primary key via `_.[Reconcile keys]`.
 - Copying a kept Lakehouse mirror table now performs a full copy (`SHOW CREATE
@@ -110,8 +119,9 @@ selection file:
   the current directory when it names that same workspace; `weaver fabric
   notebook run` resolves Lakehouse and Environment from flags, then the
   notebook's binding, then workspace configuration.
-- `weaver unbind` removes `Bookmark`, `LoadStatus` and `TestStatus` rows along
-  with an item's claims; `--prune-log` also removes `Log` and `LoadStatistic`.
+- `weaver unbind` removes `Bookmark`, `LoadStatus`, `TestStatus` and `Mirror`
+  rows along with an item's claims; `--prune-log` also removes `Log` and
+  `LoadStatistic`.
 - Build prunes unclaimed Warehouse stored procedures, defaults to four
   Warehouse lanes (up from two), fails fast via OneLake when a referenced
   Lakehouse table was never built, and counts `pruned` objects in executed
@@ -125,7 +135,7 @@ selection file:
 
 - Warehouse `Table ID:` shape guards no longer inject `where 1=0` or `INTO`
   inside `WITHIN GROUP (...)` or `NEXT VALUE FOR`.
-- Warehouse views reading an uninstalled shortcut now report the missing
+- Warehouse objects reading an uninstalled shortcut now report the missing
   shortcut instead of raising a Lakehouse Files `IdentityError`.
 - Archived mutation progress drains final records when the writer and follower
   threads stop.

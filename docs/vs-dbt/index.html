@@ -150,7 +150,7 @@
 
         <div class="wrap">
           <h2>Comparison table</h2>
-          <p>This compares Weaver with dbt (1.x/2.0, Fabric dbt jobs, <code>dbt-fabric</code> and <code>dbt-fabricspark</code>). <strong>In full</strong> (✓) means any ordinary table can opt in through a declaration without changing object type or authoring; <strong>partial</strong> (◐) means it applies only to certain object types (such as snapshots), runs after publish, requires manual SQL/hooks, or requires a paid dbt platform tier.</p>
+          <p>This compares Weaver with dbt (1.x/2.0, Fabric dbt jobs and the Warehouse and Spark adapters). <strong>In full</strong> (✓) means any ordinary table can opt in through a declaration without changing object type or authoring; <strong>partial</strong> (◐) means it applies only to certain object types (such as snapshots), runs after publish, requires manual SQL/hooks, or requires a paid dbt platform tier.</p>
           <p class="small muted">
 <span class="mark yes">✓</span> in full &nbsp; <span class="mark part">◐</span> partial or restricted &nbsp; <span class="mark no">✕</span> not built in</p>
           <div class="table-scroll">
@@ -223,12 +223,12 @@
                 <tr>
                   <th scope="row">Manage Lakehouse and Warehouse work in one project and one DAG</th>
                   <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Python, Spark SQL, T-SQL, shortcuts and Power BI share one project and dependency graph</span></td>
-                  <td class="v-no"><span class="mark no">✕</span> <span class="note"><code>dbt-fabric</code> and <code>dbt-fabricspark</code> are separate adapters and targets</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Warehouse and Spark use separate adapters and targets</span></td>
                 </tr>
                 <tr>
                   <th scope="row">Apply the same table contract to Python, Spark SQL and T-SQL</th>
                   <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Python Tables get identical staging, key enforcement, change tracking and history</span></td>
-                  <td class="v-no"><span class="mark no">✕</span> <span class="note"><code>dbt-fabricspark</code> supports SQL models only (no Python models on Fabric), and dbt contracts do not cover Python</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">SQL models only on Fabric Lakehouse (no Python models), and dbt model contracts do not cover Python</span></td>
                 </tr>
                 <tr>
                   <th scope="row">Track raw files as managed objects (content hashing, dependencies and bookmarks)</th>
@@ -286,7 +286,7 @@
                 <tr>
                   <th scope="row">Deploy native PBIP/TMDL semantic models and Reports with shared rules</th>
                   <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Applies shared TMDL policy, modelling annotations, model composition and workspace Report binding</span></td>
-                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Not part of dbt-fabric; dbt semantic models define a separate metrics layer</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Not part of dbt on Fabric; dbt semantic models define a separate metrics layer</span></td>
                 </tr>
                 <tr>
                   <th scope="row">Unit test DAX measures against SQL results and refresh models after source loads</th>
@@ -433,7 +433,7 @@
             </a>
           </div>
           <p class="small muted">The Power BI comparison is about deploying and testing native PBIP/TMDL models and Reports. dbt's <a href="https://docs.getdbt.com/docs/platform-integrations/semantic-layer/power-bi">Power BI Semantic Layer integration</a> is a different workflow.</p>
-          <p class="small muted">Comparison sources: <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-how-to">Fabric dbt job UI</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-onelake-logs">OneLake job logs</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-engineering/sql-analytics-endpoint-metadata-sync">SQL endpoint metadata sync</a>, <a href="https://docs.getdbt.com/docs/mesh/govern/model-contracts">dbt model contracts</a>, <a href="https://docs.getdbt.com/reference/resource-properties/constraints">dbt constraints</a>, <a href="https://docs.getdbt.com/docs/build/data-tests">dbt data tests</a>, <a href="https://docs.getdbt.com/docs/build/incremental-models">dbt incremental models</a>, <a href="https://docs.getdbt.com/docs/build/incremental-strategy">incremental strategies</a>, <a href="https://docs.getdbt.com/docs/build/incremental-microbatch">microbatch</a>, <a href="https://docs.getdbt.com/docs/build/snapshots">dbt snapshots</a>, <a href="https://docs.getdbt.com/reference/resource-configs/hard-deletes">snapshot hard deletes</a>, <a href="https://docs.getdbt.com/reference/artifacts/run-results-json">run_results.json</a>, <a href="https://docs.getdbt.com/docs/mesh/govern/project-dependencies">dbt Mesh project dependencies</a>, <a href="https://github.com/microsoft/dbt-fabric/blob/main/CHANGELOG.md">dbt-fabric</a> and <a href="https://github.com/microsoft/dbt-fabricspark">dbt-fabricspark</a>.</p>
+          <p class="small muted">Comparison sources: <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-overview">Fabric dbt job overview</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-how-to">Fabric dbt job UI</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-onelake-logs">OneLake job logs</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-engineering/sql-analytics-endpoint-metadata-sync">SQL endpoint metadata sync</a>, <a href="https://docs.getdbt.com/docs/mesh/govern/model-contracts">dbt model contracts</a>, <a href="https://docs.getdbt.com/reference/resource-properties/constraints">dbt constraints</a>, <a href="https://docs.getdbt.com/docs/build/data-tests">dbt data tests</a>, <a href="https://docs.getdbt.com/docs/build/incremental-models">dbt incremental models</a>, <a href="https://docs.getdbt.com/docs/build/incremental-strategy">incremental strategies</a>, <a href="https://docs.getdbt.com/docs/build/incremental-microbatch">microbatch</a>, <a href="https://docs.getdbt.com/docs/build/snapshots">dbt snapshots</a>, <a href="https://docs.getdbt.com/reference/resource-configs/hard-deletes">snapshot hard deletes</a>, <a href="https://docs.getdbt.com/reference/artifacts/run-results-json">run_results.json</a> and <a href="https://docs.getdbt.com/docs/mesh/govern/project-dependencies">dbt Mesh project dependencies</a>.</p>
         </div>
       </section>
     </main>

@@ -138,10 +138,15 @@ def test_the_procedure_is_created_or_altered_under_its_installed_name(test_scrip
 
 @weaver_test()
 def test_the_payload_is_the_procedure_not_an_installer(test_script):
-    """Unlike a load: a validation names no target, so it needs no sys.columns."""
+    """Unlike a load: a validation names no target, so nothing installs it.
 
-    assert "sp_executesql" not in test_script
-    assert "sys.columns\n" not in test_script.split("as\n", 1)[0]
+    Its one dynamic statement is the comparison, whose columns are the
+    expected side's, read when the procedure runs.
+    """
+
+    assert test_script.count("create or alter procedure") == 1
+    assert test_script.count("exec sp_executesql") == 1
+    assert "exec sp_executesql @weaver_compare" in test_script
 
 
 # --- capturing the authored contract ------------------------------------------
@@ -248,31 +253,89 @@ def test_a_wrong_result_count_is_refused():
 
 
 @weaver_test()
-def test_the_symmetric_difference_is_two_way(test_script):
-    missing = (
-        "select * from #weaver_expected_Sales_OrdersReconcile\n"
-        "        except\n"
-        "        select * from #weaver_actual_Sales_OrdersReconcile"
+def test_one_ranking_of_both_sides_counts_both_ways(test_script):
+    """Expected after actual within equal rows, over every column."""
+
+    lines = [line.strip() for line in test_script.splitlines()]
+    union = lines.index("union all")
+
+    assert lines[union - 1] == (
+        "select 1 as [_weaver_side], * from #weaver_expected_Sales_OrdersReconcile"
     )
-    unexpected = (
-        "select * from #weaver_actual_Sales_OrdersReconcile\n"
-        "        except\n"
-        "        select * from #weaver_expected_Sales_OrdersReconcile"
-    )
-
-    assert missing in test_script
-    assert unexpected in test_script
-
-
-@weaver_test()
-def test_the_counts_are_assigned_from_the_two_differences(test_script):
+    assert lines[union + 1] == "select 0, * from #weaver_actual_Sales_OrdersReconcile"
     assert (
-        "select @missing_count = count(*) from #weaver_missing_Sales_OrdersReconcile;"
+        "rank() over (order by ' + @weaver_columns + N') as [_weaver_value]"
         in test_script
     )
     assert (
-        "select @unexpected_count = count(*) from "
-        "#weaver_unexpected_Sales_OrdersReconcile;"
+        "row_number() over (order by ' + @weaver_columns + N', [_weaver_side])"
+        in test_script
+    )
+
+
+@weaver_test()
+def test_the_compared_columns_are_the_expected_sides_in_order(test_script):
+    assert "within group (order by column_id)" in test_script
+    assert (
+        "where object_id = object_id('tempdb..#weaver_expected_Sales_OrdersReconcile'));\n"
+        "    declare @weaver_compare"
+    ) in test_script
+
+
+@weaver_test()
+def test_the_counts_are_the_comparisons_outputs(test_script):
+    assert "@missing = @missing_count output" in test_script
+    assert "@unexpected = @unexpected_count output" in test_script
+
+
+@weaver_test()
+def test_nothing_before_the_counts_filters_groups_or_differences_a_column(test_script):
+    """Fabric creates statistics on such a column at first read, at a fixed cost.
+
+    Ranks and the projection read the columns without creating any, so a small
+    side costs little however many columns it has. The authored setup is the
+    author's, so the claim starts after it.
+    """
+
+    generated = test_script.split("/*-- Post-processing --*/", 1)[1]
+    counted = generated.split("if @suppress_result_set = 0", 1)[0].lower()
+
+    assert "except" not in counted
+    assert "group by" not in counted
+    assert "join" not in counted
+    assert "having" not in counted
+    wheres = [line.strip() for line in counted.splitlines() if "where " in line]
+    assert wheres and all(
+        line.startswith("where object_id = object_id('tempdb..") for line in wheres
+    )
+
+
+@weaver_test()
+def test_the_symmetric_difference_is_built_only_when_something_was_found(test_script):
+    missing = (
+        "select * from #weaver_expected_Sales_OrdersReconcile\n"
+        "                except\n"
+        "                select * from #weaver_actual_Sales_OrdersReconcile"
+    )
+    unexpected = (
+        "select * from #weaver_actual_Sales_OrdersReconcile\n"
+        "                except\n"
+        "                select * from #weaver_expected_Sales_OrdersReconcile"
+    )
+    found = test_script.index("if @missing_count + @unexpected_count > 0")
+
+    assert found < test_script.index(missing)
+    assert found < test_script.index(unexpected)
+
+
+@weaver_test()
+def test_a_test_that_found_nothing_returns_the_empty_shape(test_script):
+    """The same columns as a failing Test's rows, read from no column."""
+
+    assert (
+        "select 'expected' as [_weaver_side], cast(0 as bigint) as [_weaver_sk], d.*\n"
+        "            from #weaver_expected_Sales_OrdersReconcile as d\n"
+        "            where 1 = 0;"
     ) in test_script
 
 
@@ -346,7 +409,7 @@ def test_the_diagnostics_sit_behind_the_flag():
 def test_suppression_does_not_gate_the_counts(test_script):
     """A suppressed run still reports; it just transfers no rows."""
 
-    counts = test_script.index("select @missing_count")
+    counts = test_script.index("@missing = @missing_count output")
     gate = test_script.index("if @suppress_result_set = 0")
 
     assert counts < gate
@@ -392,6 +455,29 @@ def test_a_repeating_key_throws(test_script):
     assert "throw 51022" in test_script
     assert "repeats on the expected side" in test_script
     assert "repeats on the actual side" in test_script
+
+
+@weaver_test()
+def test_a_key_repeats_where_a_rows_number_passes_its_rank(test_script):
+    assert "row_number() over (order by [OrderId]) as [_weaver_row]" in test_script
+    assert "rank() over (order by [OrderId]) as [_weaver_key]" in test_script
+    assert "@weaver_expected_repeated = max([_weaver_row] - [_weaver_key])" in (
+        test_script
+    )
+
+
+@weaver_test()
+def test_each_sides_key_is_judged_blank_before_repeated(test_script):
+    """The order a reader meets the errors in: expected first, blank first."""
+
+    order = [
+        test_script.index("is null or blank on the expected side"),
+        test_script.index("repeats on the expected side"),
+        test_script.index("is null or blank on the actual side"),
+        test_script.index("repeats on the actual side"),
+    ]
+
+    assert order == sorted(order)
 
 
 @weaver_test()

@@ -72,7 +72,7 @@ selection file:
 - Health findings now include an optional `detail` object carrying recorded
   `_.Log` errors (queried on demand only for failed, errored, blocked or
   rejected statuses), validation rule counts and `caused_by` ancestors. Health
-  JSON moves to `format_version` 3.
+  JSON stays at `format_version` 3.
 
 ### Warehouse key reconciliation and Mirror copies
 
@@ -89,7 +89,7 @@ selection file:
 ### Catalogue Dashboard
 
 - Performance gains the shared Workflow selector toolbar control, and hovering
-  a node on Orchestration highlights its upstream and downstream lineage.
+  a node on Orchestration lists what it reads and what reads it.
 - Each data section has a hidden size measure that sums row lengths without
   concatenating text past DAX's string limit, so oversized pages report cleanly
   instead of failing in Fabric.
@@ -136,7 +136,9 @@ The catalogue schema adds columns to `_.TableDictionary` and
 `_.FolderDictionary` and the `Cluster by` key type to `_.KeyDictionary`. The
 first Build with 0.12.0 upgrades those dictionary tables in place while keeping
 all rows, upgrades 0.11 Python signatures in place, and redeploys Warehouse load
-procedures and `_.[Reconcile keys]` without rebuilding existing Tables.
+procedures and `_.[Reconcile keys]` without rebuilding existing Tables. Build
+each Warehouse item with 0.12.0 before its next Load: a load procedure
+installed by an earlier version is refused until its item is built.
 
 Note that once load procedures redeploy and Environments are republished, the
 default `Reject percentage threshold` of `5` applies to Tables and Folders that

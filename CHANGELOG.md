@@ -130,6 +130,11 @@ selection file:
   count when more than ten objects exist, instead of printing every name.
 - Build dry-run labels and pruning reflect that deleting a OneLake shortcut or
   its parent folder removes only the shortcut and does not delete target data.
+- Warehouse Test procedures now check declared primary keys and compare expected
+  and actual sides using ranking instead of per-column predicates, grouping and
+  `EXCEPT` on passing runs, avoiding Fabric's per-column automatic statistics
+  overhead; `EXCEPT` runs only when discrepancies exist and diagnostic rows are
+  requested.
 
 ### Fixed
 
@@ -151,9 +156,11 @@ The catalogue schema adds columns to `_.TableDictionary` and
 `_.FolderDictionary` and the `Cluster by` key type to `_.KeyDictionary`. The
 first Build with 0.12.0 upgrades those dictionary tables in place while keeping
 all rows, upgrades 0.11 Python signatures in place, and redeploys Warehouse load
-procedures and `_.[Reconcile keys]` without rebuilding existing Tables. Build
-each Warehouse item with 0.12.0 before its next Load: a load procedure
-installed by an earlier version is refused until its item is built.
+procedures, `_.[Reconcile keys]`, and Warehouse Test and Assumption procedures
+without rebuilding existing Tables (redeployed validations start `Pending` until
+their next Test run). Build each Warehouse item with 0.12.0 before its next
+Load: a load procedure installed by an earlier version is refused until its item
+is built.
 
 Note that once load procedures redeploy and Environments are republished, the
 default `Reject percentage threshold` of `5` applies to Tables and Folders that

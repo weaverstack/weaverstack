@@ -985,6 +985,14 @@ folder ─→ runtime file                     object ─→ Warehouse procedure
 every physical success sink ─→ physical gate ─→ catalogue publication ─→ Registry
 ```
 
+A consumer's shortcuts come from the dependency graph, with two additions.
+Creating a SQL object resolves every name in its query: a Warehouse Table's
+build script runs the query for its shape, with or without a declared `Schema`.
+A `Dependencies` declaration replaces discovery, and it can name neither a
+physical shortcut nor a `_` surface view, so a SQL document requires each of
+those its query names, and the catalogue table behind the surface
+(`documents.document_requirements`).
+
 `··→` is `settle_after`: a refresh reflects whatever the mutations left. Fabric
 syncs each changed table in turn, about half a second apiece, so a refresh
 names the tables the plan reads through the endpoint, 25 to a request, and

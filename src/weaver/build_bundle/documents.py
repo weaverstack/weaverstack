@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from ..declaration.metadata import FOLDER, TABLE, VIEW
-from ..declaration.model import WeaverItemId
+from ..catalogue.builtin import BUILTIN_ITEM
+from ..declaration.metadata import FOLDER, PYTHON, TABLE, VIEW
+from ..declaration.model import WeaverDocumentId, WeaverItemId
 from .changes import FOLDER as FOLDER_KIND
 from .changes import TABLE as TABLE_KIND
 from .changes import VIEW as VIEW_KIND
@@ -168,15 +169,51 @@ def _item_build_stages(
 def document_requirements(repository, identity, *, target_id) -> tuple[str, ...]:
     """What must exist before ``identity`` is created in its target.
 
-    Its upstream objects, including shortcut destinations, its schema, and the
-    release of its own name when it is dropped for rebuild.
+    Its upstream objects, including shortcut destinations, the unmanaged
+    shortcuts its query names, its schema, and the release of its own name when
+    it is dropped for rebuild.
     """
 
     keys = [
         object_key(upstream)
         for upstream in repository.dependency_graph.upstream_of(str(identity))
     ]
+    keys.extend(_unmanaged_shortcut_requirements(repository, identity))
     if not identity.is_files:
         keys.append(schema_key(target_id, identity.object_id.schema))
     keys.append(dropped_key(identity))
-    return tuple(keys)
+    return tuple(dict.fromkeys(keys))
+
+
+def _unmanaged_shortcut_requirements(repository, identity) -> list[str]:
+    """The item's shortcuts a SQL document names that have no managed producer.
+
+    Creating a SQL object resolves every name in its query: a Warehouse Table's
+    build script runs the query for its shape, and a View is created over it. A
+    ``Dependencies`` declaration replaces discovery, and it can name neither a
+    physical shortcut nor the ``_`` surface, so those are required by name. Where
+    the catalogue shares the item's Warehouse, ``[_].[Bookmark]`` is the
+    catalogue table itself, which a Build can be creating.
+    """
+
+    source = repository.source_documents.get(identity)
+    if source is None or source.language == PYTHON:
+        return []
+    named = {
+        WeaverDocumentId(identity.item, reference.object_id)
+        for reference in source.discovered_references
+        if reference.object_id is not None
+    }
+    if not named:
+        return []
+    logical = {pair.destination: pair.source for pair in repository.logical_shortcuts}
+    keys = []
+    for declaration in repository.shortcuts:
+        destination = declaration.destination
+        if declaration.owner != identity.item or destination not in named:
+            continue
+        if not declaration.is_logical:
+            keys.append(object_key(destination))
+        elif logical[destination].item == BUILTIN_ITEM:
+            keys.extend((object_key(destination), object_key(logical[destination])))
+    return keys

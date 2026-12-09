@@ -429,6 +429,117 @@ def test_a_runtime_procedure_waits_for_the_catalogue_tables_behind_its_surface()
     assert object_key(WeaverDocumentId(BUILTIN_ITEM, ObjectId("_", "Bookmark"))) in keys
 
 
+def _table_reading(*relations: str, dependencies: str = "Dependencies: []\n") -> str:
+    """A Warehouse Table whose query reads ``relations``, each ``Schema.Object``."""
+
+    reads = "".join(
+        f"declare @rows_{index} int = (select count(*) from {relation});\n"
+        for index, relation in enumerate(relations)
+    )
+    return (
+        "/*\n"
+        "Table ID: Sales.Changed\n"
+        "Description: Rows changed since the last load.\n"
+        "Lineage: A source system.\n"
+        "Primary key: Id\n"
+        f"{dependencies}"
+        "*/\n"
+        f"{reads}"
+        "select cast(1 as varchar(20)) as Id;\n"
+    )
+
+
+def _reporting_plan(tmp_path, document: str):
+    """Build ``Warehouse/Reporting`` into an empty Warehouse with one more Table."""
+
+    root = _estate(tmp_path)
+    _write(root, "Warehouse/Reporting/Sales.Changed.sql", document)
+    _write(
+        root,
+        "Warehouse/Reporting/shortcuts.yml",
+        'physical:\n  "Warehouse/Reporting/Sales.External": '
+        '"Warehouse/Source/Sales.Customer"\n',
+    )
+    bundle = generate_item_build_bundle(
+        _repository(root),
+        bindings=ItemBindings((_binding("Warehouse/Reporting", "Reporting_Dev"),)),
+        output=Location(str(tmp_path / "bundle")),
+        store=FilesystemStore(),
+    )
+    return {action.id: action for _s, _b, action in bundle.plan.actions()}
+
+
+_SHORTCUTS = "shortcuts-Warehouse--Reporting"
+_CHANGED = "object-Warehouse--Reporting--Sales.Changed"
+
+
+@weaver_test()
+@pytest.mark.parametrize(
+    "relation",
+    ("[_].[Bookmark]", "[Sales].[External]"),
+    ids=("catalogue-surface", "physical-shortcut"),
+)
+def test_a_warehouse_table_waits_for_the_shortcut_views_its_query_names(
+    tmp_path, relation
+):
+    """A Table's build script runs its query, so every name in it must resolve.
+
+    ``Dependencies: []`` replaces discovery, and neither the ``_`` surface nor a
+    physical shortcut is a producer it could name.
+    """
+
+    actions = _reporting_plan(tmp_path, _table_reading(relation))
+
+    assert _SHORTCUTS in actions[_CHANGED].depends_on
+
+
+@weaver_test()
+def test_an_inferred_read_of_the_catalogue_surface_waits_for_it_too(tmp_path):
+    actions = _reporting_plan(
+        tmp_path, _table_reading("[_].[Bookmark]", dependencies="")
+    )
+
+    assert _SHORTCUTS in actions[_CHANGED].depends_on
+
+
+@weaver_test()
+def test_a_warehouse_table_naming_no_shortcut_does_not_wait_for_them(tmp_path):
+    actions = _reporting_plan(tmp_path, _table_reading())
+
+    assert _SHORTCUTS in actions
+    assert _SHORTCUTS not in actions[_CHANGED].depends_on
+    assert (
+        _SHORTCUTS
+        not in actions["object-Warehouse--Reporting--Sales.Customer"].depends_on
+    )
+
+
+@weaver_test()
+def test_a_document_waits_for_the_catalogue_table_behind_the_surface_it_names(
+    tmp_path,
+):
+    """Where the catalogue shares the Warehouse, ``[_].[Bookmark]`` is its table."""
+
+    from weaver.build_bundle.dependencies import object_key
+    from weaver.build_bundle.documents import document_requirements
+    from weaver.catalogue.builtin import BUILTIN_ITEM
+    from weaver.declaration.metadata import ObjectId
+    from weaver.declaration.model import WeaverDocumentId
+
+    root = _estate(tmp_path)
+    _write(
+        root, "Warehouse/Reporting/Sales.Changed.sql", _table_reading("[_].[Bookmark]")
+    )
+    identity = WeaverDocumentId.parse("Warehouse/Reporting/Sales.Changed")
+
+    keys = document_requirements(_repository(root), identity, target_id="reporting")
+
+    bookmark = ObjectId("_", "Bookmark")
+    assert object_key(WeaverDocumentId(identity.item, bookmark)) in keys
+    assert object_key(WeaverDocumentId(BUILTIN_ITEM, bookmark)) in keys
+    assert not any("KeyDictionary" in key for key in keys)
+
+
 @weaver_test()
 def test_a_physical_shortcut_can_feed_a_logical_warehouse_shortcut(tmp_path):
     root = _estate(tmp_path)

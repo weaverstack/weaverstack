@@ -116,9 +116,16 @@ def _assumption_body(document: SesDocument, body: str) -> str:
 
 
 def _test_body(document: SesDocument, body: str) -> str:
-    """Materialise both sides before computing either difference.
+    """Materialise both sides, then compare them without reading a column first.
 
-    Both ``EXCEPT`` operations therefore compare the same snapshots.
+    Both comparisons read the same snapshots. Fabric creates statistics for a
+    column the first time a predicate, grouping or set operation reads it,
+    about 0.4 s a column a side however few rows the side holds, so the checks
+    rank each side instead: a sort that only orders and numbers its rows
+    creates none. Ranks compare as ``group by`` and ``except`` do, with the
+    columns' own collations and nulls equal, so the counts are the ones
+    ``except`` would give. ``except`` builds the discrepancy rows only when
+    there are some and the caller asked for them.
     """
 
     qualified = document.qualified
@@ -140,17 +147,63 @@ def _test_body(document: SesDocument, body: str) -> str:
         sections.append(_key_guard(actual, ACTUAL, document, qualified))
     sections.extend(
         [
-            _difference(missing, expected, actual),
-            _difference(unexpected, actual, expected),
-            (
-                f"select @missing_count = count(*) from {missing};\n"
-                f"select @unexpected_count = count(*) from {unexpected};"
-            ),
-            _diagnostics(document, missing, unexpected, qualified),
+            _counts(expected, actual),
+            _diagnostics(document, expected, actual, missing, unexpected, qualified),
             "\n".join(_drop(table) for table in tables),
         ]
     )
     return "\n\n".join(section for section in sections if section)
+
+
+def _counts(expected: str, actual: str) -> str:
+    """Count the distinct rows each side holds that the other does not.
+
+    Both sides are ranked together over every column, actual before expected
+    within equal rows. ``_weaver_value`` numbers a distinct row,
+    ``_weaver_sided`` that row on one side, and ``_weaver_row`` each row. An
+    expected row is the first of its value on its side where ``_weaver_row``
+    equals ``_weaver_sided``, and has no actual counterpart where
+    ``_weaver_sided`` also equals ``_weaver_value``. An actual row is the first
+    of its value where ``_weaver_row`` equals ``_weaver_value``. The columns
+    are the expected side's, read when the procedure runs, because a Test
+    declares none.
+    """
+
+    order = "' + @weaver_columns + N'"
+    sided = f"{order}, [_weaver_side]"
+    statement = (
+        "select @missing = count_big(case when [_weaver_side] = 1 "
+        "and [_weaver_row] = [_weaver_sided] "
+        "and [_weaver_sided] = [_weaver_value] then 1 end)\n"
+        "     , @unexpected = count_big(case when [_weaver_side] = 0 "
+        "and [_weaver_row] = [_weaver_value] then 1 end)\n"
+        "                   - count_big(case when [_weaver_side] = 1 "
+        "and [_weaver_row] = [_weaver_sided] "
+        "and [_weaver_sided] > [_weaver_value] then 1 end)\n"
+        "from (\n"
+        "    select [_weaver_side]\n"
+        f"         , rank() over (order by {order}) as [_weaver_value]\n"
+        f"         , rank() over (order by {sided}) as [_weaver_sided]\n"
+        f"         , row_number() over (order by {sided}) as [_weaver_row]\n"
+        "    from (\n"
+        f"        select 1 as [_weaver_side], * from {expected}\n"
+        "        union all\n"
+        f"        select 0, * from {actual}\n"
+        "    ) as weaver_sides\n"
+        ") as weaver_ranked;"
+    )
+    return (
+        "declare @weaver_columns nvarchar(max) = (\n"
+        "    select string_agg(cast(quotename(name) as nvarchar(max)), N', ')\n"
+        "        within group (order by column_id)\n"
+        "    from tempdb.sys.columns\n"
+        f"    where object_id = object_id('tempdb..{expected}'));\n"
+        f"declare @weaver_compare nvarchar(max) = N'{statement}';\n"
+        "exec sp_executesql @weaver_compare\n"
+        "  , N'@missing bigint output, @unexpected bigint output'\n"
+        "  , @missing = @missing_count output\n"
+        "  , @unexpected = @unexpected_count output;"
+    )
 
 
 def _difference(into: str, left: str, right: str) -> str:
@@ -166,13 +219,46 @@ def _difference(into: str, left: str, right: str) -> str:
 
 
 def _diagnostics(
-    document: SesDocument, missing: str, unexpected: str, qualified: str
+    document: SesDocument,
+    expected: str,
+    actual: str,
+    missing: str,
+    unexpected: str,
+    qualified: str,
 ) -> str:
-    """Render discrepancy rows only when the caller has not suppressed them."""
+    """Return discrepancy rows only when the caller has not suppressed them.
+
+    A Test that found nothing returns the empty set of the same shape, read
+    from no column.
+    """
 
     if document.primary_key:
-        return _correlated_diagnostics(document, missing, unexpected, qualified)
-    return _unpaired_diagnostics(missing, unexpected)
+        rows = _correlated_diagnostics(document, missing, unexpected, qualified)
+    else:
+        rows = _unpaired_diagnostics(missing, unexpected)
+    found = "\n\n".join(
+        [
+            _difference(missing, expected, actual),
+            _difference(unexpected, actual, expected),
+            rows,
+        ]
+    )
+    return (
+        f"if @{SUPPRESS_PARAMETER} = 0\n"
+        "begin\n"
+        "    if @missing_count + @unexpected_count > 0\n"
+        "    begin\n"
+        f"{_indent(found, 8)}\n"
+        "    end\n"
+        "    else\n"
+        "    begin\n"
+        f"        select '{EXPECTED}' as {_quote(SIDE_COLUMN)}, "
+        f"cast(0 as bigint) as {_quote(SK_COLUMN)}, d.*\n"
+        f"        from {expected} as d\n"
+        "        where 1 = 0;\n"
+        "    end;\n"
+        "end;"
+    )
 
 
 def _correlated_diagnostics(
@@ -190,28 +276,23 @@ def _correlated_diagnostics(
         f"k.{_quote(column)} = d.{_quote(column)}" for column in document.primary_key
     )
     return (
-        f"if @{SUPPRESS_PARAMETER} = 0\n"
-        "begin\n"
-        f"    {_drop(keys)}\n"
-        f"    select {key_columns}\n"
-        f"         , dense_rank() over (order by {key_columns}) "
-        f"as {_quote(SK_COLUMN)}\n"
-        f"    into {keys}\n"
-        "    from (\n"
-        f"        select {key_columns} from {missing}\n"
-        "        union\n"
-        f"        select {key_columns} from {unexpected}\n"
-        "    ) as weaver_key_values;\n"
+        f"{_drop(keys)}\n"
+        f"select {key_columns}\n"
+        f"     , dense_rank() over (order by {key_columns}) as {_quote(SK_COLUMN)}\n"
+        f"into {keys}\n"
+        "from (\n"
+        f"    select {key_columns} from {missing}\n"
+        "    union\n"
+        f"    select {key_columns} from {unexpected}\n"
+        ") as weaver_key_values;\n"
         "\n"
-        f"    select '{EXPECTED}' as {_quote(SIDE_COLUMN)}, "
-        f"k.{_quote(SK_COLUMN)}, d.*\n"
-        f"    from {missing} as d join {keys} as k on {join}\n"
-        "    union all\n"
-        f"    select '{ACTUAL}', k.{_quote(SK_COLUMN)}, d.*\n"
-        f"    from {unexpected} as d join {keys} as k on {join};\n"
+        f"select '{EXPECTED}' as {_quote(SIDE_COLUMN)}, k.{_quote(SK_COLUMN)}, d.*\n"
+        f"from {missing} as d join {keys} as k on {join}\n"
+        "union all\n"
+        f"select '{ACTUAL}', k.{_quote(SK_COLUMN)}, d.*\n"
+        f"from {unexpected} as d join {keys} as k on {join};\n"
         "\n"
-        f"    {_drop(keys)}\n"
-        "end;"
+        f"{_drop(keys)}"
     )
 
 
@@ -223,15 +304,12 @@ def _unpaired_diagnostics(missing: str, unexpected: str) -> str:
 
     numbered = "row_number() over (order by (select null))"
     return (
-        f"if @{SUPPRESS_PARAMETER} = 0\n"
-        "begin\n"
-        f"    select '{EXPECTED}' as {_quote(SIDE_COLUMN)}, "
+        f"select '{EXPECTED}' as {_quote(SIDE_COLUMN)}, "
         f"{numbered} as {_quote(SK_COLUMN)}, d.*\n"
-        f"    from {missing} as d\n"
-        "    union all\n"
-        f"    select '{ACTUAL}', @missing_count + {numbered}, d.*\n"
-        f"    from {unexpected} as d;\n"
-        "end;"
+        f"from {missing} as d\n"
+        "union all\n"
+        f"select '{ACTUAL}', @missing_count + {numbered}, d.*\n"
+        f"from {unexpected} as d;"
     )
 
 
@@ -260,23 +338,38 @@ def _shape_guard(expected: str, actual: str, qualified: str) -> str:
 
 
 def _key_guard(table: str, side: str, document: SesDocument, qualified: str) -> str:
-    """Reject blank, null or duplicate keys that cannot correlate rows."""
+    """Reject blank, null or duplicate keys that cannot correlate rows.
+
+    One pass over the side: a key repeats where a row's number passes its
+    rank, which compares the key columns as ``group by`` would.
+    """
 
     columns = document.primary_key
     blank = " or ".join(
         f"nullif(ltrim(rtrim(cast({_quote(column)} as nvarchar(max)))), '') is null"
         for column in columns
     )
-    grouped = ", ".join(_quote(column) for column in columns)
+    ordered = ", ".join(_quote(column) for column in columns)
     named = ", ".join(columns)
+    found = f"@weaver_{side}_blank"
+    repeated = f"@weaver_{side}_repeated"
     return (
-        f"if exists (select 1 from {table} where {blank})\n"
+        f"declare {found} int, {repeated} bigint;\n"
+        f"select {found} = max([_weaver_blank])\n"
+        f"     , {repeated} = max([_weaver_row] - [_weaver_key])\n"
+        "from (\n"
+        f"    select case when {blank} then 1 else 0 end as [_weaver_blank]\n"
+        f"         , row_number() over (order by {ordered}) as [_weaver_row]\n"
+        f"         , rank() over (order by {ordered}) as [_weaver_key]\n"
+        f"    from {table}\n"
+        ") as weaver_keys;\n"
+        f"if {found} = 1\n"
         "begin\n"
         f"    throw 51021, N'{_escape(qualified)}: the declared Primary key "
         f"({_escape(named)}) is null or blank on the {side} side, so it cannot "
         "identify a row', 1;\n"
         "end;\n"
-        f"if exists (select 1 from {table} group by {grouped} having count(*) > 1)\n"
+        f"if {repeated} > 0\n"
         "begin\n"
         f"    throw 51022, N'{_escape(qualified)}: the declared Primary key "
         f"({_escape(named)}) repeats on the {side} side, so it cannot correlate "

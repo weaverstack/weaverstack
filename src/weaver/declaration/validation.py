@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 # Each generator version is an independent signature salt. Increment it whenever
 # that generator's output changes so incremental builds replace existing output.
 SPARK_VALIDATION_VERSION = 1
-TSQL_VALIDATION_VERSION = 1
+TSQL_VALIDATION_VERSION = 2
 
 SPARK_VALIDATION_EXTENSION = ".py"
 TSQL_VALIDATION_EXTENSION = ".sql"

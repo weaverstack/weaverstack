@@ -1146,6 +1146,12 @@ and lanes, and every invocation leaves Workspace settings unchanged.
 
 A test run schedules the same way: Warehouse validations take Warehouse lanes
 and Lakehouse validations take Spark lanes. A finding never stops the rest.
+Validations are independent, so a client divides a test run with Spark work
+(`FabricRun.divide`): it starts Spark, runs and records the Warehouse and DAX
+validations itself meanwhile, then sends only the Lakehouse ones, under the
+same workflow. Recording before sending keeps the two parts from writing the
+catalogue at once. A source test run divides the same way. A load does not,
+because its Warehouse nodes wait on the Lakehouse loads they read.
 
 Fabric runs every load or test with Spark work, because a Livy session runs its
 statements one at a time and so cannot run nodes side by side for a client.

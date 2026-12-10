@@ -135,6 +135,12 @@ selection file:
   `EXCEPT` on passing runs, avoiding Fabric's per-column automatic statistics
   overhead; `EXCEPT` runs only when discrepancies exist and diagnostic rows are
   requested.
+- `weaver test` from a desktop no longer holds Warehouse and DAX validations
+  until Spark starts. It starts Spark in the background, runs and records those
+  validations itself meanwhile, then sends only the Lakehouse validations, and
+  DAX Tests whose Expected source is a Lakehouse, to Fabric, under one workflow
+  and in one report. Catalogue, multi-catalogue and source test runs all work
+  this way.
 
 ### Fixed
 

@@ -282,6 +282,9 @@ def test_ready_archive_bootstrap_keeps_the_live_interpreter(
 
     from test_mutation_archive_install import build_plan_fixture
 
+    # read_receipt imports the report decoder lazily; load it before the module
+    # snapshot below, so the assertion compares only what the bootstrap did.
+    import weaver.sessions.mutation_report  # noqa: F401
     from weaver.sessions import archive_runtime
     from weaver.sessions.install_archive import (
         bootstrap_source,

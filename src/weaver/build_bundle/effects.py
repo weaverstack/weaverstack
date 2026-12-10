@@ -26,12 +26,23 @@ DATA_LOST = "data lost"
 SHORTCUT_ONLY = f"shortcut only; {SOURCE_KEPT}"
 DEFINITION_ONLY = "definition only"
 SCHEMA_WITH_TABLES = "with the tables in it, data lost"
+#: A schema holding table shortcuts and owned tables. Each table is listed with
+#: what it loses.
+SCHEMA_WITH_SOME_SHORTCUTS = (
+    "with the tables in it; data lost in the tables that are not shortcuts"
+)
 SCHEMA_WITH_VIEWS = "with the views in it"
 AREA_WITH_FOLDERS = "with every folder in it, data lost"
+#: A schema or Files schema whose tables or Folders are all shortcuts: removing
+#: it removes only them, and their sources keep the data.
+WITH_SHORTCUTS = f"with the shortcuts in it; {SOURCE_KEPT}"
+#: A Files schema holding shortcuts and owned folders. Each folder is listed
+#: with what it loses.
+AREA_WITH_SOME_SHORTCUTS = (
+    "with every folder in it; data lost in the folders that are not shortcuts"
+)
 LAST_REJECTS = "the last load's rejects"
 LAST_STAGING = "the last load's staging"
-#: A ``no_impact`` instruction kept the object as installed.
-HELD = "kept as installed; impact stops here"
 
 #: What a load leaves beside its object, by suffix: Build reconciles it away.
 LOAD_LEFTOVERS = {"_reject": LAST_REJECTS, "_staging": LAST_STAGING}

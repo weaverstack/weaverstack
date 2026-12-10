@@ -90,10 +90,11 @@ fails preflight for missing targets. No execution Environment is required.
 Bundle-only writes an executable local bundle. A dry-run preview is immutable;
 its temporary local bundle is removed before return. CLI `--json` writes the
 preview mapping to stdout. The dry-run text is what the planner decided: where it
-classifies an authored object, and where prune removes one, it emits a
-`PlannedEffect` (`weaver.build_bundle.effects`), and `weaver.build_bundle.preview`
-only groups them into the shared frame of `weaver.dry_run`. Runtime artefacts and
-the catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
+classifies an authored object, where prune removes one, and where a kept
+Table's next load will cluster it, it emits a `PlannedEffect`
+(`weaver.build_bundle.effects`), and `weaver.build_bundle.preview` only groups
+them into the shared frame of `weaver.dry_run`. Runtime artefacts and the
+catalogue emit none. Every command's result follows `weaver.dry_run.DryRunText`:
 a dry run's `summary()` and `str()` are its plan, and an executed result's are its
 `repr`.
 Canonical planning records the observed physical types, deferred SQL table shape
@@ -597,59 +598,317 @@ suite deleted files through the store directly and looked like it was testing
 
 ## Build selection
 
-`weaver.build_bundle.incremental.select_build` decides what a Build drops,
-rebuilds, refreshes and keeps. Its roots are changed objects, stale readers,
-installed objects `rebuild` names and the selected semantic models. Impact
-walks each root's descendants (`Graph.descendants(stop=...)`), nearest root
-first, so each impacted object records the root it came from
-(`Impact.origins`), which the dry run gives as its reason
-(`BuildSelection.cause`).
+`weaver.build_bundle.selection.select_build` decides what a Build drops,
+rebuilds, keeps and copies in. It works to the definitions and rules below,
+and everything else in this section derives from them. Where code, a test or
+a docstring disagrees, the rules win.
 
-Impact passes through no `no_impact` object and no kept Prohibit rebuild
-object. A `no_impact` object impact reaches is held: its Registry row,
-certification, Bookmark and LoadStatus stay as they are. One that is itself
-changed or requested is rebuilt and impacts nothing. A cut stops the path
-through it only; another path still reaches what lies beyond. A Prohibit
-rebuild object impact reaches is kept and passes nothing on, since what reads
-it still reads what it read. `rebuild` is the one override, and the CLI and
-`weaver.build(confirm=...)` ask before it drops one; a dry run never asks. A
-borrowed mirror is materialised, not overridden, so it asks nothing. A pointer
-impact reaches is refreshed in place; one that a cut holds, or that stands
-directly on a cut object that is rebuilt, is refreshed too, so it reads the
-rebuilt object while impact stops.
+**Definitions.**
+
+- An **object** has a definition (its file), data (rows or files) and
+  properties (its Registry row and signature, descriptions and catalogue
+  entries, load artefacts: procedures, modules, validations; and a Table's
+  clustering). A View and a shortcut store no data: their definition is all
+  they are.
+- A **dependency** is a statement in a definition that a change in one
+  object's data must propagate to another's.
+- A **load** populates an object's data from its sources under its current
+  definition. An object that needs loading is Pending.
+- A **rebuild** resets an object's data to empty, so that a future load
+  populates it under the latest definition. It implies data loss.
+- **Prohibit rebuild** is a property of an object: its data is never reset
+  unless `rebuild` names it.
+- A **mirror** is an object in a development workspace that points, by
+  shortcut or View, to another environment's copy of its data (`_.Mirror`).
+- To **materialise** a mirror is to bring it into the workspace identically to
+  its source, data and properties alike: a copy, not a load.
+- The **impact record** is the Registry `build_datetime`, where a Build records
+  that an object was impacted. Publication writes it only when it inserts a
+  row (`catalogue.render`); a kept object's is set before any work (below). It
+  is read only to carry change downstream: across items through shortcuts
+  (`stale_through_shortcuts`) and in load health.
+
+**Rules.**
+
+- **R1.** Changing data changes properties. Properties can change without
+  changing data.
+- **R2.** After every Build, every object's properties match its declared
+  definition.
+- **R3.** A change to X's definition impacts X and all its descendants. Each
+  impacted object is rebuilt, and so set to load.
+- **R3a.** Impact is durable. It is recorded, and the record reaches
+  descendants in other items and in later Builds. It is recorded only when R3
+  applies.
+- **R4.** Development is as close to production as possible, load simulation
+  included. A mirror is treated as production treats the same object: what
+  production keeps, the Build copies in (materialises); what production drops
+  and reloads, the Build builds fresh, with no copy.
+- **R5.** An impacted Prohibit rebuild object is not reset. It is set to load,
+  and its rows, history and Bookmark are kept. Its descendants are impacted,
+  and its impact is recorded.
+- **R6.** Weaver never infers what kind of edit was made: a description, a
+  column or a load change are alike to it, a changed signature. Outcomes
+  depend only on the directives, Prohibit rebuild and the dependency graph.
+  Whoever keeps an object's data, or says its change goes no further, carries
+  the risk that the edit needed a data change, which surfaces at column
+  inference or at load. Refusals compare only something declared.
+- **R7.** A Table's `Cluster by` header is a property, and no part of its
+  definition. It changes no row and no query result, and the engine applies
+  it to a table as it stands, so it is outside every signature
+  (`declaration.source.signed_hash`): a document that differs only in it is
+  not changed, R3 does not apply, and no directive bears on it. R2 still
+  holds. Build creates a Table clustered as declared and publishes the header
+  as the Table's `Cluster by` row in `_.KeyDictionary`; it changes no
+  existing table's clustering. The Table's next load does (Key
+  reconciliation at load). This infers nothing, so R6 stands: a clustering
+  change cannot need a data change. `Cluster by` is the only such header.
+  Descriptions, notes and every other header stay definition, and the
+  mechanism is not to be widened to them.
+
+**Two questions, three directives.** Each directive answers one question
+about an object X.
+
+1. *What happens to X itself: is its data reset?* By default an impacted X is
+   rebuilt. **`rebuild`** forces a reset, even if X is unchanged, overriding
+   Prohibit rebuild; the CLI and `weaver.build(confirm=...)` ask first where
+   that loses data (a Table or Folder, a mirror included), and a dry run never
+   asks. **Keep** is **`no_rebuild`** (a directive, for this Build) or the
+   Prohibit rebuild property (on the document): X is altered with its data
+   kept and set to load. `rebuild` and `no_rebuild` on one object are refused
+   before any work (`BuildDirectives`).
+2. *Does X's change go further: are its descendants impacted?* By default
+   yes. **`no_impact`**: no. The build date follows this question only: it
+   moves when X's change goes further, and is kept when it does not.
+   `no_impact` is ignored when an ancestor's change reaches X.
+
+**The decision.** `determine_impact` walks once. An installed object is
+changed when its Registry signature differs from its document, or when it runs
+a `lib/` helper that changed. The roots are changed objects and installed
+objects `rebuild` names, less those `no_impact` names, plus stale readers and
+the selected semantic models. Every installed, selected descendant of a root is
+impacted, nearest root first, so each records the root it came from
+(`Impact.origins`), which the dry run gives as its reason
+(`BuildSelection.cause`). Nothing in between stops impact. A changed or
+requested object no impact reaches and `no_impact` names is set aside
+(`Impact.set_aside`): that answers question 2, and its date is kept.
+
+`outcome` then answers question 1 for each touched object, once, by the truth
+table below. Whether keeping it keeps data is judged by what is installed: a
+Table or Folder holding its own rows, or a mirror. `select_build` only groups
+the results, which everything downstream reads (`BuildSelection`:
+`kept`, `materialised`, `kept_data`, `overridden`, `deregistered`, and
+the two date records below, `dated_before_work` and `date_kept_on_insert`). `tests/test_build_directive_spec_primitive.py` is the same
+table, row for row.
+
+*1. X's own definition changed, and no other change reaches it.*
+
+| `rebuild` | keep | `no_impact` | X | Readers | X's date |
+|:-:|:-:|:-:|---|---|---|
+| – | – | – | rebuilt | impacted | moves |
+| – | ✓ | – | altered, data kept, set to load | impacted | moves |
+| – | – | ✓ | rebuilt | not impacted | kept |
+| – | ✓ | ✓ | altered, data kept, set to load | not impacted | kept |
+| ✓ | – | – | rebuilt | impacted | moves |
+| ✓ | – | ✓ | rebuilt | not impacted | kept |
+| ✓ | ✓ (property) | either | rebuilt, asks first | as `no_impact` says | as `no_impact` says |
+| ✓ | ✓ (`no_rebuild`) | either | refused: contradiction | | |
+
+The fourth row is the ilovegov deploy.
+
+*2. X unchanged, and nothing reaches it.* Named in nothing, `no_rebuild` or
+`no_impact`, it is untouched. Named in `rebuild`, it is as in table 1, as
+though it had changed.
+
+*3. X reached by an ancestor's change that goes further.* `no_impact` on X is
+ignored, whether or not X's own definition also changed.
+
+| `rebuild` | keep | X | Readers | X's date |
+|:-:|:-:|---|---|---|
+| – | – | rebuilt | impacted | moves |
+| – | ✓ | altered, data kept, set to load | impacted | moves |
+| ✓ | property or – | rebuilt (asks first if property) | impacted | moves |
+| ✓ | `no_rebuild` | refused | | |
+
+*4. By kind.*
+
+| Kind | Rebuilt | Altered, data kept |
+|---|---|---|
+| Table, Folder | dropped and created empty, Pending with the Bookmark reset, filled by the next load | rows, files, Delta history and Bookmark kept; never dropped or created; procedures, modules, validations, Registry row and descriptions move; Pending (`kept`) |
+| View, shortcut, `lib/` helper | recreated or repointed with the new definition; a reached pointer is refreshed over its address | the same as rebuilt: nothing to keep |
+| Mirror (dev) | built fresh, with no copy | copied in from the source workspace (Delta copy, Folder copy or CTAS), then as a kept Table (`materialised`) |
+| New object | built normally; the directives have nothing to act on | |
+
+A mirror follows production (R4): what production keeps, dev copies in and
+sets to load, with or without `no_impact`; what production resets, dev builds
+fresh. A mirror copied in or built fresh stops being borrowed
+(`deregistered`). Below an object whose change goes no further nothing is
+reached, so an unchanged View or shortcut there is not recreated.
+
+*5. `Cluster by` (R7).* Build plans no action on an installed Table for its
+clustering, and where nothing else differs the plan is the one the same
+documents make without the header, apart from the catalogue write. What is
+published is the header's value (`WeaverDocument.cluster_by`) wherever the
+document says anything (`records_cluster_by`): the columns it states, none
+where it is empty, and with no header the delete datetime of a Table that
+declares `Track changes: true`. So a tracked Table is created clustered by
+its default, a header removed from it publishes the default, and an emptied
+one publishes no column.
+`tests/test_cluster_by_property_cycle.py` is this table, row for row.
+
+| Table | What Build does about `Cluster by` |
+|---|---|
+| New or rebuilt (tables 1 to 3) | created clustered as declared, and publication writes its row |
+| Installed, and only its header differs | publication writes the row, and nothing else: not dropped, altered, decertified or set to load, and its readers are not impacted. The dry run says what its next load will do |
+| Altered with its data kept for another change | altered as table 4 says; publication writes the row |
+| Header deleted | the row is removed, which says nothing about the table: its clustering stays. An empty `Cluster by:` is the row that removes it |
+| Borrowed mirror | no action: it holds no data. Publication writes its row from the development document, like its `Primary key` row |
+| Warehouse mirror copied in | the CTAS is clustered as the catalogue's row says when the Build is planned (`copy_clustering`), which is the source's until a Build publishes the document's |
+| Lakehouse mirror copied in | the copy takes its source's definition, clustering included |
+
+Publication always writes the document's row; a superseded row goes with it,
+since `_.KeyDictionary` is keyed by column set too. The dry run says, for a
+kept Table whose row will change, what it will be clustered by at its next
+load, that its content is kept, and on a Warehouse that the table is copied
+then (`build_bundle.clustering.clustering_effects`).
+
+*6. `Track changes` switched on.* A Table altered with its data kept whose
+document now declares `Track changes: true`, and whose `_.TableDictionary`
+row does not record it, starts tracking changes with the rows it holds
+(`in_place.switched_on`): every row of an untracked Table is already a
+current row. `tests/test_track_changes_kept_table_cycle.py` is this table,
+row for row.
+
+| Table | What Build does about `Track changes` |
+|---|---|
+| Kept Table, switched on | altered as table 4 says, and nothing physical for the switch on either engine. Publication moves its `Primary key` row in `_.KeyDictionary` to the tracked key |
+| Either, with no `Cluster by` header | its `Cluster by` row is published on its delete datetime, by table 5. A stated or an empty header publishes its own value |
+| Borrowed mirror, kept and switched on | copied in as table 4 says, keyed and clustered as the catalogue said when the Build was planned; its rows are published as above |
+| Kept Table, switched off | refused before any work |
+| Not kept, switched either way | rebuilt as its document declares (tables 1 to 3) |
+| Recorded `Track changes` agrees | nothing planned |
+
+Build has no action for the switch. The Table's first tracked load makes the
+table match its rows before it reads or writes (Key reconciliation at load):
+a Warehouse table takes the tracked key, in the swap that clusters it where
+its clustering differs too, and a Lakehouse Table is clustered. A key that
+cannot be added fails that load, which writes nothing; a clustering that
+cannot be applied is reported and the load goes on. The dry run says the
+Table starts tracking changes with its content kept, and names the key a
+Warehouse table takes at its next load (`tracking_effects`).
+
+**What a Build records, and when.** A Build records its decisions in its first
+catalogue step, before any physical work, so a failed Build cannot lose them.
+
+- *Question 1.* Only what the Build drops loses its Registry row there; it is
+  certified again when publication inserts its row. What the Build keeps is
+  never dropped, so it stays certified, and publication moves its row to its
+  document at the end. A kept object whose own definition changed keeps its
+  old signature through a failed Build, so a retry with the same directives
+  redoes it.
+- *Question 2.* A kept object whose change goes further takes this Build's
+  date in that first step (`dated_before_work`), so its readers in other items
+  see it through their shortcuts. A kept object under `no_impact` keeps its
+  date untouched. A dropped object gets its date when publication inserts its
+  row: this Build's, or under `no_impact` its previous one
+  (`date_kept_on_insert`), as a catalogue fork copies a row.
+- *Accepted.* A dropped `no_impact` object whose Build fails after the drop
+  loses its kept date, and a kept object with no Registry row has none to
+  keep: either gets a new date, which errs towards rebuilding more. A failed
+  Build is reported by its own error.
+
+**Refusals, before any work, nothing changed.**
+
+- `rebuild` and `no_rebuild` on the same object.
+- An object altered with its data kept whose document changed, when its
+  **declared** shape changes: a Table's primary key, Not null list, identity
+  column or `Track changes`, from `_.TableDictionary` while planning
+  (`refuse_shape_changes`);
+  its declared Delta columns, order, types and protocol minima,
+  or its Warehouse `sys.columns` against its declared columns, in a check
+  every other action waits on (`verify_stage`, `VERIFIED`). For a mirror the
+  check reads its source, the copy that would be brought in. A shape Weaver
+  has no record of, and a shape a query infers, are not checked (R6), nor is
+  partitioning, which a document cannot declare. `Track changes` is refused
+  switched off only: a tracked Table's kept data holds ended rows, which an
+  untracked load would compare with. Switched on, it is applied to the kept
+  data (table 6).
+- An object altered with its data kept whose document no longer declares a
+  Table or Folder, such as a Table redeclared as a View: it is installed as
+  one, so use `rebuild` (`refuse_shape_changes`). A mirror is what its
+  Registry row, copied from the source workspace, records, so it meets the
+  check production would; with no row, it is what its document declares
+  (`materialisable`). So a Prohibit rebuild mirror with no row is
+  copied in, never built fresh without asking. A missing Registry row is not
+  refused. A mirror whose shortcut is gone, as a failed Build can leave it, is
+  still a mirror, not new: its row went with the shortcut, so it is one of
+  these.
+
+A plan that drops the data of an object it keeps fails before any work
+(`refuse_data_loss`): a defect in Weaver, never a plan to carry out.
+
+The catalogue's own tables are kept too, and a newer Weaver's document changes
+their shape. The tables only a Build writes (`DICTIONARY_TABLES`) hold rows
+projected from definitions, for every installation, so their check repairs a
+difference where a user's Table is refused
+(`in_place.warehouse_shape_check(reshape=True)`): one transaction copies the
+columns both shapes hold into the declared table, swaps the names, drops the
+old table and adds the key constraint. A matching table is left alone. The
+check waits for every check that only compares, so a Build one of them refuses
+changes nothing. Until it runs, `read_catalogue_state` reads a nullable column
+the catalogue lacks as null. Columns are matched by name: one the document no
+longer declares goes with the old table, and a renamed one is a new column,
+null in each item's rows until that item is next built. `_.Registry`, `_.Installation` and the
+runtime tables are compared and never copied: the first two record what is
+installed, and a load or test may be writing the others. A column for one of
+them is its own step in `upgrade-catalogue`, as `_.Installation`'s identity
+columns are, and a table that step replaces is not checked
+(`replaced_by_upgrade`): the check would refuse the shape the step upgrades.
+The planning comparison of key and Not null list is for a user's Table and
+skips the reshaped tables. The copy replaces the table's OneLake folder, which OneLake
+publishes again some 27 s later. A `select *` view over the table reads by
+position until it is rewritten; the Build that reshapes a table rewrites the
+`_` views of the Warehouses it builds, and no later Build does.
 
 A Python document signs its own file only; a `lib/` helper is a runtime
 artefact signed by its own bytes, and no graph node. What a helper changes is
 the code its importers run, so a helper whose Registry row differs from its
-bytes, that has none, that `rebuild` names or that was removed makes every
-installed object running it a root, as though its own file had changed
+bytes, that has none, that `rebuild` names or that was removed changes every
+installed object running it, as though its own file had changed
 (`helper_reach`). Imports are read statically from every file of the item
 (`WeaverRepository.helper_imports`, which the 0.11 signature upgrade reads
 too), followed through other helpers, cycles included. A Python validation
 running a changed helper has its module redeployed, which sets its TestStatus
 Pending. The importer records the helper as its origin, and the dry run says
-`imports lib/dates.py, which changed`. A helper in `no_impact` is still
-deployed, and stops the import paths through it: an object every path reaches
-it by crosses that cut is held, and one reached another way, or changed
-itself, is rebuilt. An importer in `no_impact` is rebuilt, like a changed
-object, and impacts nothing.
+`imports lib/dates.py, which changed`. A helper `no_impact` names stores
+nothing: it is still deployed, keeping its build date, and changes none of its
+importers; a path through it from another changed helper still does.
 
-Freshness (`stale_through_shortcuts`) compares a pointer with its readers in
-other items only. A reader in the pointer's own item dated before it was kept
-deliberately, because a Build that refreshes a pointer either rebuilds every
-reader in its item that impact reaches or publishes nothing; the walk stops
-there, so what reads the pointer only through a kept reader stays kept too.
-Behind `Warehouse/_weaver` every reader is compared, because the pointer's age
-is all there is.
+Freshness (`stale_through_shortcuts`) makes a pointer older than its source,
+and a reader older than its pointer, a root. A pointer repointed under
+`no_impact` at a source dated after it is such a root, so its readers are
+impacted. Behind `Warehouse/_weaver` the source comparison is skipped,
+because a fork records its own time.
 
-`rebuild` and `no_impact` match `Schema.Object` names in the selected items as
+`rebuild`, `no_rebuild` and `no_impact` match `Schema.Object` names in the
+selected items as
 Load `--name` does (`weaver.selection.matching_objects`), and a helper by its
 path in its item, `lib/dates.py`, or with the item,
-`Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any work. `--build-policy` (`build_bundle.policy`) is the
-same lists written in a YAML file. They combine with the flags and apply in
-full each time they are given. `resolve` turns them into `BuildDirectives`,
-which the plan's Build envelope freezes, so a bundle-only Build carries its
-decisions to install.
+`Lakehouse/Sales/lib/dates.py`; a pattern naming nothing fails before any
+work. `--build-selection` (`build_bundle.directives`) names a build selection,
+the same lists written in a YAML file. They combine with the flags and apply in
+full each time they are given. `resolve` turns them into `BuildDirectives`
+before preflight, Spark or any Power BI item, so the directive refusals, a
+contradiction and a pattern naming nothing, come first. The kind and shape
+refusals need the installed state, the catalogue and the target inventory, so
+they run during planning, as shape checks always have: after preflight, Spark
+and Power BI item creation, so a refused Build can leave a newly created, empty
+Power BI item behind, but before any work on an existing object. The plan's
+Build envelope freezes the directives, so a bundle-only Build carries its
+decisions to install. Keep a `no_impact` instruction or build selection in
+force until a Build with it has succeeded. The first load after a comparison change to a kept table
+re-signs every row; where that breaches the update stability gate, run that one load with
+`--ignore-stability-threshold`.
+On a tracked Table that load ends every current row and begins another.
 
 ## Archived Lakehouse installation
 
@@ -718,13 +977,21 @@ satisfied by the target and adds no edge. The edges are the real physical
 dependencies:
 
 ```text
-decertify → reset runtime state → every physical root
+decertify and date → reset runtime state → every physical root
 schema ─→ table ─→ dependent view          drop consumer ─→ drop producer ─→ rebuild
 shortcut create ─→ readiness ─→ consumer   source object ─→ shortcut create
 read table mutations ··→ refresh start ─→ refresh await ─→ listed ─→ endpoint readers
 folder ─→ runtime file                     object ─→ Warehouse procedure
 every physical success sink ─→ physical gate ─→ catalogue publication ─→ Registry
 ```
+
+A consumer's shortcuts come from the dependency graph, with two additions.
+Creating a SQL object resolves every name in its query: a Warehouse Table's
+build script runs the query for its shape, with or without a declared `Schema`.
+A `Dependencies` declaration replaces discovery, and it can name neither a
+physical shortcut nor a `_` surface view, so a SQL document requires each of
+those its query names, and the catalogue table behind the surface
+(`documents.document_requirements`).
 
 `··→` is `settle_after`: a refresh reflects whatever the mutations left. Fabric
 syncs each changed table in turn, about half a second apiece, so a refresh
@@ -879,6 +1146,12 @@ and lanes, and every invocation leaves Workspace settings unchanged.
 
 A test run schedules the same way: Warehouse validations take Warehouse lanes
 and Lakehouse validations take Spark lanes. A finding never stops the rest.
+Validations are independent, so a client divides a test run with Spark work
+(`FabricRun.divide`): it starts Spark, runs and records the Warehouse and DAX
+validations itself meanwhile, then sends only the Lakehouse ones, under the
+same workflow. Recording before sending keeps the two parts from writing the
+catalogue at once. A source test run divides the same way. A load does not,
+because its Warehouse nodes wait on the Lakehouse loads they read.
 
 Fabric runs every load or test with Spark work, because a Livy session runs its
 statements one at a time and so cannot run nodes side by side for a client.
@@ -906,6 +1179,80 @@ Warehouse-only, DAX-only and dry-run source selections start no Spark session.
 Source Tests remain serial by default. Explicit `concurrency` runs the parsed
 validations through Runner with the configured lanes and total cap; concurrent
 Spark validations each use an isolated Spark session. No catalogue is read or written.
+
+## Key reconciliation at load
+
+Build creates a Table with its key and its clustering. After that a load
+makes the table's key and clustering match what is declared before it writes,
+and Build repairs neither on an existing table. `_.KeyDictionary` is the one
+source of what is declared: a `Primary key` row and a `Cluster by` row per
+Table that declares one.
+
+Every Warehouse item carries `_.[Reconcile keys]`, a Weaver fragment beside
+`_.Load` and `_.Test`, and a `_.KeyDictionary` view in its `_` surface
+(`WAREHOUSE_SURFACE_TABLES`; a Lakehouse's surface has no such shortcut). The
+procedure reads the object's two rows in one statement, reads the constraint
+and the clustering the table has from the system views, and changes the table
+only where they differ. Each side is read into variables, because Fabric
+refuses a statement that joins a system view to a user table. The dictionary
+is reached through the view, so the procedure's text names no catalogue and a
+mirror copies it as it is.
+
+Every generated load procedure calls it as its first statement
+(`tsql_load._reconcile_keys`), for every Table, keyed or not: the dictionary
+decides, and nothing about the key or the clustering is rendered into the
+load. The call precedes any transaction the load opens, because a constraint
+changed inside a transaction that also writes rows is many times slower. A
+load whose table matches gains about 60 ms, most of it the one read of a user
+table. The system views are read through `sp_executesql`: a procedure whose
+own statements read both a user table and a system view costs every call
+about 30 ms more.
+
+A Warehouse has no statement that alters clustering, so one transaction
+copies the table into one clustered as the row says, renames the table away
+and the copy into its place, drops the table and adds the key constraint
+again: the declared key, or the one the table had. A wrong key constraint
+alone is dropped and added in one transaction. The swap keeps every column,
+identity values included, and the views that read the table.
+
+A Lakehouse Table is repaired where its load runs. `Table._load` asks
+`Catalogue.clustering` for the row, from the catalogue the run already
+holds (`_.KeyDictionary` is an anchor table), and
+`runtime.clustering.reconcile_clustering` compares it with `DESCRIBE DETAIL`.
+Where they differ the Table is altered and optimised once, in full when it
+was already clustered, because a plain `OPTIMIZE` leaves files clustered
+otherwise where they are. A Lakehouse Table's primary key is no constraint,
+so there is nothing else to repair.
+
+An object with no row of a type is left as it is in that respect, so a
+dictionary that lost its rows strips no key and no clustering, and a deleted
+`Cluster by` header changes nothing. An address that is not a table, such as
+a mirror's view, is left alone. A key repair that fails raises 51040 before
+the load writes anything. A clustering repair that fails changes nothing and
+the load goes on, since clustering changes no row and no query result.
+
+A repair is reported, never silent. The load result carries `repaired`
+(`clustering`, `primary key` or both) and `repair_error`, as two more output
+parameters of every load procedure and of `_.[Reconcile keys]`
+(`REPAIR_PARAMETERS`; only the reconcile call sets them). The run report
+appends the repair to the node's counts and adds an info or a warning
+(`outcome._repair_messages`), which reaches `_.Log.[Message]` where the load
+said nothing else. A procedure built before these parameters is refused with
+advice to rebuild its item (`dispatch._refuse_outdated_procedure`).
+
+A swap replaces the table's OneLake folder: the old Delta table is gone at
+once, and OneLake publishes the copy as another table some tens of seconds
+later, with the copy's rows in its first commit and the load's own rows in
+its second. So the run's publication wait behind a load that swapped
+(`PublicationLedger`, `publication.Replaced`) waits for the folder's first
+commit to name another table than the one it held before the load, and for a
+second commit where the load wrote rows. The ledger reads the table id once
+per awaited Warehouse load. A reader in another catalogue's run, which waits
+by the producer's last load time, has no such signal after a load that
+swapped and wrote nothing.
+
+A Table with `Has load procedure: false` has no load to repair it;
+`exec [_].[Reconcile keys] @object_name = 'Schema.Object'` does it by hand.
 
 ## Architecture invariants
 
@@ -982,6 +1329,84 @@ Enforceable as the corresponding code lands:
   Spark creation use reader 3/writer 7 by default; schema features are per Table.
   Explicit minima may be raised by features required by that Table. The direct
   profile verifies the committed protocol, schema and properties before publishing.
+- **A Table's clustering is its `Cluster by` header, published as a
+  `_.KeyDictionary` row and applied at load.** `Cluster by` is a column set
+  of up to four columns of a Lakehouse or Warehouse Table, comma-separated as
+  `Primary key` is, a Weaver audit column in either spelling among them
+  (`weaver.declaration.clustering`). An empty header declares the Table
+  unclustered. No header declares nothing, unless the Table declares
+  `Track changes: true`, when it is clustered by its delete datetime: the
+  default is the header's value (`WeaverDocument.cluster_by`), and
+  `records_cluster_by` says whether the document says anything. Absent and
+  empty are told apart when the document is parsed (`declares_cluster_by`),
+  and the header's line is outside the signature in both forms. A declared
+  Schema refuses a column
+  it lacks, or one of a type the engine does not cluster, when the document
+  is parsed; an inferred one refuses in the creation action, before the table
+  exists. A Warehouse table is created `with (cluster by (…))`. A Lakehouse
+  Table is clustered by `ALTER TABLE … CLUSTER BY` once either route has
+  created it, so the direct profile and its verification cover the commit
+  delta-rs wrote, and clustering is the commit after. Delta then reports
+  reader 2 with the same table features, which the in-place shape check
+  accepts for a declared reader 3. A clustering column beyond Delta's first
+  32 is named in `delta.dataSkippingStatsColumns`, with the leading columns
+  Delta gathers statistics for. The row's key type is `Cluster by`
+  (`KEY_CLUSTER`) and its column set the physical names, empty for
+  unclustered. An installed Table is clustered only by its load (Key
+  reconciliation at load).
+- **A tracked Table keeps the rows its loads replace and remove.**
+  `Track changes: true` on a Table with a primary key, on either engine, is
+  one boolean (`WeaverDocument.tracked`, `LoadContract.tracked`) that every
+  load and Build site reads. It is refused without a `Primary key` and with
+  `Has load procedure: false`. A row whose delete datetime is the live
+  instant is a current row; any other is an ended row. Classification is the
+  untracked load's, against the current rows only, so every comparison with
+  the target filters to them: change detection, a delete claim and its
+  narrowing, merge uniqueness and the stability count
+  (`runtime.table_load._compared`; `load/tracked_body.sql`). Only the write
+  differs. At the load's one instant a changed or removed key's current row
+  is ended and a changed or new key's row begins. A changed key's new row
+  carries the insert datetime of the row it replaces; a new key takes the
+  load's instant, a key returning after its removal included. The write is
+  one commit, a single `MERGE` on a Lakehouse (`_apply_tracked_changes`) and
+  one transaction on a Warehouse, made after every gate has settled, so a
+  refused or failed load leaves the table as it was and an unchanged load
+  writes nothing. Statistics count keys: inserted, changed and removed. The
+  stability thresholds judge those counts against the current rows. The
+  tracked load is a body of its own on the Warehouse and a branch of its own
+  on the Lakehouse, and what an untracked Table renders is pinned byte for
+  byte (`tests/test_track_changes_untracked_invariant.py`): a change to the
+  tracked load that moved it would redeploy every installed procedure.
+
+  A tracked table's key is its primary key with its update datetime
+  (`WeaverDocument.key_columns`): the constraint a Warehouse table is
+  created with, and on both engines the `Primary key` row of
+  `_.KeyDictionary`, which holds what identifies a row and is what a load
+  repairs a Warehouse table to (Key reconciliation at load).
+  `_.TableDictionary.[Primary key]` stays the declared key, which the kept
+  Table's shape check compares. `_.TableDictionary.[Track changes]`
+  records true, and null otherwise; an older catalogue gains the column when
+  Build brings the table to its document (Build selection). The
+  header is definition, so changing it rebuilds the Table by the ordinary
+  rule. On a Table whose data is kept, switching it on is applied in place
+  and switching it off is refused (Build selection, table 6). Its untracked
+  rows are current rows as they stand, with the datetimes and identity
+  values they hold, so Build does nothing physical on either engine: its
+  publication moves the Table's `Primary key` row to the tracked key, and
+  the first tracked load gives a Warehouse table that constraint before it
+  writes. The Table keeps its Bookmark and is set to load, and its first
+  tracked load ends and begins only the rows its source changed.
+
+  Ended rows are transient. A reload deletes every row before it loads and
+  a rebuild drops the table, so each loses them. An incremental consumer
+  reads what the table wrote and ended since the consumer's own bookmark,
+  and is reloaded with its source. A reader sees every row unless it
+  filters: a raw read, a View, a shortcut, a semantic model, and a mirror,
+  borrowed or copied in. `Table.dataframe(is_current=True)` and the shortcut
+  reader's `dataframe(is_current=True)` return the current rows, which are
+  every row of an untracked table. `tests/support/track_changes_journey.py`
+  holds both engines to this in Fabric, from both positions, and switches
+  each untracked twin on with its data kept.
 - **Semantic models compile without a catalogue.** With no catalogue, Build
   accepts only SemanticModel items, deploys every selected model and verifies
   readback on the model; Load refreshes the named models and records nothing.
@@ -990,8 +1415,11 @@ Enforceable as the corresponding code lands:
   Nothing target-local stands in for the catalogue, so there is no fixed point.
 - **The central catalogue is authoritative.** No target-local catalogue, no
   target-local runtime, no target-local logging authority.
-- **Certification is per object.** Before a rebuild, the selected objects and
-  their descendants stop being certified. Each returns only after it builds.
+- **Certification is per object.** Before physical work, what the Build drops
+  stops being certified: the objects it rebuilds and the descendants their
+  impact reaches. Each returns only after it builds. What the Build keeps is
+  never dropped, so it stays certified; publication moves its row to its
+  document.
 
 ## Retiring an abstraction
 
@@ -1125,22 +1553,41 @@ missing required column, refuses the mirror before the first wipe. Anything
 else that cannot copy fails in the copy itself, one server-side
 `INSERT ... SELECT` per table.
 
-Build materialises selected edited borrowed objects marked Prohibit Rebuild through
+Build copies in each borrowed Table and Folder it keeps (Prohibit rebuild or
+`no_rebuild`), and builds fresh one it rebuilds (R4, Build selection), through
 ordinary DAG actions. The development destination is disposable; the source remains
 unchanged. Lakehouse Folders and Tables remove the destination shortcut through the
 shortcut API and await release of its OneLake path before materialising. Folders
 recursively copy through NotebookUtils fastcp, falling back to native cp
-where fastcp is unavailable. Delta Tables use
-Spark SQL SHALLOW CLONE against the physical source Table. Development writes are
-local, while the clone initially references source data files: source VACUUM and
-retention can invalidate those references. This is not a physical deep copy.
+where fastcp is unavailable. Delta Tables are copied in full through Spark SQL
+(`copy_delta_table`): a new local Table is created from the source's own
+`SHOW CREATE TABLE`, so it keeps the columns in order, their types, NOT NULL,
+identity, partitioning and table properties, and with them the table features
+and protocol, and the source's rows are inserted into it. The copy reads only its
+own files, and its Delta history starts at the copy. Fabric's SQL analytics
+endpoint, through which T2 reads T1, refuses a SHALLOW CLONE, whose log names the
+source's files by absolute path. An identity column is created `GENERATED BY
+DEFAULT`, so the source's values can be written, and its high-water mark is synced
+to the highest of them; loads never supply it, so it generates as before.
+A copy whose own destination moves under it (`PathNotFound` from the `CREATE
+TABLE`, or the local Table not found by a statement on it) is tried again from
+the start, up to `COPY_ATTEMPTS` in all, `COPY_RETRY_INTERVAL` apart; any other
+error fails at once. Each attempt reads the source first, then, on a retry or
+when a failed Build has already removed the shortcut, drops the local Table an
+earlier attempt left, never while a shortcut is listed there, so a retried
+Build completes a half-made copy.
 Warehouse Tables drop the local wrapper View and CTAS source rows into a local
-Table, using the qualified source Warehouse in the same workspace. Views use
-ordinary definition Build. Retained bookmarks stay unchanged; a changed Load
-definition becomes Pending. Failed physical materialisation blocks catalogue
-certification. Unchanged mirrors remain borrowed; unprotected mirrors retain reset
-semantics. Materialisation uses no private staging, file proof receipts or recovery
-cutover protocol.
+Table, using the qualified source Warehouse in the same workspace, clustered
+as the catalogue's `Cluster by` row says. The copy has its source's rows and
+no key constraint, so the action then calls the item's
+`_.[Reconcile keys]`. Where the mirrored source was built before that procedure
+existed, the action waits for this Build to deploy it and the `_.KeyDictionary`
+view. Views use
+ordinary definition Build. Retained bookmarks stay unchanged, and the object
+becomes Pending. A kept mirror's Registry row stays certified, like any kept
+object's; until the copy succeeds `_.Mirror` still records it as borrowed. Unchanged mirrors remain borrowed; a mirror `rebuild` names is
+reset as an empty local object. Materialisation uses no private staging, file
+proof receipts or recovery cutover protocol.
 
 One disposition, one meaning. `REMOVE` takes the catalogue last, `UNBIND` keeps
 it and deletes its claims for the targets emptied and is never handed it as a

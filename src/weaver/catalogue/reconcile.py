@@ -21,6 +21,7 @@ from .render import (
     render_merge,
 )
 from .tables import (
+    BUILD_DATETIME,
     DICTIONARY_TABLES,
     INSTALLATION,
     REGISTRY,
@@ -198,8 +199,12 @@ class CataloguePublication:
         return not self.statements
 
 
-def publish(current, desired) -> CataloguePublication:
-    """Move named installation scopes from persisted to certified state."""
+def publish(current, desired, *, kept_dates=None) -> CataloguePublication:
+    """Move named installation scopes from persisted to certified state.
+
+    ``kept_dates`` maps a Registry key to the build datetime its inserted row
+    keeps: a dropped object whose change goes no further.
+    """
 
     return CataloguePublication(
         dictionaries=tuple(
@@ -207,15 +212,20 @@ def publish(current, desired) -> CataloguePublication:
             for table in DICTIONARY_TABLES
         ),
         installation=_publish_table(INSTALLATION, current=current, desired=desired),
-        registry=_publish_table(REGISTRY, current=current, desired=desired),
+        registry=_publish_table(
+            REGISTRY, current=current, desired=desired, kept_dates=kept_dates
+        ),
     )
 
 
-def _publish_table(table: CatalogueTable, *, current, desired) -> TablePublication:
+def _publish_table(
+    table: CatalogueTable, *, current, desired, kept_dates=None
+) -> TablePublication:
     """Render one table's deletes and merges across changed scopes.
 
     Merges receive changed rows; deletes receive every desired row in their
-    scopes so unchanged rows remain in the keep relation.
+    scopes so unchanged rows remain in the keep relation. A row ``kept_dates``
+    names is merged apart, inserting its kept build datetime.
     """
 
     changed: list[Row] = []
@@ -250,7 +260,20 @@ def _publish_table(table: CatalogueTable, *, current, desired) -> TablePublicati
 
     merge = None
     if changed:
-        merge = render_merge(table, changed, scope=_scopes_of(changed))
+        dated: dict[object, list[Row]] = {}
+        for row in changed:
+            dated.setdefault((kept_dates or {}).get(key_of(table, row)), []).append(row)
+        merge = "".join(
+            render_merge(
+                table,
+                rows,
+                scope=_scopes_of(rows),
+                published=None if kept is None else {BUILD_DATETIME: kept},
+            )
+            for kept, rows in sorted(
+                dated.items(), key=lambda pair: (pair[0] is not None, str(pair[0]))
+            )
+        )
 
     return TablePublication(
         table=table,

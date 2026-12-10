@@ -55,10 +55,12 @@ def rows_moved(result: object) -> str | None:
 
     if result is None or not hasattr(result, "rows_read"):
         return None
-    return (
+    moved = (
         f"read {result.rows_read}, +{result.rows_inserted} "
         f"~{result.rows_updated} -{result.rows_deleted} !{result.rows_rejected}"
     )
+    repaired = getattr(result, "repaired", None)
+    return f"{moved}, repaired {repaired}" if repaired else moved
 
 
 def counted(count: int, noun: str) -> str:
@@ -115,6 +117,11 @@ SEVERITY_INFO = "info"
 
 PRIMITIVE_REJECTS = "primitive_rejects"
 PRIMITIVE_FAILURE = "primitive_failure"
+#: A load changed its table's primary key or clustering to match the
+#: catalogue before it read or wrote.
+LOAD_REPAIRED = "load_repaired"
+#: A load could not change its table's clustering, and went on without it.
+LOAD_REPAIR_FAILED = "load_repair_failed"
 DISPATCH_EXCEPTION = "dispatch_exception"
 DISPATCH_LOCATION_MISSING = "dispatch_location_missing"
 MODULE_IMPORT_FAILURE = "module_import_failure"

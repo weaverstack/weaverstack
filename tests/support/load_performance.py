@@ -158,8 +158,10 @@ COLUMNS = (
 
 #: The Tables each engine's item holds. ``Small`` serves the tiny, empty and
 #: unchanged loads, ``Large`` the large initial load, and ``Huge`` the small
-#: change against a very large target, which is kept between runs.
-TABLES = ("Small", "Large", "Huge")
+#: change against a very large target, which is kept between runs. ``TRACKED``
+#: is ``Huge`` declared ``Track changes: true``, and differs in nothing else.
+TRACKED = "HugeTracked"
+TABLES = ("Small", "Large", "Huge", TRACKED)
 
 
 @dataclass(frozen=True)
@@ -254,7 +256,12 @@ def _copied_tables(name: str, upstream: str) -> tuple[str, str]:
 
 
 def _header(
-    name: str, *, declared: bool, schema: str = SCHEMA, generated: bool = True
+    name: str,
+    *,
+    declared: bool,
+    schema: str = SCHEMA,
+    generated: bool = True,
+    tracked: bool = False,
 ) -> str:
     lines = [
         f"Table ID: {schema}.{name}",
@@ -272,6 +279,8 @@ def _header(
         "",
         "Incremental: true",
     ]
+    if tracked:
+        lines += ["", "Track changes: true"]
     if declared:
         lines += ["", "Schema:"] + [f"  {c.name}: {c.declared}" for c in COLUMNS]
     return "\n".join(lines)
@@ -281,7 +290,7 @@ def _python_table(name: str, schema: str = SCHEMA, control: str | None = None) -
     control = control or name
     shape = ",\n".join(f'            "{c.spark} AS {c.name}"' for c in COLUMNS)
     return f'''"""
-{_header(name, declared=True, schema=schema)}
+{_header(name, declared=True, schema=schema, tracked=name == TRACKED)}
 """
 
 from weaver import Table
@@ -333,8 +342,8 @@ def _tsql_table(name: str, schema: str = SCHEMA, control: str | None = None) -> 
         )
 
     return (
-        f"/*\n{_header(name, declared=False, schema=schema)}\n*/\n"
-        f"select\n    {shape}\nfrom (\n    {segments(UPSERT)}\n) as i;\n\n"
+        f"/*\n{_header(name, declared=False, schema=schema, tracked=name == TRACKED)}"
+        f"\n*/\nselect\n    {shape}\nfrom (\n    {segments(UPSERT)}\n) as i;\n\n"
         f"select cast(i.id as bigint) as OrderId\nfrom (\n    {segments(DELETE)}\n) as i;\n"
     )
 
@@ -362,10 +371,11 @@ def _kind(engine: str) -> str:
     return "Lakehouse" if engine == LAKEHOUSE else "Warehouse"
 
 
-def _update_column(engine: str) -> str:
-    from weaver.declaration.metadata import AUDIT_UPDATE, PYTHON, SQL, audit_column_name
+def _audit_column(engine: str, logical: str) -> str:
+    from weaver.declaration.metadata import PYTHON, SQL, audit_column_name
 
-    return audit_column_name(AUDIT_UPDATE, PYTHON if engine == LAKEHOUSE else SQL)
+    name = audit_column_name(logical, PYTHON if engine == LAKEHOUSE else SQL)
+    return f"[{name}]" if engine == WAREHOUSE else f"`{name}`"
 
 
 @dataclass
@@ -685,21 +695,32 @@ class LoadBench:
     ) -> dict:
         """Answer each named scalar query against one target at one moment.
 
-        ``checks`` are SQL over ``{target}``, ``{generated(...)}`` is not used:
-        a caller builds the generator text with :meth:`generated`.
+        ``checks`` are SQL over ``{target}``, or over ``{current}`` and
+        ``{ended}``, the rows of a tracked target that are current and that a
+        load ended. ``{generated(...)}`` is not used: a caller builds the
+        generator text with :meth:`generated`.
         """
 
+        from weaver.declaration.metadata import AUDIT_LIVE_DELETE_DATETIME
+
         target = self.target(engine, table, schema)
+        deleted = self.delete_column(engine)
+        live = _instant(engine, AUDIT_LIVE_DELETE_DATETIME)
+        rows = {
+            "target": target,
+            "current": f"(SELECT * FROM {target} WHERE {deleted} = {live}) AS current_rows",
+            "ended": f"(SELECT * FROM {target} WHERE {deleted} < {live}) AS ended_rows",
+        }
         if engine == WAREHOUSE:
             sql = self._sql(FLOW_ITEM if schema == FLOW_SCHEMA else ITEM)
             return {
-                name: sql.query(query.format(target=target))[0]["n"]
+                name: sql.query(query.format(**rows))[0]["n"]
                 for name, query in checks.items()
             }
         body = (
             "emit({"
             + ", ".join(
-                f"{name!r}: spark.sql({query.format(target=target)!r}).collect()[0]['n']"
+                f"{name!r}: spark.sql({query.format(**rows)!r}).collect()[0]['n']"
                 for name, query in checks.items()
             )
             + "})\n"
@@ -734,9 +755,43 @@ class LoadBench:
         shape = ", ".join(f"{c.spark} AS {c.name}" for c in COLUMNS)
         return f"(SELECT {shape} FROM ({values}))"
 
+    def stored(self, engine: str, tables) -> dict:
+        """Files and bytes of each Table's current Delta version, by Table.
+
+        Read in Spark, a Warehouse Table where its Warehouse publishes it in
+        OneLake. What could not be read is returned as ``error``, because the
+        figures explain a run and are no part of what it must do.
+        """
+
+        def named(table: str) -> str:
+            if engine == LAKEHOUSE:
+                return self.target(engine, table)
+            return (
+                f"delta.`abfss://{self.workspace_name}@onelake.dfs.fabric.microsoft.com"
+                f"/{self.names[WAREHOUSE]}.Warehouse/Tables/{SCHEMA}/{table}`"
+            )
+
+        body = "_stored = {}\n"
+        for table in tables:
+            body += (
+                f"_detail = spark.sql({'DESCRIBE DETAIL ' + named(table)!r}).collect()[0]\n"
+                f"_stored[{table!r}] = "
+                "{'files': _detail['numFiles'], 'bytes': _detail['sizeInBytes']}\n"
+            )
+        try:
+            return self.spark(body + "emit(_stored)\n")
+        except Exception as exc:  # noqa: BLE001 - evidence, never a run's failure
+            return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
     def update_column(self, engine: str) -> str:
-        name = _update_column(engine)
-        return f"[{name}]" if engine == WAREHOUSE else f"`{name}`"
+        from weaver.declaration.metadata import AUDIT_UPDATE
+
+        return _audit_column(engine, AUDIT_UPDATE)
+
+    def delete_column(self, engine: str) -> str:
+        from weaver.declaration.metadata import AUDIT_DELETE
+
+        return _audit_column(engine, AUDIT_DELETE)
 
     def business(self, engine: str) -> str:
         quote = (lambda n: f"[{n}]") if engine == WAREHOUSE else (lambda n: f"`{n}`")
@@ -828,9 +883,15 @@ class ScenarioRun:
     timings: dict[str, LoadTiming] = field(default_factory=dict)
     #: What each scenario's verification found wrong, empty when exact.
     findings: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    #: How each very large target is stored after its loads; see
+    #: :meth:`LoadBench.stored`.
+    stored: dict = field(default_factory=dict)
 
     def describe(self) -> str:
-        return "\n".join(t.describe() for t in self.timings.values())
+        lines = [t.describe() for t in self.timings.values()]
+        if self.stored:
+            lines.append(f"stored: {self.stored}")
+        return "\n".join(lines)
 
 
 def _expect(run: ScenarioRun, scenario: str, timing: LoadTiming, **counts) -> None:
@@ -850,39 +911,76 @@ def _check(run: ScenarioRun, scenario: str, seen: dict, **expected) -> None:
             )
 
 
-def _state(bench: LoadBench, engine: str, table: str) -> dict:
-    target = "{target}"
-    return bench.observe(
-        engine,
-        table,
-        checks={
-            "rows": f"SELECT count(*) AS n FROM {target}",
-            # As text, which both engines render with microseconds.
-            "touched": f"SELECT {_text(engine, f'max({bench.update_column(engine)})')}"
-            f" AS n FROM {target}",
-        },
-    )
+def _state(bench: LoadBench, engine: str, table: str, *, tracked=False) -> dict:
+    """The rows a target holds and when one was last written.
+
+    For a tracked target those are its current rows, beside a count of the
+    rows its loads ended.
+    """
+
+    held = _held(tracked)
+    checks = {
+        "rows": f"SELECT count(*) AS n FROM {held}",
+        # As text, which both engines render with microseconds.
+        "touched": f"SELECT {_text(engine, f'max({bench.update_column(engine)})')}"
+        f" AS n FROM {held}",
+    }
+    if tracked:
+        checks["ended"] = "SELECT count(*) AS n FROM {ended}"
+    return bench.observe(engine, table, checks=checks)
 
 
-def _exact(bench: LoadBench, engine: str, table: str, segments, *, absent=()) -> dict:
+def _held(tracked: bool) -> str:
+    """The rows a load compares with: every row, or a tracked target's current ones."""
+
+    return "{current}" if tracked else "{target}"
+
+
+def _exact(
+    bench: LoadBench, engine: str, table: str, segments, *, absent=(), tracked=False
+) -> dict:
     """Count generated rows the target lacks, and absent ids it still holds."""
 
+    held = _held(tracked)
     generated = bench.generated(engine, segments)
     columns = bench.business(engine)
     checks = {
-        "keys": "SELECT count(DISTINCT OrderId) AS n FROM {target}",
+        "keys": f"SELECT count(DISTINCT OrderId) AS n FROM {held}",
         "missing": (
             f"SELECT count(*) AS n FROM (SELECT {columns} FROM {generated} AS g"
-            f" EXCEPT SELECT {columns} FROM {{target}}"
+            f" EXCEPT SELECT {columns} FROM {held}"
             f" WHERE OrderId IN (SELECT OrderId FROM {generated} AS k)) AS m"
         ),
     }
     if absent:
         checks["present"] = (
-            "SELECT count(*) AS n FROM {target} WHERE OrderId IN"
+            f"SELECT count(*) AS n FROM {held} WHERE OrderId IN"
             f" (SELECT OrderId FROM {bench.generated(engine, absent)} AS d)"
         )
     return bench.observe(engine, table, checks=checks)
+
+
+def _ended(bench: LoadBench, engine: str, replaced) -> dict:
+    """Checks of the rows a tracked load ended, having replaced or removed ``replaced``.
+
+    A load's instant is the update datetime of the rows it wrote. ``ended_now``
+    counts the rows ended at it, and ``ended_missing`` the rows of ``replaced``
+    that are not among them.
+    """
+
+    columns = bench.business(engine)
+    now = (
+        f"SELECT {columns} FROM {{ended}} WHERE {bench.delete_column(engine)} ="
+        f" (SELECT max({bench.update_column(engine)}) FROM {{current}})"
+    )
+    return {
+        "ended": "SELECT count(*) AS n FROM {ended}",
+        "ended_now": f"SELECT count(*) AS n FROM ({now}) AS e",
+        "ended_missing": (
+            f"SELECT count(*) AS n FROM (SELECT {columns} FROM"
+            f" {bench.generated(engine, replaced)} AS g EXCEPT {now}) AS m"
+        ),
+    }
 
 
 def run_small(bench: LoadBench, engine: str, run: ScenarioRun) -> None:
@@ -946,115 +1044,230 @@ def change(rows: int) -> tuple[Segment, Segment, Segment]:
     return updates, inserts, deletes
 
 
-def run_huge(bench: LoadBench, engine: str, run: ScenarioRun) -> None:
-    """A small change to a very large target, then the change that undoes it.
+@dataclass(frozen=True)
+class Kept:
+    """A very large target, and the scenario its loads are named for."""
 
-    The target is kept between runs at ``rows`` rows of revision 0. Seeding it
-    is a load like any other, and it runs only when the target is not in that
-    state.
+    table: str
+    scenario: str
+    tracked: bool = False
+
+
+HUGE = Kept("Huge", "E")
+HUGE_TRACKED = Kept(TRACKED, "E tracked", tracked=True)
+
+
+def run_huge(bench: LoadBench, engine: str, run: ScenarioRun) -> None:
+    """A small change to each very large target, then the change that undoes it.
+
+    ``Huge`` and its tracked twin are kept between runs with ``rows`` rows of
+    revision 0, which for the twin are its current rows. Seeding a target is a
+    load like any other, and it runs only when the target is not in that
+    state. The twin also keeps the rows earlier runs ended, which only that
+    reset clears. They are counted before its loads, so the rows each load
+    ends are told from them.
+
+    The two are compared equally warm. Each is first loaded with rows it
+    already holds, so its first read in the session is no part of the change's
+    time. The change then runs on ``Huge`` first and its inverse on the twin
+    first, so neither target always follows the other.
     """
 
-    table = "Huge"
     rows = scale(HUGE_ROWS_ENV, HUGE_ROWS)
-    base = Segment(0, rows)
-    updates, inserts, deletes = change(rows)
+    targets = (HUGE, HUGE_TRACKED)
+    for kept in targets:
+        if not _seeded(bench, engine, run, kept, rows):
+            return
+    before = {kept: _warm(bench, engine, run, kept, rows) for kept in targets}
+    for kept in targets:
+        _change(bench, engine, run, kept, rows, before[kept])
+    for kept in reversed(targets):
+        _undo(bench, engine, run, kept, rows, before[kept])
+    run.stored = bench.stored(engine, [kept.table for kept in targets])
+
+
+def _seeded(
+    bench: LoadBench, engine: str, run: ScenarioRun, kept: Kept, rows: int
+) -> bool:
+    """Whether the target holds its kept rows, seeding it where it does not."""
+
+    held = _held(kept.tracked)
     seen = bench.observe(
         engine,
-        table,
+        kept.table,
         checks={
-            "rows": "SELECT count(*) AS n FROM {target}",
-            "revised": "SELECT count(*) AS n FROM {target} WHERE Revision <> 0",
-            "beyond": f"SELECT count(*) AS n FROM {{target}} WHERE OrderId >= {rows}",
+            "rows": f"SELECT count(*) AS n FROM {held}",
+            "revised": f"SELECT count(*) AS n FROM {held} WHERE Revision <> 0",
+            "beyond": f"SELECT count(*) AS n FROM {held} WHERE OrderId >= {rows}",
         },
     )
-    if seen != {"rows": rows, "revised": 0, "beyond": 0}:
-        bench.control(engine, table)
-        bench.load("reset", engine, table, source=False, reload=True)
-        bench.control(engine, table, base)
-        timing = run.timings["E seed"] = bench.load(
-            "E seed", engine, table, source=False
-        )
-        _expect(run, "E seed", timing, read=rows, inserted=rows)
-        if run.findings.get("E seed"):
-            run.findings["E"].append("the target could not be seeded")
-            return
+    if seen == {"rows": rows, "revised": 0, "beyond": 0}:
+        return True
+    scenario = f"{kept.scenario} seed"
+    bench.control(engine, kept.table)
+    bench.load("reset", engine, kept.table, source=False, reload=True)
+    bench.control(engine, kept.table, Segment(0, rows))
+    timing = run.timings[scenario] = bench.load(
+        scenario, engine, kept.table, source=False
+    )
+    _expect(run, scenario, timing, read=rows, inserted=rows)
+    if run.findings.get(scenario):
+        run.findings[kept.scenario].append("the target could not be seeded")
+        return False
+    return True
 
-    before = _state(bench, engine, table)
+
+def _as_seeded(segment: Segment) -> Segment:
+    """The rows a segment's ids hold in a seeded target."""
+
+    return Segment(segment.first_id, segment.rows, segment.stride)
+
+
+def _warm(
+    bench: LoadBench, engine: str, run: ScenarioRun, kept: Kept, rows: int
+) -> dict:
+    """Load rows the target holds, unchanged; return its state after the load.
+
+    They are the rows the change updates, spread across the target, so the
+    load reads what the change's comparison reads and writes nothing.
+    """
+
+    scenario = f"{kept.scenario} warm-up"
+    updates, _inserts, _deletes = change(rows)
+    before = _state(bench, engine, kept.table, tracked=kept.tracked)
+    bench.control(engine, kept.table, _as_seeded(updates))
+    timing = run.timings[scenario] = bench.load(scenario, engine, kept.table)
+    _expect(run, scenario, timing, read=CHANGE_UPDATES)
+    after = _state(bench, engine, kept.table, tracked=kept.tracked)
+    _check(run, scenario, after, **before)
+    return after
+
+
+def _change(
+    bench: LoadBench,
+    engine: str,
+    run: ScenarioRun,
+    kept: Kept,
+    rows: int,
+    before: dict,
+) -> None:
+    """Apply the change to one target and check exactly what it left.
+
+    A tracked target's current rows are the rows the change leaves any
+    target. Its ended rows gain the rows the change replaced and removed, as
+    they were seeded, ended at the load's instant.
+    """
+
+    scenario, table, held = kept.scenario, kept.table, _held(kept.tracked)
+    updates, inserts, deletes = change(rows)
     bench.control(engine, table, updates, inserts, deletes)
-    timing = run.timings["E"] = bench.load("E", engine, table)
+    timing = run.timings[scenario] = bench.load(scenario, engine, table)
     _expect(
         run,
-        "E",
+        scenario,
         timing,
         read=CHANGE_UPDATES + CHANGE_INSERTS,
         inserted=CHANGE_INSERTS,
         updated=CHANGE_UPDATES,
         deleted=CHANGE_DELETES,
     )
-    seen = _exact(bench, engine, table, [updates, inserts], absent=[deletes])
-    seen.update(
-        bench.observe(
-            engine,
-            table,
-            checks={
-                "rows": "SELECT count(*) AS n FROM {target}",
-                "revised": "SELECT count(*) AS n FROM {target} WHERE Revision <> 0",
-                "touched": (
-                    "SELECT count(*) AS n FROM {target} WHERE "
-                    f"{bench.update_column(engine)} > {_instant(engine, before['touched'])}"
-                ),
-            },
+    checks = {
+        "rows": f"SELECT count(*) AS n FROM {held}",
+        "revised": f"SELECT count(*) AS n FROM {held} WHERE Revision <> 0",
+        "touched": (
+            f"SELECT count(*) AS n FROM {held} WHERE "
+            f"{bench.update_column(engine)} > {_instant(engine, before['touched'])}"
+        ),
+    }
+    expected = {
+        "rows": rows + CHANGE_INSERTS - CHANGE_DELETES,
+        "revised": CHANGE_UPDATES,
+        "touched": CHANGE_UPDATES + CHANGE_INSERTS,
+        "missing": 0,
+        "present": 0,
+    }
+    if kept.tracked:
+        ended = CHANGE_UPDATES + CHANGE_DELETES
+        checks.update(_ended(bench, engine, [_as_seeded(updates), _as_seeded(deletes)]))
+        expected.update(
+            # One current row a key.
+            keys=expected["rows"],
+            ended=before["ended"] + ended,
+            ended_now=ended,
+            ended_missing=0,
         )
+    seen = _exact(
+        bench,
+        engine,
+        table,
+        [updates, inserts],
+        absent=[deletes],
+        tracked=kept.tracked,
     )
-    _check(
-        run,
-        "E",
-        seen,
-        rows=rows + CHANGE_INSERTS - CHANGE_DELETES,
-        revised=CHANGE_UPDATES,
-        touched=CHANGE_UPDATES + CHANGE_INSERTS,
-        missing=0,
-        present=0,
-    )
+    seen.update(bench.observe(engine, table, checks=checks))
+    _check(run, scenario, seen, **expected)
 
-    # The inverse: revert the updates, restore the deleted rows and delete the
-    # inserted ones, which returns the target to its kept state.
-    restored = Segment(deletes.first_id, deletes.rows, deletes.stride)
+
+def _undo(
+    bench: LoadBench,
+    engine: str,
+    run: ScenarioRun,
+    kept: Kept,
+    rows: int,
+    before: dict,
+) -> None:
+    """Apply the inverse of the change to one target and check what it left.
+
+    The inverse reverts the updates, restores the deleted rows and deletes the
+    inserted ones, which returns the target's rows to their kept state. A
+    tracked target's ended rows gain the updated and the inserted rows, ended
+    at the load's instant, beside those the change ended.
+    """
+
+    scenario, table, held = f"{kept.scenario} inverse", kept.table, _held(kept.tracked)
+    updates, inserts, deletes = change(rows)
+    reverted, restored = _as_seeded(updates), _as_seeded(deletes)
     bench.control(
         engine,
         table,
-        Segment(updates.first_id, updates.rows, updates.stride),
+        reverted,
         restored,
         Segment(inserts.first_id, inserts.rows, role=DELETE),
     )
-    timing = run.timings["E inverse"] = bench.load("E inverse", engine, table)
+    timing = run.timings[scenario] = bench.load(scenario, engine, table)
     _expect(
         run,
-        "E inverse",
+        scenario,
         timing,
         read=CHANGE_UPDATES + CHANGE_DELETES,
         inserted=CHANGE_DELETES,
         updated=CHANGE_UPDATES,
         deleted=CHANGE_INSERTS,
     )
+    checks = {
+        "rows": f"SELECT count(*) AS n FROM {held}",
+        "revised": f"SELECT count(*) AS n FROM {held} WHERE Revision <> 0",
+    }
+    expected = {"rows": rows, "revised": 0, "missing": 0, "present": 0}
+    if kept.tracked:
+        ended = CHANGE_UPDATES + CHANGE_INSERTS
+        checks.update(_ended(bench, engine, [updates, inserts]))
+        expected.update(
+            keys=rows,
+            ended=before["ended"] + CHANGE_UPDATES + CHANGE_DELETES + ended,
+            ended_now=ended,
+            ended_missing=0,
+        )
     seen = _exact(
         bench,
         engine,
         table,
-        [Segment(updates.first_id, updates.rows, updates.stride), restored],
+        [reverted, restored],
         absent=[inserts],
+        tracked=kept.tracked,
     )
-    seen.update(
-        bench.observe(
-            engine,
-            table,
-            checks={
-                "rows": "SELECT count(*) AS n FROM {target}",
-                "revised": "SELECT count(*) AS n FROM {target} WHERE Revision <> 0",
-            },
-        )
-    )
-    _check(run, "E inverse", seen, rows=rows, revised=0, missing=0, present=0)
+    seen.update(bench.observe(engine, table, checks=checks))
+    _check(run, scenario, seen, **expected)
 
 
 def _text(engine: str, expression: str) -> str:
@@ -1084,6 +1297,8 @@ def record(run: ScenarioRun, context: dict) -> None:
         for scenario, timing in run.timings.items():
             line = {"at": at, **context, **timing.to_mapping()}
             line["findings"] = run.findings.get(scenario, [])
+            if timing.table in run.stored:
+                line["stored"] = run.stored[timing.table]
             results.write(json.dumps(line, default=str) + "\n")
 
 

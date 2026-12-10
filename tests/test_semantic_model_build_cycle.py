@@ -455,8 +455,8 @@ def test_organisation_policy_classifies_changed_models_and_deploys_both(tmp_path
         encoding="utf-8",
     )
     repository = parse_item_repository(Location(root.as_posix()))
-    from weaver.build_bundle.incremental import select_build
     from weaver.build_bundle.prune import TargetInventory
+    from weaver.build_bundle.selection import select_build
 
     selected = {WeaverDocumentId.model_root(i) for i in repository.semantic_models}
     catalogue = Catalogue.from_repository(repository)

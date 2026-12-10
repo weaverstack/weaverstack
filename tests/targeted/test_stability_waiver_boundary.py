@@ -485,10 +485,42 @@ def test_a_warehouse_procedure_that_predates_the_contract_says_to_rebuild():
         dispatch_primitive(node, session=session)
 
 
+def _current_parameters() -> list[dict]:
+    from weaver.declaration.tsql_load import PROCEDURE_RESULT_PARAMETERS
+
+    names = ["fault_tolerant", "return_refusal"]
+    names += [name for name, _type in PROCEDURE_RESULT_PARAMETERS]
+    return [{"name": f"@{name}"} for name in names]
+
+
+@weaver_test()
+def test_a_procedure_that_lacks_an_output_says_to_rebuild_too():
+    """A procedure built before a load reported its repairs returns neither."""
+
+    from weaver.sql.errors import SqlExecutionError
+
+    class Old:
+        def call_procedure(self, procedure, *, inputs=(), outputs=()):
+            raise SqlExecutionError("is not a parameter for procedure")
+
+        def query(self, statement, parameters=None):
+            return [
+                row
+                for row in _current_parameters()
+                if row["name"] not in ("@weaver_repaired", "@weaver_repair_error")
+            ]
+
+    node = _warehouse_node()
+    session = SimpleNamespace(sql_executor=lambda target, workspace=None: Old())
+
+    with pytest.raises(LoadError, match="older Weaver version. Rebuild"):
+        dispatch_primitive(node, session=session)
+
+
 @weaver_test()
 @pytest.mark.parametrize(
     "parameters",
-    [[{"name": "@fault_tolerant"}, {"name": "@return_refusal"}], [], None],
+    [_current_parameters(), [], None],
     ids=["current", "missing", "unreadable"],
 )
 def test_a_failed_call_to_a_current_procedure_keeps_its_own_error(parameters):

@@ -66,10 +66,19 @@ COVERED = {
         "test_the_shortcut_exists_as_a_onelake_shortcut",
         "test_a_warehouse_shortcut_is_a_view_over_the_bound_lakehouse",
     ),
-    "prune_table": ("test_prune_table_action_removes_an_object_nothing_declares",),
+    "prune_table": (
+        "test_prune_table_action_removes_an_object_nothing_declares",
+        "test_a_build_prune_removes_shortcuts_and_not_what_they_point_at",
+    ),
     "prune_view": ("test_prune_table_action_removes_an_object_nothing_declares",),
-    "prune_schema": ("test_prune_table_action_removes_an_object_nothing_declares",),
-    "prune_folder": ("test_prune_table_action_removes_an_object_nothing_declares",),
+    "prune_schema": (
+        "test_prune_table_action_removes_an_object_nothing_declares",
+        "test_a_build_prune_removes_shortcuts_and_not_what_they_point_at",
+    ),
+    #: Only a Lakehouse prunes a Folder. The Warehouse prune test cannot emit one.
+    "prune_folder": (
+        "test_a_build_prune_removes_shortcuts_and_not_what_they_point_at",
+    ),
     "start_sql_endpoint_refresh": (
         "test_a_warehouse_shortcut_is_a_view_over_the_bound_lakehouse",
     ),

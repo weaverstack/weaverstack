@@ -33,7 +33,7 @@ def warehouse_sql(session, workspace, name: str) -> SqlExecutor:
 
 
 def entry_point_script(name: str) -> str:
-    """The checked-in ``_.Load`` or ``_.Test``, as a build installs it."""
+    """A checked-in ``_`` procedure such as ``_.Load``, as a build installs it."""
 
     from weaver.declaration.model import WAREHOUSE
     from weaver.fragments import standard_fragment
@@ -44,21 +44,23 @@ def entry_point_script(name: str) -> str:
 def install_runtime_references(executor: SqlExecutor, catalogue: str) -> None:
     """What a build gives every Warehouse it installs something runnable into.
 
-    The standard Weaver catalogue surface under its own names. A generated
+    The Warehouse's Weaver catalogue surface under its own names. A generated
     procedure reads a bookmark and records what it did through these, and the
     fixed entry points resolve their logical item through ``_.Installation``,
     so one installed by hand needs the same references a built one is given.
+    It needs ``_.[Reconcile keys]`` too, which every generated load calls first.
     """
 
-    from weaver.catalogue.tables import STANDARD_SURFACE_TABLES
+    from weaver.catalogue.tables import WAREHOUSE_SURFACE_TABLES
 
     executor.execute_script("if schema_id(N'_') is null exec('create schema [_]');")
-    for table in STANDARD_SURFACE_TABLES:
+    for table in WAREHOUSE_SURFACE_TABLES:
         # One statement per batch: T-SQL requires CREATE VIEW to lead its own.
         executor.execute_script(
             f"create or alter view [_].[{table.name}] as "
             f"select * from [{catalogue}].[_].[{table.name}];"
         )
+    executor.execute_script(entry_point_script("Reconcile keys"))
 
 
 def record_installation(

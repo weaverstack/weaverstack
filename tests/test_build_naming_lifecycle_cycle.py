@@ -195,6 +195,9 @@ class Case:
     rebuilt: tuple[str, ...] = ()
     #: Pointers re-dated in place.
     refreshed: tuple[str, ...] = ()
+    #: Whose build date moves, when not every rebuilt and refreshed object's:
+    #: ``rebuild`` with ``no_impact`` keeps it.
+    dated: tuple[str, ...] | None = None
     #: Fragments of the refusal; a refused Build touches nothing.
     refused: tuple[str, ...] = ()
     #: The Prohibit rebuild objects the Build asks to override.
@@ -248,7 +251,7 @@ CASES = [
         refused=("names more than one object",),
     ),
     Case(
-        "ambiguous-cut",
+        "ambiguous-no-impact",
         changed=("Seed",),
         no_impact=("Sales.Order",),
         refused=("--no-impact 'Sales.Order' names more than one object",),
@@ -386,65 +389,63 @@ CASES = [
         },
     ),
     # --- a helper is named by its path, or with its item ------------------------
-    Case("helper-path-cut-on-an-unchanged-helper", no_impact=(r"lib/helpers\.py",)),
     Case(
-        "helper-full-name-cut-on-an-unchanged-helper",
+        "helper-path-no-impact-on-an-unchanged-helper",
+        no_impact=(r"lib/helpers\.py",),
+    ),
+    Case(
+        "helper-full-name-no-impact-on-an-unchanged-helper",
         no_impact=(r"Lakehouse/Sales/lib/helpers\.py",),
     ),
-    # --- cuts ---------------------------------------------------------------------
+    # --- no_impact names: they set aside only the named object's own change -------
     Case(
-        "full-name-cut-in-another-item",
+        "full-name-no-impact-in-another-item",
         changed=("Seed",),
         no_impact=("Warehouse/Reporting/Sales.Order",),
-        rebuilt=("Seed",),
+        rebuilt=("Seed", "WOrder", "WView"),
         refreshed=("Src",),
-        printed={
-            SALES: {"changed": 2},
-            REPORTING: {"dependency impacts": 1, "impact held": 1},
-        },
+        printed={SALES: {"changed": 2}, REPORTING: {"dependency impacts": 3}},
     ),
     Case(
-        "short-name-cut-unique-in-its-item",
+        "short-name-no-impact-unique-in-its-item",
         changed=("SalesOrder",),
         no_impact=("Tables/Sales.OrderLine",),
-        rebuilt=("SalesOrder", "SalesView"),
-        printed={SALES: {"changed": 2, "dependency impacts": 1, "impact held": 1}},
+        rebuilt=("SalesOrder", *SALES_ORDER_READERS),
+        printed={SALES: {"changed": 2, "dependency impacts": 2}},
     ),
     Case(
-        "rebuild-and-cut-one-object-by-two-spellings",
+        "rebuild-and-no-impact-on-one-object-by-two-spellings",
         rebuild=("Files/Sales.Order", "Lakehouse/Sales/Tables/Sales.Order"),
         no_impact=("lakehouse/sales/tables/sales.order",),
         rebuilt=("SalesDrop", "SalesOrder"),
+        dated=("SalesDrop",),
         printed={SALES: {"rebuild requested": 2}},
     ),
     Case(
-        "cut-on-an-object-impact-never-reaches",
+        "no-impact-on-an-object-impact-never-reaches",
         rebuild=("Lakehouse/Sales/Tables/Sales.Order",),
         no_impact=("Lakehouse/Archive/Tables/Sales.Order",),
         rebuilt=("SalesOrder", *SALES_ORDER_READERS),
         printed={SALES: {"rebuild requested": 1, "dependency impacts": 2}},
     ),
     Case(
-        "pattern-cut-over-full-names",
+        "pattern-no-impact-over-full-names",
         changed=("Seed",),
         no_impact=(r"Warehouse/Reporting/Sales\.Order.*",),
-        rebuilt=("Seed",),
+        rebuilt=("Seed", "WOrder", "WView"),
         refreshed=("Src",),
-        printed={
-            SALES: {"changed": 2},
-            REPORTING: {"dependency impacts": 1, "impact held": 1},
-        },
+        printed={SALES: {"changed": 2}, REPORTING: {"dependency impacts": 3}},
     ),
 ]
 
 
-def build_policy(tmp_path, case: Case) -> str:
+def selection_file(tmp_path, case: Case) -> str:
     lines = []
     for kind, names in (("rebuild", case.rebuild), ("no_impact", case.no_impact)):
         if names:
             lines.append(f"{kind}:")
             lines.extend(f"  - '{name}'" for name in names)
-    path = tmp_path / "policy.yml"
+    path = tmp_path / "selection.yml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(path)
 
@@ -476,7 +477,11 @@ def assert_outcome(life, before, step, case: Case) -> None:
         row = life.registered(node.identity)
         assert row is not None, f"{short} is no longer certified"
         if short in case.rebuilt or short in case.refreshed:
-            assert row["build_datetime"] != registry["build_datetime"], short
+            dated = (
+                (*case.rebuilt, *case.refreshed) if case.dated is None else case.dated
+            )
+            moved = row["build_datetime"] != registry["build_datetime"]
+            assert moved == (short in dated), short
             if node.data:
                 assert life.content(node.target, node.area, node.name) == "empty", short
                 result, bookmark = life.status(node.identity)
@@ -566,7 +571,7 @@ def arguments(case: Case) -> list[str]:
 
 @weaver_test()
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
-@pytest.mark.parametrize("route", ["api", "cli", "policy"])
+@pytest.mark.parametrize("route", ["api", "cli", "selection"])
 def test_a_name_reaches_exactly_the_objects_it_names(
     settled, tmp_path, monkeypatch, case, route
 ):
@@ -583,7 +588,7 @@ def test_a_name_reaches_exactly_the_objects_it_names(
     else:
         step = life.build(
             items=case.items,
-            cli=["--build-policy", build_policy(tmp_path, case), "--yes"],
+            cli=["--build-selection", selection_file(tmp_path, case), "--yes"],
         )
 
     if case.refused:
@@ -593,9 +598,9 @@ def test_a_name_reaches_exactly_the_objects_it_names(
         else:
             assert step.cli["code"] != 0, step.cli
             said = step.cli["stderr"] + step.cli["stdout"]
-        # A build policy's entry is named for the file, not the flag.
-        said = said.replace("rebuild in build policy", "--rebuild")
-        said = said.replace("no_impact in build policy", "--no-impact")
+        # A build selection's entry is named for the file, not the flag.
+        said = said.replace("rebuild in build selection", "--rebuild")
+        said = said.replace("no_impact in build selection", "--no-impact")
         for fragment in case.refused:
             assert fragment in said, (fragment, said)
         assert_untouched(life, before, step)

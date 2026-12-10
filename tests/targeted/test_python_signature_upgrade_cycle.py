@@ -565,7 +565,7 @@ def test_a_helper_edit_resets_an_importing_validations_status(tmp_path):
 
 @weaver_test()
 def test_a_cut_on_the_helper_leaves_an_importing_validations_status(tmp_path):
-    from weaver.build_bundle.policy import BuildRequest
+    from weaver.build_bundle.directives import BuildRequest, resolve
 
     installed = estate(tmp_path / "installed")
     edited = estate(
@@ -583,7 +583,11 @@ def test_a_cut_on_the_helper_leaves_an_importing_validations_status(tmp_path):
             ItemRef("Weaver_Control"), workspace_name=WORKSPACE
         ),
         shortcut_sources=RUNTIME_SOURCES,
-        request=BuildRequest.of(no_impact=[r"lib/checks\.py"]),
+        directives=resolve(
+            BuildRequest.of(no_impact=[r"lib/checks\.py"]),
+            repository=edited,
+            by_item=_bindings().by_item,
+        ),
     )
 
     assert selected(bundle) == ["Lakehouse/Sales/file:_/Load/lib/checks.py"]

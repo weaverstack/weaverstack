@@ -15,6 +15,7 @@ from ..catalogue.claims import stored_area
 from ..catalogue.tables import (
     CATALOGUE_SCHEMA,
     STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
     is_protected,
 )
 from ..declaration.metadata import FOLDER, TABLE, VIEW
@@ -59,11 +60,14 @@ from .changes import (
 from .dependencies import pruned_objects_key, runtime_removal_key
 from .effects import (
     AREA_WITH_FOLDERS,
+    AREA_WITH_SOME_SHORTCUTS,
     DATA_LOST,
     DEFINITION_ONLY,
+    SCHEMA_WITH_SOME_SHORTCUTS,
     SCHEMA_WITH_TABLES,
     SCHEMA_WITH_VIEWS,
     SHORTCUT_ONLY,
+    WITH_SHORTCUTS,
     PlannedEffect,
     leftover_of,
 )
@@ -101,9 +105,10 @@ _RESERVED_SQL_SCHEMAS = frozenset(
 )
 
 
-#: Runtime tables an item presents under ``_``, which Weaver maintains itself.
+#: Catalogue tables an item presents under ``_``, which Weaver maintains
+#: itself. A Warehouse presents every one a Lakehouse does.
 _RUNTIME_REFERENCES = frozenset(
-    f"{CATALOGUE_SCHEMA}.{table.name}".casefold() for table in STANDARD_SURFACE_TABLES
+    f"{CATALOGUE_SCHEMA}.{table.name}".casefold() for table in WAREHOUSE_SURFACE_TABLES
 )
 
 
@@ -336,6 +341,14 @@ def _holds(values: Iterable[str], qualified: str) -> bool:
     return qualified.casefold() in {value.casefold() for value in values}
 
 
+def _within(schema: str, names: Iterable[str]) -> list[str]:
+    """The ``schema.name`` objects among ``names`` that are in ``schema``."""
+
+    return [
+        name for name in names if name.split(".", 1)[0].casefold() == schema.casefold()
+    ]
+
+
 def read_lakehouse_inventory(
     target: BoundTarget,
     *,
@@ -358,7 +371,8 @@ def read_lakehouse_inventory(
     enumerate_shortcuts = getattr(resolver, "onelake_shortcuts", None)
     shortcuts = tuple(enumerate_shortcuts(lakehouse)) if enumerate_shortcuts else ()
     # OneLake exposes a schema shortcut's source objects beneath the local root.
-    # Exclude them: pruning through the shortcut would delete producer data.
+    # Exclude them: they are inside the shortcut, and deleting one there deletes
+    # it in the producer.
     shortcut_schemas = {
         shortcut.name.casefold()
         for shortcut in shortcuts
@@ -727,6 +741,9 @@ def render_lakehouse_inventory_prune(
 
     A schema nothing declares is dropped with ``CASCADE``, taking its tables
     and views with it, so ``effects`` lists each of them as well as the schema.
+    A Files schema nothing declares is one recursive delete. Neither reaches
+    through a shortcut: a table or Folder that is one goes as a shortcut, and
+    its source keeps the data.
     """
 
     actions: list[InstallAction] = []
@@ -800,7 +817,24 @@ def render_lakehouse_inventory_prune(
         if schema.casefold() not in managed.folder_schemas:
             actions.append(_prune_folder_action(target, f"folder:{schema}"))
             changes.append(removed(FOLDER_SCHEMA_KIND, schema, actions[-1].id))
-            _pruned(effects, target, "folder_schema", schema, AREA_WITH_FOLDERS)
+            # Removing the directory removes a shortcut in it, not its source.
+            inside = _within(schema, inventory.folders)
+            pointers = [n for n in inside if _holds(inventory.shortcut_folders, n)]
+            if not pointers:
+                detail = AREA_WITH_FOLDERS
+            elif len(pointers) == len(inside):
+                detail = WITH_SHORTCUTS
+            else:
+                detail = AREA_WITH_SOME_SHORTCUTS
+                for name in inside:
+                    _pruned(
+                        effects,
+                        target,
+                        "folder",
+                        name,
+                        _lost_unless(name, inventory.shortcut_folders),
+                    )
+            _pruned(effects, target, "folder_schema", schema, detail)
     for qualified in inventory.folders:
         schema, _name = qualified.split(".", 1)
         if (
@@ -834,29 +868,31 @@ def render_lakehouse_inventory_prune(
                 )
             )
             changes.append(removed(SCHEMA_KIND, schema, actions[-1].id))
-            # ``DROP SCHEMA ... CASCADE`` takes what the schema holds.
-            inside = {
-                kind: [
-                    name
-                    for name in names
-                    if name.split(".", 1)[0].casefold() == schema.casefold()
-                ]
-                for kind, names in (
-                    ("table", inventory.tables),
-                    ("view", inventory.views),
+            # ``DROP SCHEMA ... CASCADE`` takes what the schema holds, and a
+            # table shortcut in it goes as a shortcut: its source keeps the data.
+            tables = _within(schema, inventory.tables)
+            views = _within(schema, inventory.views)
+            pointers = [n for n in tables if _holds(inventory.shortcut_tables, n)]
+            for name in tables:
+                _pruned(
+                    effects,
+                    target,
+                    "table",
+                    name,
+                    _lost_unless(name, inventory.shortcut_tables),
                 )
-            }
-            for name in inside["table"]:
-                _pruned(effects, target, "table", name, DATA_LOST)
-            for name in inside["view"]:
+            for name in views:
                 _pruned(effects, target, "view", name, DEFINITION_ONLY)
-            detail = (
-                SCHEMA_WITH_TABLES
-                if inside["table"]
-                else SCHEMA_WITH_VIEWS
-                if inside["view"]
-                else DEFINITION_ONLY
-            )
+            if pointers and len(pointers) == len(tables):
+                detail = WITH_SHORTCUTS
+            elif pointers:
+                detail = SCHEMA_WITH_SOME_SHORTCUTS
+            elif tables:
+                detail = SCHEMA_WITH_TABLES
+            elif views:
+                detail = SCHEMA_WITH_VIEWS
+            else:
+                detail = DEFINITION_ONLY
             _pruned(effects, target, "schema", schema, detail)
     return tuple(actions), tuple(changes)
 

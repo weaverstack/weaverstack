@@ -148,6 +148,7 @@ PUBLIC_SCHEMA: dict[str, tuple[str, ...]] = {
         "Is incremental",
         "Is static",
         "Prohibit rebuild",
+        "Track changes",
         "Delete percentage threshold",
         "Update percentage threshold",
         "Stability row threshold",
@@ -613,7 +614,11 @@ def test_edge_kind_vocabulary_is_frozen():
 
 @weaver_test()
 def test_key_type_vocabulary_is_frozen():
-    assert KEY_TYPE_VOCABULARY == {"primary_key": "Primary key", "unique": "Unique"}
+    assert KEY_TYPE_VOCABULARY == {
+        "primary_key": "Primary key",
+        "unique": "Unique",
+        "cluster_by": "Cluster by",
+    }
 
 
 @weaver_test()

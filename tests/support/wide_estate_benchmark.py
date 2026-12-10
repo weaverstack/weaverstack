@@ -335,7 +335,7 @@ def _changed_registry(registered, roots: Iterable, *, stale_signature: str):
 def benchmark_estate(root: Path, spec: WideEstateSpec) -> dict:
     """Generate, parse and compare six impact scenarios with the oracle."""
 
-    from weaver.build_bundle.incremental import declared_signatures, determine_impact
+    from weaver.build_bundle.selection import declared_signatures, determine_impact
     from weaver.catalogue.state import RegisteredDocument
     from weaver.declaration.model import WeaverDocumentId
 

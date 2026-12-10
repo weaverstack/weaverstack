@@ -245,8 +245,8 @@ def build_metadata(plan):
     from types import SimpleNamespace
 
     from weaver.build_bundle.changes import TargetChange
-    from weaver.build_bundle.incremental import BuildSelection
     from weaver.build_bundle.models import OmittedNode
+    from weaver.build_bundle.selection import BuildSelection
     from weaver.catalogue.runtime_state import (
         RuntimeStateEstablishment,
         RuntimeStateInvalidation,

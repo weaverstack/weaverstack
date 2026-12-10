@@ -756,12 +756,12 @@ def build_repository_bundle(
     source_store: Store,
     output: Location,
     warn=None,
-    request=None,
+    directives=None,
 ) -> BuildBundle:
     """Build a bundle without target access or mutation.
 
-    ``request`` holds what the Build was asked to rebuild and where its impact
-    stops; see :mod:`weaver.build_bundle.policy`.
+    ``directives`` are the Build's ``rebuild``, ``no_rebuild`` and
+    ``no_impact``, resolved; see :mod:`weaver.build_bundle.directives`.
     """
 
     return Builder(
@@ -772,7 +772,7 @@ def build_repository_bundle(
         execution=execution,
         source_store=source_store,
         warn=warn,
-        request=request,
+        directives=directives,
     ).build(output=output)
 
 
@@ -833,7 +833,7 @@ def read_reconciled_catalogue(
     """Read the Weaver catalogue and prove selected claims physically.
 
     External shortcut producers are read for freshness comparison (see
-    :func:`~weaver.build_bundle.incremental.stale_through_shortcuts`).
+    :func:`~weaver.build_bundle.selection.stale_through_shortcuts`).
     They have no inventory here, so their claims are not reconciled or written.
     """
 

@@ -21,7 +21,6 @@ from weaver.build_bundle import (
     determine_impact,
     generate_item_build_bundle,
 )
-from weaver.build_bundle.incremental import select_build, stale_through_shortcuts
 from weaver.build_bundle.models import (
     BUILD_FOLDER,
     BUILD_TABLE,
@@ -33,6 +32,7 @@ from weaver.build_bundle.models import (
     PRUNE_TABLE,
 )
 from weaver.build_bundle.prune import TargetInventory
+from weaver.build_bundle.selection import select_build, stale_through_shortcuts
 from weaver.catalogue.projection import (
     project_item_catalogue,
     project_shortcut_registry,
@@ -41,7 +41,11 @@ from weaver.catalogue.state import (
     Catalogue,
     reconcile_catalogue_state,
 )
-from weaver.catalogue.tables import REGISTRY, STANDARD_SURFACE_TABLES
+from weaver.catalogue.tables import (
+    REGISTRY,
+    STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
+)
 from weaver.declaration import parse_item_repository
 from weaver.declaration.model import WeaverDocumentId, WeaverItemId
 from weaver.locations import Location
@@ -198,7 +202,7 @@ def test_impact_classifies_new_changed_and_unchanged_documents(tmp_path):
         "changed",
         "impacted_descendants",
         "requested",
-        "held",
+        "set_aside",
         "imported",
         "origins",
         "through",
@@ -353,9 +357,10 @@ def test_prohibit_rebuild_retains_physical_object_but_builds_new_object(tmp_path
     )
     existing = WeaverDocumentId.parse("Lakehouse/Raw/Tables/Sales.Customer")
     new = WeaverDocumentId.parse("Lakehouse/Raw/Files/Sales.Protected")
-    assert selection.prohibited == (existing,)
+    assert selection.kept == (existing,)
     assert existing not in selection.selected_for_drop
-    assert existing not in selection.selected_for_build
+    # Kept (R5): selected for build so it is re-registered and left Pending.
+    assert existing in selection.selected_for_build
     assert new in selection.selected_for_build
 
     store = FilesystemStore()
@@ -452,9 +457,9 @@ def test_uncertified_physical_protected_object_is_changed_retained_and_recertifi
     selection = build_metadata(bundle.plan).selection
     assert wanted in selection.impact.changed
     assert wanted not in selection.impact.new
-    assert wanted in selection.prohibited
+    assert wanted in selection.kept
     assert wanted not in selection.selected_for_drop
-    assert wanted not in selection.selected_for_build
+    assert wanted in selection.selected_for_build
     assert not [
         action
         for _sequence, _batch, action in bundle.plan.actions()
@@ -502,7 +507,7 @@ def test_uncertified_physical_protected_loadable_keeps_its_runtime_state(tmp_pat
     )
 
     customer = WeaverDocumentId.parse("Lakehouse/Raw/Tables/Sales.Customer")
-    assert customer in build_metadata(bundle.plan).selection.prohibited
+    assert customer in build_metadata(bundle.plan).selection.kept
     assert build_metadata(bundle.plan).runtime_state == ()
 
 
@@ -555,7 +560,7 @@ def _shortcut_inventories(repository, *, shortcut_installed=True):
         tables = [] if target.kind == "warehouse" else list(objects)
         runtime = tuple(table.name for table in STANDARD_SURFACE_TABLES)
         if target.kind == "warehouse":
-            views.extend(f"_.{name}" for name in runtime)
+            views.extend(f"_.{table.name}" for table in WAREHOUSE_SURFACE_TABLES)
         if shortcut_installed and item == WeaverItemId.parse("Warehouse/Reporting"):
             views.append("Sales.PortableCustomer")
         inventories[item] = TargetInventory(

@@ -12,7 +12,9 @@ saying Pending with the bookmark sentinel, and nothing else does.
 The estate mixes an authored change, a dependency impact, a borrowed object, a
 Folder, a View, a table Weaver does not load, a Static table and a table that
 refuses rebuild, so a shape that falls out of the establishment population
-shows up here as a rebuilt object with no row.
+shows up here as a rebuilt object with no row. A borrowed table follows
+production (R4): one that is not Prohibit rebuild is built fresh, and the
+Prohibit rebuild one is copied in, keeping its Bookmark.
 """
 
 from __future__ import annotations
@@ -65,6 +67,9 @@ BORROWED = (
     "Frozen",
     "Protected",
 )
+
+#: Every borrowed table but the Prohibit rebuild one, which production drops.
+FRESH = ("Source", "Aggregate", "Report", "Unloaded", "Frozen")
 
 #: The action kinds that mean the object at that address was physically touched.
 REBUILDING = frozenset(
@@ -233,6 +238,14 @@ def rebuilt(tmp_path):
     )
 
 
+def _materialised(bundle) -> set[str]:
+    return {
+        action.resource_node_id
+        for _sequence, _batch, action in bundle.plan.actions()
+        if action.kind == "materialise_mirror"
+    }
+
+
 def _physically_rebuilt(bundle) -> set[str]:
     """Every address the plan drops or builds, read off the actions themselves."""
 
@@ -328,17 +341,19 @@ def test_the_estate_declares_the_loadables_this_module_says_it_does(tmp_path):
 def test_nothing_the_build_left_standing_is_reset(rebuilt):
     """The other half. A reset that reached everything would pass the first test.
 
-    ``Sales.Owned`` refuses rebuild and holds its own rows, and
-    ``Sales.Reference`` depends on nothing, so the build reaches neither and
-    both keep the state they had.
+    ``Sales.Owned`` refuses rebuild and holds its own rows, so impact reaching
+    it keeps it (R5): Pending, its Bookmark kept, never touched.
+    ``Sales.Reference`` depends on nothing, so the build reaches it not at all.
     """
 
-    statuses = _established(rebuilt).get(LOAD_STATUS.name, {})
+    established = _established(rebuilt)
+    statuses = established.get(LOAD_STATUS.name, {})
     touched = _names(_physically_rebuilt(rebuilt))
 
     assert "Owned" not in touched
     assert "Reference" not in touched
-    assert "Owned" not in statuses
+    assert statuses["Owned"]["result"] == PENDING
+    assert "Owned" not in established.get(BOOKMARK.name, {})
     assert "Reference" not in statuses
 
 
@@ -359,7 +374,6 @@ def test_refusing_rebuild_protects_owned_rows_and_not_a_borrowed_address(rebuilt
     assert statuses["Protected"]["result"] == PENDING
     assert "Protected" not in _established(rebuilt).get(BOOKMARK.name, {})
     assert "Owned" not in touched
-    assert "Owned" not in statuses
 
 
 @weaver_test()
@@ -378,11 +392,22 @@ def test_the_shapes_this_estate_is_here_to_cover_all_reach_the_build(rebuilt):
         "Unloaded",
         "Frozen",
         "Protected",
-    } <= _names(
-        _physically_rebuilt(rebuilt)
-        | {
-            a.resource_node_id
-            for _, _, a in rebuilt.plan.actions()
-            if a.kind == "materialise_mirror"
-        }
-    )
+    } <= _names(_physically_rebuilt(rebuilt) | _materialised(rebuilt))
+
+
+@weaver_test()
+def test_each_touched_mirror_follows_production(rebuilt):
+    """R4: production keeps the Prohibit rebuild table, so it alone is copied in,
+    Pending with its Bookmark; the others are built fresh, with no copy."""
+
+    established = _established(rebuilt)
+    statuses = established.get(LOAD_STATUS.name, {})
+    bookmarks = established.get(BOOKMARK.name, {})
+
+    assert _names(_materialised(rebuilt)) == {"Protected"}
+    assert set(FRESH) <= _names(_physically_rebuilt(rebuilt))
+    kept = {"Protected", "Owned"}
+    assert {name for name in kept if statuses[name]["result"] == PENDING} == kept
+    assert not kept & set(bookmarks)
+    assert {*FRESH} & DECLARED_LOADABLES <= set(bookmarks)
+    assert "Reference" not in statuses

@@ -13,6 +13,10 @@ values when a procedure ends in an uncaught THROW, even where the caller catches
 the error. The refusal is recorded as Failed and then raised as 51032, so the
 call still fails outward.
 
+A load first makes its table's primary key and clustering match
+[_].[KeyDictionary]. What it repaired, or why a clustering repair was not made,
+is the record's message when the load reports nothing else.
+
 `@ignore_stability_threshold = 1` waives the object's declared delete and
 update limits for this call, and nothing else.
 
@@ -66,6 +70,8 @@ begin
     declare @bookmark_datetime datetime2(6) = null;
     declare @is_static_skip bit = null;
     declare @is_refusal bit = null;
+    declare @repaired varchar(200) = null;
+    declare @repair_error varchar(4000) = null;
 
     if charindex('.', @object_name) = 0
     begin
@@ -123,6 +129,8 @@ begin
                     + N', @weaver_bookmark_datetime = @weaver_bookmark_datetime output'
                     + N', @weaver_is_static_skip = @weaver_is_static_skip output'
                     + N', @weaver_is_refusal = @weaver_is_refusal output'
+                    + N', @weaver_repaired = @weaver_repaired output'
+                    + N', @weaver_repair_error = @weaver_repair_error output'
                     + N';';
             end;
         end;
@@ -229,7 +237,9 @@ begin
                    @weaver_error_message varchar(4000) output,
                    @weaver_bookmark_datetime datetime2(6) output,
                    @weaver_is_static_skip bit output,
-                   @weaver_is_refusal bit output',
+                   @weaver_is_refusal bit output,
+                   @weaver_repaired varchar(200) output,
+                   @weaver_repair_error varchar(4000) output',
                 @fault_tolerant = @fault_tolerant,
                 @ignore_stability_threshold = @ignore_stability_threshold,
                 @reload = @reload,
@@ -243,7 +253,9 @@ begin
                 @weaver_error_message = @error_message output,
                 @weaver_bookmark_datetime = @bookmark_datetime output,
                 @weaver_is_static_skip = @is_static_skip output,
-                @weaver_is_refusal = @is_refusal output;
+                @weaver_is_refusal = @is_refusal output,
+                @weaver_repaired = @repaired output,
+                @weaver_repair_error = @repair_error output;
         end;
     end try
     begin catch
@@ -257,7 +269,10 @@ begin
     end;
 
     set @weaver_completed = sysutcdatetime();
-    set @weaver_message = coalesce(@weaver_error, @error_message);
+    -- A repair is recorded where the load has nothing else to say.
+    set @weaver_message = coalesce(
+        @weaver_error, @error_message, @repair_error,
+        'Repaired before the load: ' + @repaired);
     set @weaver_result =
         case when @weaver_error_number between 51000 and 51999 then N'Failed'
              when @weaver_error is not null then N'Error'

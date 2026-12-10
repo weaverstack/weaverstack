@@ -39,7 +39,7 @@ from factories import (
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle import plan_item_build
-from weaver.build_bundle.incremental import (
+from weaver.build_bundle.selection import (
     declared_signatures,
     determine_impact,
     select_build,
@@ -293,8 +293,7 @@ def test_a_destination_already_installed_as_a_shortcut_is_not_dropped(estate):
 
     Materialising a shortcut replaces the pointer that is there, so a destination
     already installed as one is never dropped first. A build that dropped it
-    would destroy a working pointer for nothing, and on a folder shortcut the
-    removal would reach the item it points at.
+    would destroy a working pointer for nothing.
     """
 
     kinds = kinds_of(planned(estate, registered=as_a_shortcut(estate)))
@@ -355,8 +354,8 @@ def test_a_pointer_standing_where_a_document_is_declared_is_unpicked(tmp_path):
 
     Proof: the catalogue records the installed role as shortcut, so the drop is a
     shortcut removal through the workspace API rather than a Spark `DROP TABLE`.
-    A OneLake shortcut is a read-write window into the item it points at, so the
-    ordinary drop would reach that item's data.
+    The API is the clean way to remove a shortcut. A `DROP TABLE` would also
+    remove only the shortcut and leave the item it points at as it was.
     """
 
     repository = single_document_repository(
@@ -554,7 +553,7 @@ def _protected_folder_repository(tmp_path):
 
 
 def _selection(estate, *, installed_role):
-    from weaver.build_bundle.incremental import select_build
+    from weaver.build_bundle.selection import select_build
 
     identity = document_id(FOLDER)
     return select_build(
@@ -583,7 +582,7 @@ def test_a_protected_folder_installed_as_itself_is_not_rebuilt(tmp_path):
     estate = _protected_folder_repository(tmp_path)
     selection = _selection(estate, installed_role="data")
 
-    assert document_id(FOLDER) in selection.prohibited
+    assert document_id(FOLDER) in selection.kept
     assert document_id(FOLDER) not in selection.selected_for_drop
 
 
@@ -594,14 +593,14 @@ def test_a_protected_folder_installed_as_a_pointer_is_still_replaced(tmp_path):
     is still installed, and the build has to unpick the pointer.
 
     Proof: the flag protects landed data, and a pointer holds none of Weaver's.
-    Read from the declaration alone the identity was prohibited, so the pointer
+    Read from the declaration alone the identity was kept, so the pointer
     stayed and the catalogue certified an owned Folder that was never built.
     """
 
     estate = _protected_folder_repository(tmp_path)
     selection = _selection(estate, installed_role="shortcut")
 
-    assert document_id(FOLDER) not in selection.prohibited
+    assert document_id(FOLDER) not in selection.kept
     assert document_id(FOLDER) in selection.selected_for_drop
     assert document_id(FOLDER) in selection.selected_for_build
 

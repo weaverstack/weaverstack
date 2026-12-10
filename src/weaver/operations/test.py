@@ -8,6 +8,7 @@ be evaluated.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
@@ -233,9 +234,7 @@ def run_joined_test(
     """One test run across several catalogues, read once and run together."""
 
     from ..run import RunRequest, RunState
-    from ..run.entry import run_test_in_fabric
     from ..run.runner import needs_spark
-    from ..sessions.program import FabricRun
     from .joined import (
         context_lines,
         offer_spark_homes,
@@ -280,20 +279,16 @@ def run_joined_test(
         targets=targets,
         dry_run=dry_run or not needs_spark(runner.graph),
     )
-    run = FabricRun(
-        name="test",
-        needs_spark=not dry_run and needs_spark(runner.graph),
-        call=lambda here: execute_test(
-            here, workspace=home, runner=runner, started=started
-        ),
-        entry=run_test_in_fabric,
-        arguments=lambda: {
+    run = _test_run(
+        runner,
+        workspace=home,
+        started=started,
+        arguments=lambda request: {
             "catalogue": state.catalogue.to_mapping(),
             "places": places_mapping(state),
             "request": request.to_mapping(),
             "started": started.isoformat(),
         },
-        decode=_decoded,
     )
     return session.execute_run(run, workspace=spark_workspace)
 
@@ -354,10 +349,8 @@ def run_test(
     """
 
     from ..run import RunRequest, RunState
-    from ..run.entry import run_test_in_fabric
     from ..run.runner import needs_spark
     from ..run.state import read_installed_catalogue
-    from ..sessions.program import FabricRun
 
     with session.step("Read catalogue"):
         if state is None:
@@ -418,19 +411,15 @@ def run_test(
         dry_run=dry_run or not needs_spark(runner.graph),
     )
 
-    run = FabricRun(
-        name="test",
-        needs_spark=not dry_run and needs_spark(runner.graph),
-        call=lambda here: execute_test(
-            here, workspace=workspace, runner=runner, started=started
-        ),
-        entry=run_test_in_fabric,
-        arguments=lambda: {
+    run = _test_run(
+        runner,
+        workspace=workspace,
+        started=started,
+        arguments=lambda request: {
             "catalogue": state.catalogue.to_mapping(),
             "request": request.to_mapping(),
             "started": started.isoformat(),
         },
-        decode=_decoded,
     )
     return session.execute_run(run, workspace=workspace)
 
@@ -472,28 +461,45 @@ def run_source_test(
     session.offer_spark_home(lakehouse_names(targets), workspace=workspace)
 
     started = datetime.now(timezone.utc)
-    run = FabricRun(
-        name="test",
-        needs_spark=not dry_run and bool(lakehouse_names(targets)),
-        call=lambda here: execute_source_test(
-            here,
-            workspace=workspace,
-            validations=validations,
-            started=started,
-            dry_run=dry_run,
-            collect=bool(names or files),
-            concurrency=concurrency,
-        ),
-        entry=run_source_test_in_fabric,
-        arguments=lambda: {
-            "validations": [each.to_mapping() for each in validations],
-            "started": started.isoformat(),
-            "dry_run": dry_run,
-            "collect": bool(names or files),
-            "concurrency": concurrency,
-        },
-        decode=_decoded,
-        records_catalogue=False,
+
+    def on_lakehouse(validation) -> bool:
+        return uncatalogued_target(workspace, validation.item).is_lakehouse
+
+    def part(chosen) -> FabricRun:
+        return FabricRun(
+            name="test",
+            needs_spark=not dry_run and any(map(on_lakehouse, chosen)),
+            call=lambda here: execute_source_test(
+                here,
+                workspace=workspace,
+                validations=chosen,
+                started=started,
+                dry_run=dry_run,
+                collect=bool(names or files),
+                concurrency=concurrency,
+            ),
+            entry=run_source_test_in_fabric,
+            arguments=lambda: {
+                "validations": [each.to_mapping() for each in chosen],
+                "started": started.isoformat(),
+                "dry_run": dry_run,
+                "collect": bool(names or files),
+                "concurrency": concurrency,
+            },
+            decode=_decoded,
+            records_catalogue=False,
+        )
+
+    def divide():
+        spark = tuple(e for e in validations if _source_reads_spark(workspace, e))
+        rest = tuple(e for e in validations if not _source_reads_spark(workspace, e))
+        return (part(rest), part(spark)) if rest and spark else None
+
+    order = tuple((None, str(each.logical)) for each in validations)
+    run = replace(
+        part(validations),
+        divide=divide,
+        combine=lambda here, there: _combined(here, there, order=order),
     )
     return session.execute_run(run, workspace=workspace)
 
@@ -547,6 +553,119 @@ def _named(validations, names: Sequence[str]):
                 where="in the project",
             )
         ),
+    )
+
+
+def _test_run(runner, *, workspace, started, arguments):
+    """A test run, which a client divides so validations needing no Spark do
+    not wait for it.
+
+    Validations are independent of one another, so a Warehouse or DAX
+    validation runs on the client while Spark starts for the rest.
+    ``arguments`` gives what Fabric is sent for a request.
+    """
+
+    from ..run.entry import run_test_in_fabric
+    from ..run.runner import needs_spark
+    from ..sessions.program import FabricRun
+
+    def part(chosen) -> FabricRun:
+        return FabricRun(
+            name="test",
+            needs_spark=not chosen.request.dry_run and needs_spark(chosen.graph),
+            call=lambda here: execute_test(
+                here, workspace=workspace, runner=chosen, started=started
+            ),
+            entry=run_test_in_fabric,
+            arguments=lambda: arguments(chosen.request),
+            decode=_decoded,
+        )
+
+    def divide():
+        nodes = runner.graph.nodes
+        spark = tuple(node for node in nodes if _reads_spark(node))
+        rest = tuple(node for node in nodes if not _reads_spark(node))
+        if not (rest and spark):
+            return None
+        return part(_narrowed(runner, rest)), part(_narrowed(runner, spark))
+
+    # The order a run reports its nodes in, so a divided run reads as one.
+    order = tuple((node.owner, str(node.logical_id)) for node in runner.graph.order())
+    return replace(
+        part(runner),
+        divide=divide,
+        combine=lambda here, there: _combined(here, there, order=order),
+    )
+
+
+def _source_reads_spark(workspace, validation) -> bool:
+    """Whether a source validation runs Spark: one on a Lakehouse, or a DAX
+    Test whose Expected source is a Lakehouse."""
+
+    from .items import uncatalogued_target
+
+    if uncatalogued_target(workspace, validation.item).is_lakehouse:
+        return True
+    expected = getattr(validation.source.document, "expected_source", None)
+    return (
+        expected is not None
+        and uncatalogued_target(workspace, WeaverItemId.parse(expected)).is_lakehouse
+    )
+
+
+def _reads_spark(node) -> bool:
+    """Whether a validation node runs Spark: a Lakehouse validation, or a DAX
+    Test whose Expected source is a Lakehouse."""
+
+    from ..run.resolution import SEMANTIC_VALIDATION, SPARK_KINDS
+
+    if node.primitive_kind in SPARK_KINDS:
+        return True
+    expected = getattr(node.installed, "expected_target", None)
+    return (
+        node.primitive_kind == SEMANTIC_VALIDATION
+        and expected is not None
+        and expected.is_lakehouse
+    )
+
+
+def _narrowed(runner, nodes):
+    """``runner`` over ``nodes`` alone, as a request Fabric can plan again."""
+
+    from ..joined_dag import Owned
+    from ..run import Runner
+
+    request = replace(
+        runner.request,
+        selected=tuple(
+            node.logical_id
+            if node.owner is None
+            else Owned(node.owner, node.logical_id)
+            for node in nodes
+        ),
+    )
+    return Runner(
+        runner.state,
+        request,
+        workspace=runner.workspace,
+        graph=replace(runner.graph, nodes=nodes),
+    )
+
+
+def _combined(here, there, *, order) -> ValidationRunReport:
+    """One run's report from the reports of its two parts, in run order."""
+
+    rank = {key: index for index, key in enumerate(order)}
+    nodes = sorted(
+        (*here.nodes, *there.nodes),
+        key=lambda node: rank.get((node.catalogue, node.logical_id), len(rank)),
+    )
+    return replace(
+        here,
+        status=run_status(nodes),
+        nodes=tuple(nodes),
+        workflow_id=here.workflow_id or there.workflow_id,
+        finished_at=there.finished_at or here.finished_at,
     )
 
 

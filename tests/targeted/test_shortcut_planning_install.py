@@ -31,7 +31,7 @@ from factories import (
 from support.weaver_test import weaver_test
 
 from weaver.build_bundle import plan_item_build
-from weaver.build_bundle.incremental import (
+from weaver.build_bundle.selection import (
     declared_signatures,
     select_build,
     stale_through_shortcuts,
@@ -277,14 +277,12 @@ def test_a_pointer_is_stale_when_the_source_it_names_was_published_later(estate)
 
 
 @weaver_test()
-def test_a_reader_kept_behind_a_current_pointer_stays_kept(estate):
-    """The estate a Build that refreshed the pointer and kept its reader leaves.
+def test_a_reader_behind_a_current_pointer_is_stale_on_its_own(estate):
+    """The estate a build that refreshed the pointer and then stopped leaves.
 
-    The pointer is dated after its source and needs nothing. The reader in
-    its item is dated before the pointer, which a Build leaves only when it
-    keeps the reader on purpose, by Prohibit rebuild or ``no_impact``: one
-    that rebuilds the pointer and fails publishes neither. A kept reader is
-    not stale.
+    The pointer is dated after its source and needs nothing. The reader behind
+    it is dated before the pointer, so it is named directly rather than through
+    a walk from anything above it.
     """
 
     registered = {
@@ -295,7 +293,7 @@ def test_a_reader_kept_behind_a_current_pointer_stays_kept(estate):
 
     stale = stale_through_shortcuts(estate, registered, bound_items={item_id(CONSUMER)})
 
-    assert stale == ()
+    assert stale == (document_id(VIEW),)
 
 
 @weaver_test()
@@ -830,7 +828,7 @@ def test_a_changed_schema_shortcut_does_not_walk_the_graph(tmp_path):
 
     from factories import _write, physical_schema_shortcut, schema_document
 
-    from weaver.build_bundle.incremental import determine_impact
+    from weaver.build_bundle.selection import determine_impact
     from weaver.declaration.repository import parse_item_repository
     from weaver.locations import Location
 

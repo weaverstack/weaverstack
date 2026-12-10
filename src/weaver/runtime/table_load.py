@@ -16,6 +16,7 @@ from .delta_sql import (
     blank_key_predicate,
     delta_audit_names,
     delta_signature_name,
+    is_current,
     key_join,
     live_delete_literal,
     moves_off,
@@ -149,6 +150,14 @@ OPERATION_COLUMN = "__weaver_operation"
 INSERT_OP = "I"
 UPDATE_OP = "U"
 DELETE_OP = "D"
+
+#: Working columns of a tracked table's write. A changed key's new row carries
+#: its current row's insert datetime; each source row of the merge says whether
+#: it ends a current row or opens one.
+CURRENT_INSERT_COLUMN = "__weaver_current_insert"
+ROLE_COLUMN = "__weaver_role"
+END_ROLE = "end"
+OPEN_ROLE = "open"
 
 #: A run without fault tolerance refuses any reject.
 INTOLERANT_MESSAGE = "{reason}, so the target was not modified"
@@ -400,7 +409,7 @@ def _reconcile(
         deleting=deleted, updating=updated
     ):
         breach = contract.breaches(
-            target_rows=_count(spark, names["target"]),
+            target_rows=_count(spark, _compared(names, contract)),
             deleting=deleted,
             updating=updated,
         )
@@ -424,7 +433,8 @@ def _reconcile(
     # Nothing is submitted when the load decided on no rows: a zero-row merge
     # is a Delta commit and a scan for work that does not exist.
     if inserted or updated or deleted:
-        _apply_changes(
+        apply = _apply_tracked_changes if contract.tracked else _apply_changes
+        apply(
             spark,
             names,
             change_view,
@@ -785,6 +795,30 @@ def _settled_changes(
     return view
 
 
+def _compared(names, contract: LoadContract) -> str:
+    """The target rows a load compares its proposal with.
+
+    A tracked table keeps the rows it replaced and removed, ended, and they
+    take no part in any comparison: change detection, a delete claim, a
+    unique key's holder and the stability gate's row count all read its
+    current rows.
+    """
+
+    if not contract.tracked:
+        return names["target"]
+    return f"(SELECT * FROM {names['target']} WHERE {is_current()})"
+
+
+def _current_insert(alias: str) -> str:
+    """The compared row's insert datetime, carried into a tracked table's changes.
+
+    Null for a key with no current row, a returning key among them, which
+    then takes the load's instant.
+    """
+
+    return f", {alias}.`{delta_audit_names()[0]}` AS `{CURRENT_INSERT_COLUMN}`"
+
+
 def _incremental_changes(names, contract: LoadContract, columns) -> str:
     """Classify writes without treating absence from an incremental window as deletion.
 
@@ -796,14 +830,19 @@ def _incremental_changes(names, contract: LoadContract, columns) -> str:
     stored = delta_signature_name()
     key = contract.primary_key
     missing = f"t.`{key[0]}` IS NULL"
+    # The narrowed target names the carried column, and the outer query reads
+    # it by that name.
+    carried = _current_insert("t") if contract.tracked else ""
+    kept = f", t.`{CURRENT_INSERT_COLUMN}`" if contract.tracked else ""
     return (
         f"SELECT\n"
         f"  CASE WHEN {missing} THEN '{INSERT_OP}' ELSE '{UPDATE_OP}' END "
         f"AS `{OPERATION_COLUMN}`,\n"
-        f"  {qualified('q', columns)}, q.`{stored}`\n"
+        f"  {qualified('q', columns)}, q.`{stored}`{kept}\n"
         f"FROM weaver_proposed AS q\n"
         f"LEFT JOIN (\n"
-        f"    SELECT {qualified('t', key)}, t.`{stored}` FROM {names['target']} AS t\n"
+        f"    SELECT {qualified('t', key)}, t.`{stored}`{carried} "
+        f"FROM {_compared(names, contract)} AS t\n"
         f"    LEFT SEMI JOIN weaver_proposed AS p ON {key_join('p', 't', key)}\n"
         f") AS t ON {key_join('q', 't', key)}\n"
         f"WHERE {missing} OR q.`{stored}` <> t.`{stored}`"
@@ -821,14 +860,15 @@ def _full_changes(names, contract: LoadContract, columns) -> str:
     )
     rest = [f"q.`{c}`" for c in columns if c not in contract.primary_key]
     named = ", ".join([key, *rest])
+    carried = _current_insert("t") if contract.tracked else ""
     return (
         f"SELECT\n"
         f"  CASE WHEN {absent_from_target} THEN '{INSERT_OP}'\n"
         f"       WHEN {absent_from_staging} THEN '{DELETE_OP}'\n"
         f"       ELSE '{UPDATE_OP}' END AS `{OPERATION_COLUMN}`,\n"
-        f"  {named}, q.`{stored}`\n"
+        f"  {named}, q.`{stored}`{carried}\n"
         f"FROM weaver_proposed AS q\n"
-        f"FULL OUTER JOIN {names['target']} AS t "
+        f"FULL OUTER JOIN {_compared(names, contract)} AS t "
         f"ON {key_join('q', 't', contract.primary_key)}\n"
         f"WHERE {absent_from_target} OR {absent_from_staging} "
         f"OR q.`{stored}` <> t.`{stored}`"
@@ -896,7 +936,7 @@ def _conflict_branch(
     return (
         f"SELECT {qualified('u', contract.primary_key)}\n"
         f"FROM {change_view} AS u\n"
-        f"JOIN {names['target']} AS holder\n"
+        f"JOIN {_compared(names, contract)} AS holder\n"
         f"    ON {key_join('holder', 'u', unique_key)} AND ({differs})\n"
         f"WHERE {participates(unique_key, 'u')}\n" + "\n".join(vacated)
     )
@@ -948,6 +988,55 @@ def _apply_changes(
     )
 
 
+def _apply_tracked_changes(
+    spark, names, change_view, contract: LoadContract, columns, *, claimed=None
+) -> None:
+    """End each changed and removed key's current row and open each new row.
+
+    One Delta merge, so one commit and one instant. Its source holds a changed
+    key twice. The ``end`` row alone can match, and sets the current row's
+    delete datetime; the ``open`` row is inserted with the current row's
+    insert datetime, or the load's instant for a key with no current row. No
+    row is updated in any other column, and none is deleted. The identity
+    column is left to Delta.
+    """
+
+    insert, update, delete = delta_audit_names()
+    written = [*columns, delta_signature_name()]
+    carried = [*written, CURRENT_INSERT_COLUMN]
+    keys_only = ", ".join(
+        f"d.`{column}`" if column in contract.primary_key else f"NULL AS `{column}`"
+        for column in carried
+    )
+    ended = [
+        f"SELECT '{END_ROLE}' AS `{ROLE_COLUMN}`, {keys_only} FROM {change_view} AS d\n"
+        f"WHERE d.`{OPERATION_COLUMN}` IN ('{UPDATE_OP}', '{DELETE_OP}')"
+    ]
+    if claimed is not None:
+        ended.append(
+            f"SELECT '{END_ROLE}' AS `{ROLE_COLUMN}`, {keys_only} FROM {claimed} AS d"
+        )
+    opened = (
+        f"SELECT '{OPEN_ROLE}' AS `{ROLE_COLUMN}`, {qualified('c', carried)} "
+        f"FROM {change_view} AS c\n"
+        f"WHERE c.`{OPERATION_COLUMN}` IN ('{INSERT_OP}', '{UPDATE_OP}')"
+    )
+    source = "\nUNION ALL\n".join([opened, *ended])
+    spark.sql(
+        f"MERGE INTO {names['target']} AS t\n"
+        f"USING ({source}) AS chg\n"
+        f"   ON chg.`{ROLE_COLUMN}` = '{END_ROLE}' "
+        f"AND {key_join('chg', 't', contract.primary_key)}\n"
+        f"  AND t.`{delete}` = {live_delete_literal()}\n"
+        f"WHEN MATCHED THEN UPDATE SET t.`{delete}` = current_timestamp()\n"
+        f"WHEN NOT MATCHED AND chg.`{ROLE_COLUMN}` = '{OPEN_ROLE}' "
+        f"THEN INSERT ({qualified('', written)}, {qualified('', (insert, update, delete))})\n"
+        f"     VALUES ({qualified('chg', written)}, "
+        f"coalesce(chg.`{CURRENT_INSERT_COLUMN}`, current_timestamp()), "
+        f"current_timestamp(), {live_delete_literal()})"
+    )
+
+
 def _claims_nothing(deletes) -> bool:
     return deletes is None or deletes.isEmpty()
 
@@ -978,7 +1067,7 @@ def _claimed_deletes(spark, held, names, staging_view, contract: LoadContract, d
         spark,
         held,
         f"SELECT {target_keys}\n"
-        f"FROM {names['target']} AS t "
+        f"FROM {_compared(names, contract)} AS t "
         f"JOIN (SELECT DISTINCT {keys} FROM {claimed}) AS d "
         f"ON {key_join('d', 't', contract.primary_key)}\n"
         f"WHERE NOT EXISTS (SELECT 1 FROM {staging_view} AS s "

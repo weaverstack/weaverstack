@@ -38,6 +38,7 @@ from weaver.catalogue.tables import (
     CATALOGUE_SCHEMA,
     REGISTRY,
     STANDARD_SURFACE_TABLES,
+    WAREHOUSE_SURFACE_TABLES,
 )
 from weaver.declaration import parse_item_repository
 from weaver.declaration.metadata import ObjectId
@@ -411,7 +412,7 @@ class FixtureCatalogue(Catalogue):
         on it would be reasoning about a half-built one.
         """
 
-        from weaver.build_bundle.incremental import declared_signatures
+        from weaver.build_bundle.selection import declared_signatures
 
         if isinstance(item, str):
             item = item_id(item)
@@ -683,7 +684,7 @@ class FixtureInventory(TargetInventory):
                     views
                     + tuple(
                         f"{CATALOGUE_SCHEMA}.{table.name}"
-                        for table in STANDARD_SURFACE_TABLES
+                        for table in WAREHOUSE_SURFACE_TABLES
                     )
                 )
             )

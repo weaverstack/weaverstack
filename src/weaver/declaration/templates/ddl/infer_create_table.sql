@@ -12,6 +12,8 @@ end;
 
 $metadata_validation_sql
 
+$cluster_type_validation_sql
+
 $identity_guard_sql
 $column_ceiling_sql
 
@@ -78,7 +80,7 @@ select
                 end),
                 char(10)
             ) within group (order by column_ordinal)
-            + char(10) + N');'
+            + char(10) + N')$quoted_cluster_clause;'
         from all_columns
     ),
     @weaver_pk_sql = (

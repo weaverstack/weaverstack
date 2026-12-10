@@ -3,6 +3,11 @@
 Setup and ``DESCRIBE QUERY`` run in one session, then declared-column constraints
 are applied and Weaver audit columns are appended before strict ``CREATE TABLE``.
 Only describe and create reach Spark; shape inference reads no data rows.
+
+A Table whose document names ``Cluster by`` is clustered by Spark SQL once it
+exists, whichever route created it: neither route writes clustering into the
+Delta log itself. An installed Table is clustered by its load
+(:mod:`weaver.runtime.clustering`).
 """
 
 from __future__ import annotations
@@ -10,6 +15,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ...declaration.clustering import (
+    clusterable,
+    delta_cluster_statements,
+    unclusterable_message,
+)
 from ...declaration.columns import validate_build_columns
 from ...declaration.metadata import (
     AUDIT_COLUMNS,
@@ -19,6 +29,7 @@ from ...declaration.metadata import (
 )
 from ...delta_protocol import ProtocolOptions
 from ...errors import InstallError
+from ..in_place import VERIFY_TABLE
 from ..models import InstallAction
 from .base import InstallationContext
 
@@ -40,6 +51,10 @@ class SparkTableExecutor:
     ) -> dict[str, Any] | None:
         specification, details = self.prepare(action, payload, context)
         qualified, physical, identity_name, column_mapping, *policy = specification
+        if action.kind == VERIFY_TABLE:
+            return self._verify_in_place(
+                action, qualified, physical, policy[0], context, details
+            )
         creation_options: ProtocolOptions = (
             {"protocol_minima": policy[0]} if policy else {}
         )
@@ -58,6 +73,20 @@ class SparkTableExecutor:
                 identity_column=identity_name,
                 column_mapping=column_mapping,
                 **creation_options,
+            )
+        if details["cluster_by"]:
+            if context.spark_sql_batch is None:
+                raise InstallError(
+                    f"spark_table action {action.id!r} cannot cluster {qualified}: "
+                    "this context offers no Spark SQL capability"
+                )
+            context.spark_sql_batch(
+                delta_cluster_statements(
+                    qualified,
+                    details["cluster_by"],
+                    [(name, type_) for name, type_, _nn in physical],
+                ),
+                exact_case=True,
             )
         return details
 
@@ -94,6 +123,9 @@ class SparkTableExecutor:
         references = tuple(
             (label, column) for label, column in instruction["references"]
         )
+        if action.kind == VERIFY_TABLE:
+            # The in-place check compares the declared shape; it reads no source.
+            query = None
         if query is None:
             if declared_names is None:
                 raise InstallError(
@@ -147,12 +179,60 @@ class SparkTableExecutor:
         )
         if "protocol_minima" in instruction:
             specification += (instruction["protocol_minima"],)
+        cluster_by = list(instruction.get("cluster_by") or ())
+        types = {name: type_ for name, type_, _nn in physical}
+        for column in cluster_by:
+            # A declared type was refused when the document was parsed; this
+            # is the type a query gave an inferred column.
+            if column in types and not clusterable(types[column], warehouse=False):
+                raise InstallError(
+                    f"{qualified}: "
+                    f"{unclusterable_message(column, types[column], warehouse=False)}"
+                )
         details = {
             "object": qualified,
             "schema_mode": instruction["schema_mode"],
             "columns": [name for name, _type, _nn in physical],
+            "cluster_by": cluster_by,
         }
         return specification, details
+
+    def _verify_in_place(
+        self, action, qualified, physical, minima, context, details
+    ) -> dict[str, Any]:
+        """Fail unless the installed Table already has the shape it would be given.
+
+        The Table keeps its data, so nothing is created; see
+        :mod:`weaver.build_bundle.in_place`. ``minima`` are the Delta protocol
+        minima its document declares.
+        """
+
+        from ..in_place import REMEDY, describe_shape, shape_differences
+
+        try:
+            described = context.spark_sql_batch(
+                [f"DESCRIBE TABLE {qualified}"], exact_case=True
+            )
+            detail_rows = context.spark_sql_batch(
+                [f"DESCRIBE DETAIL {qualified}"], exact_case=True
+            )
+        except Exception as exc:
+            raise InstallError(
+                f"spark_table action {action.id!r} could not read the installed "
+                f"shape of {qualified}: {exc}"
+            ) from exc
+        differences = shape_differences(
+            [tuple(column) for column in physical],
+            describe_shape(described),
+            dict(detail_rows[0]) if detail_rows else {},
+            minima,
+        )
+        if differences:
+            raise InstallError(
+                f"{qualified} cannot keep its data, because the new document "
+                f"changes its shape: {'; '.join(differences)}. {REMEDY}."
+            )
+        return {**details, "in_place": True}
 
     def shape_request(
         self, action: InstallAction, payload: bytes | None

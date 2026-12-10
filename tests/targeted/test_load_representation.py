@@ -33,6 +33,7 @@ from weaver.declaration.load import (
     has_generated_load,
 )
 from weaver.declaration.model import LAKEHOUSE, WAREHOUSE, WeaverItemId
+from weaver.declaration.tsql_load import REPAIR_PARAMETERS
 from weaver.runtime.load_contract import REASON_BLANK_PK, REASON_DUPLICATE_PK
 from weaver.runtime.load_result import RESULT_COLUMNS
 from weaver.spark import FabricSparkTarget
@@ -165,16 +166,16 @@ def test_a_view_has_no_generated_load():
 #: describes it. See the test below.
 GENERATED_FINGERPRINTS = {
     "tsql": (
-        25,
-        "6345424299338bef305fb51434635a7d2971a593ba62ee9a6602b34de6b05b07",
+        27,
+        "eaa10113fd8e3f0ed7422cb9d27dcd2b2df4160a9be7d829a5b42f39a04af1e5",
     ),
     "tsql_append": (
-        25,
-        "fbbf16b2fc606656ff419b34df235d477eb04775dd2e41cca716589deb24d013",
+        27,
+        "2fbd4dca60bcc2054724fd4e8615e6cfddfe351c1289591a8c0f99da014534b5",
     ),
     "tsql_append_validated": (
-        25,
-        "945d552ebe13368c0e4a93ba5e2a80dfdbd93f92f0b26eebd61934fe09f7a4f6",
+        27,
+        "afed721fbdc908392973ea61239ade3f737ed4c5facc1175f8a1ec2001766642",
     ),
     "spark": (
         9,
@@ -402,7 +403,12 @@ def test_the_procedure_returns_the_result_contract_through_its_signature():
     for column in RESULT_COLUMNS:
         assert f"@weaver_{column} " in payload
         assert "= null output" in payload
-        assert f"set @weaver_{column} = " in payload
+        if column in REPAIR_PARAMETERS:
+            # Set once, by the key reconciliation call, and by no exit.
+            assert f"@{column} = @weaver_{column} output" in payload
+            assert f"set @weaver_{column} = " not in payload
+        else:
+            assert f"set @weaver_{column} = " in payload
     assert "as succeeded" not in payload
 
 

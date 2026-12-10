@@ -44,6 +44,9 @@ class LoadContract:
     incremental: bool = False
     #: Load the target only when it is empty.
     static: bool = False
+    #: Whether the load keeps the row it replaces or removes, ended. Every
+    #: comparison with the target then reads its current rows only.
+    tracked: bool = False
     delete_threshold: int = DEFAULT_DELETE_THRESHOLD
     update_threshold: int = DEFAULT_UPDATE_THRESHOLD
     stability_rows: int = DEFAULT_STABILITY_ROWS
@@ -134,6 +137,7 @@ class LoadContract:
             identity_column=document.identity,
             incremental=document.is_incremental,
             static=document.static,
+            tracked=document.tracked,
             delete_threshold=document.delete_threshold,
             update_threshold=document.update_threshold,
             stability_rows=document.stability_rows,

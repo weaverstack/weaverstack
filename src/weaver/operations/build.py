@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..build_bundle.execution_plan import execute_bundle
-from ..build_bundle.incremental import BuildSelection
 from ..build_bundle.preview import BuildPreview, plan_frame
+from ..build_bundle.selection import BuildSelection
 from ..dry_run import DryRunText
 from ..errors import BuildError, CommandError
 from ..locations import Location
@@ -109,8 +109,9 @@ def build(
     bundle_path: str | Path | None = None,
     concurrency: int | None = None,
     rebuild: str | Sequence[str] | None = None,
+    no_rebuild: str | Sequence[str] | None = None,
     no_impact: str | Sequence[str] | None = None,
-    build_policy=None,
+    build_selection=None,
     confirm=None,
     session=None,
 ) -> BuildResult:
@@ -130,16 +131,18 @@ def build(
 
     A Build rebuilds what changed and every installed object that reads it,
     or imports a ``lib/`` helper that changed, directly or through another
-    helper. ``rebuild`` names objects to drop and rebuild though unchanged,
-    each a regular expression over names in the selected items, written as
-    ``load`` takes them: a full identity, or a shorter name that reaches one
-    object; a helper is named by its path, ``lib/dates.py``. Naming a Prohibit
-    rebuild object there is what overrides its protection.
-    ``no_impact`` names objects impact does not pass: one impact reaches is kept
-    as installed, and one that is itself rebuilt does not impact its readers. A
-    helper named there is still deployed, and what imports it is kept.
-    ``build_policy`` is a YAML file, or the mapping it holds, with ``rebuild``
-    and ``no_impact`` lists. They combine with the keywords, and apply in full
+    helper. Three directives name objects, each a regular expression over
+    names in the selected items, written as ``load`` takes them: a full
+    identity, or a shorter name that reaches one object; a helper is named by
+    its path, ``lib/dates.py``. ``rebuild`` resets their data, so the next load
+    fills them under the new definition; naming a Prohibit rebuild object there
+    is what overrides its protection. ``no_rebuild`` keeps their data while
+    their new definitions still apply, as Prohibit rebuild does, for this
+    Build; naming an object in both is refused. ``no_impact`` says their change
+    goes no further: nothing below them is rebuilt, and their build dates stay.
+    AGENTS.md, Build selection, has the rules. ``build_selection`` is a YAML
+    file, or the mapping it holds, with ``rebuild``, ``no_rebuild`` and
+    ``no_impact`` lists. They combine with the keywords, and apply in full
     every time they are given.
 
     ``confirm`` is asked, with the Prohibit rebuild objects ``rebuild``
@@ -158,10 +161,13 @@ def build(
         raise CommandError("dry_run and bundle_only cannot be combined")
     if bundle_path is not None and not bundle_only:
         raise CommandError("bundle_path requires bundle_only=True")
-    from ..build_bundle.policy import BuildRequest
+    from ..build_bundle.directives import BuildRequest
 
     request = BuildRequest.of(
-        rebuild=rebuild, no_impact=no_impact, build_policy=build_policy
+        rebuild=rebuild,
+        no_rebuild=no_rebuild,
+        no_impact=no_impact,
+        build_selection=build_selection,
     )
 
     resolved_workspace = operation_workspace(
@@ -224,7 +230,9 @@ def build(
                 },
             )
         validate_build_request(repository, bindings, catalogue_binding=control)
-        _check_request(request, repository, bindings, catalogued=control is not None)
+        directives = _resolve(
+            request, repository, bindings, catalogued=control is not None
+        )
         preflight = _preflight(resolved_workspace, bindings, session=session)
         with use_or_create_session(session, workspace=resolved_workspace) as opened:
             # Fabric requires a Lakehouse attachment before Spark starts, and
@@ -242,7 +250,7 @@ def build(
                 bundle_path=bundle_path,
                 source=source_location.value,
                 concurrency=concurrency,
-                request=request,
+                directives=directives,
                 confirm=confirm,
             )
             opened.report(_build_context_lines(resolved_workspace, selected))
@@ -264,34 +272,21 @@ def build(
                 return result
 
 
-def _check_request(request, repository, bindings, *, catalogued: bool) -> None:
-    """Refuse instructions this Build cannot act on, before anything is read.
+def _resolve(request, repository, bindings, *, catalogued):
+    """The Build's directives, resolved before anything is read or started.
 
-    Every name, from the keywords or the policy, must match an object in the
-    selected items.
+    A name that matches nothing, and ``rebuild`` and ``no_rebuild`` on one
+    object, are refused here.
     """
 
-    if request.empty:
-        return
-    from ..build_bundle.policy import FLAGS, match, policy_candidates
+    from ..build_bundle.directives import resolve
 
-    if not catalogued:
+    if not request.empty and not catalogued:
         raise CommandError(
-            "--rebuild, --no-impact and --build-policy need a Weaver catalogue. "
-            "A Build without one deploys every selected semantic model"
+            "--rebuild, --no-rebuild, --no-impact and a build selection need a Weaver "
+            "catalogue. A Build without one deploys every selected semantic model"
         )
-    candidates = policy_candidates(repository, bindings.by_item)
-    if not candidates:
-        raise CommandError(
-            "--rebuild, --no-impact and --build-policy name Lakehouse and Warehouse "
-            "objects, and the selected items hold none. Build Power BI items "
-            "without them"
-        )
-    for kind, flag in FLAGS.items():
-        for text in getattr(request, kind):
-            match(text, candidates, described=flag)
-    for entry in () if request.policy is None else request.policy.entries:
-        match(entry.pattern, candidates, described=f"{entry.kind} in build policy")
+    return resolve(request, repository=repository, by_item=bindings.by_item)
 
 
 def _confirm_overrides(selection, confirm) -> None:
@@ -449,7 +444,7 @@ def _run_build(
     present_selection=True,
     concurrency: int | None = None,
     dry_run: bool = False,
-    request=None,
+    directives=None,
     confirm=None,
 ) -> BuildResult:
     from ..build_bundle import (
@@ -487,7 +482,7 @@ def _run_build(
                 execution=execution,
                 output=output,
                 warn=session.warn,
-                request=request,
+                directives=directives,
             )
         try:
             _confirm_overrides(
@@ -535,7 +530,7 @@ def _run_build(
                 execution=execution,
                 output=Location((Path(temporary) / "bundle").as_posix()),
                 warn=session.warn,
-                request=request,
+                directives=directives,
             )
         if dry_run:
             from ..build_bundle.preview import preview_build
@@ -647,9 +642,8 @@ def _selection_lines(selection, bindings, *, pruned=None) -> tuple[str, ...]:
             "dependency impacts",
             set(selection.impact.impacted_descendants) - set(selection.impact.imported),
         ),
-        ("prohibited", selection.prohibited),
+        ("kept", selection.kept),
         ("Prohibit rebuild overridden", selection.overridden),
-        ("impact held", selection.impact.held),
         ("selected for build", selection.selected_for_build),
         ("selected for removal", selection.selected_for_drop),
     )

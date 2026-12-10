@@ -571,16 +571,24 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Drop and rebuild the objects whose whole name matches this regular "
-            "expression, though unchanged. A name is the full identity, such as "
-            "Lakehouse/Sales/Tables/Sales.Order or Warehouse/Reporting/Sales.Order, "
-            "or a shorter Tables/Schema.Object, Files/Schema.Object or "
-            "Schema.Object where that names one object. A lib/ helper is named "
-            "by its path, such as lib/dates.py. Their data is "
-            "dropped, and their readers are rebuilt too; the next load refills "
-            "them. A helper is deployed again and the objects that import it "
-            "are rebuilt. Naming a Prohibit rebuild object here rebuilds it, "
-            "after a confirmation. Repeat to name more."
+            "Reset its data, so the next load fills it under the new definition. "
+            "NAME is a regular expression over whole names: the full identity, "
+            "such as Lakehouse/Sales/Tables/Sales.Order or "
+            "Warehouse/Reporting/Sales.Order, or a shorter Tables/Schema.Object, "
+            "Files/Schema.Object or Schema.Object where that names one object. A "
+            "lib/ helper is named by its path, such as lib/dates.py. Naming a "
+            "Prohibit rebuild Table or Folder asks first. Repeat to name more."
+        ),
+    )
+    build.add_argument(
+        "--no-rebuild",
+        dest="no_rebuild",
+        action="append",
+        metavar="NAME",
+        help=(
+            "Keep its data; its new definition still applies (as Prohibit "
+            "rebuild, for this Build). NAME is written as --rebuild takes it. "
+            "Repeat to name more."
         ),
     )
     build.add_argument(
@@ -589,31 +597,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="NAME",
         help=(
-            "Stop impact at the objects this regular expression names, written as "
-            "--rebuild takes them. A changed "
-            "or rebuilt object brings down the installed objects that read it, "
-            "and a changed lib/ helper the objects that import it; "
-            "one named here is kept as installed when impact reaches it, and is "
-            "rebuilt without bringing down its readers when it changed itself. "
-            "A helper named here is still deployed, and the objects importing "
-            "it are kept. Other paths still impact. Repeat to name more."
+            "Its change goes no further; nothing below it is rebuilt, and its "
+            "build date stays. NAME is written as --rebuild takes it. Repeat to "
+            "name more."
         ),
     )
     build.add_argument(
-        "--build-policy",
-        dest="build_policy",
+        "--build-selection",
+        dest="build_selection",
         metavar="FILE",
         help=(
-            "YAML file with rebuild and no_impact lists of names, as the flags "
-            "take them. They combine with the flags and apply in full each time "
-            "the file is given."
+            "YAML file with rebuild, no_rebuild and no_impact lists of names, "
+            "meaning what --rebuild, --no-rebuild and --no-impact mean. They "
+            "combine with the flags and apply in full each time the file is "
+            "given. Keep no_impact in the file until a Build with it has "
+            "succeeded."
         ),
     )
     build.add_argument(
         "--yes",
         action="store_true",
         help=(
-            "Rebuild the Prohibit rebuild objects --rebuild or a build policy "
+            "Rebuild the Prohibit rebuild objects --rebuild or a build selection "
             "names, without asking."
         ),
     )
@@ -2668,8 +2673,9 @@ def _build_once(args: argparse.Namespace) -> int:
                 bundle_path=args.bundle_path,
                 concurrency=args.concurrency,
                 rebuild=getattr(args, "rebuild", None),
+                no_rebuild=getattr(args, "no_rebuild", None),
                 no_impact=getattr(args, "no_impact", None),
-                build_policy=getattr(args, "build_policy", None),
+                build_selection=getattr(args, "build_selection", None),
                 confirm=lambda objects: _confirm_overrides(args, objects),
                 session=opened,
                 **_command_context(workspace),

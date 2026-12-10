@@ -25,9 +25,9 @@ class BuildPreview(ReportAlias):
 
     @property
     def directives(self):
-        """What the Build was asked to rebuild and where impact stops, resolved."""
+        """The Build's directives, resolved."""
 
-        from .policy import BuildDirectives
+        from .directives import BuildDirectives
 
         envelope = thaw_value(self.plan.build_envelope or {})
         selection = envelope.get("selection", {}) if isinstance(envelope, dict) else {}
@@ -339,8 +339,8 @@ def _describe_action(
             consequences.extend(
                 (
                     "Remove the destination shortcut, retaining its source content",
-                    "SHALLOW CLONE the physical source Delta Table; development writes are local",
-                    "Source VACUUM and retention can invalidate data files referenced by the shallow clone",
+                    "Copy the source Delta Table's rows into a new local Table created as the source was",
+                    "The copy reads only its own files; development writes are local",
                 )
             )
     if "refresh" in operations and action.kind in {
@@ -394,7 +394,7 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
     envelope = thaw_value(plan.build_envelope)
     assert isinstance(envelope, dict)
     selection = envelope["selection"]
-    from .incremental import BuildSelection
+    from .selection import BuildSelection
 
     decided = BuildSelection.from_mapping(selection)
     candidates = {
@@ -414,14 +414,9 @@ def preview_build(bundle, *, repository, bindings, state) -> BuildPreview:
     validation_ids = set(old_validations) | published_definitions | removed_definitions
     categories = (
         (
-            "prohibited",
-            set(selection["prohibited"]),
-            "Prohibit Rebuild retains the existing object",
-        ),
-        (
-            "held",
-            set(selection["impact"].get("held", ())),
-            "A no-impact instruction keeps it; impact stops here",
+            "kept",
+            set(selection["kept"]),
+            "Prohibit Rebuild or no_rebuild keeps its data",
         ),
         (
             "requested",

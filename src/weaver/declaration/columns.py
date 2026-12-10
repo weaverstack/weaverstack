@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..errors import BuildError
+from .clustering import CLUSTER_BY
 from .metadata import SesDocument
 
 
@@ -30,6 +31,11 @@ def metadata_column_references(document: SesDocument) -> tuple[tuple[str, str], 
     references.extend(
         ("Comparison exclusions", column)
         for column in document.declared_comparison_exclusions
+    )
+    # Weaver adds its own columns after the built ones, so they always exist.
+    managed = {column.name for column in document.internal_columns}
+    references.extend(
+        (CLUSTER_BY, column) for column in document.cluster_by if column not in managed
     )
     references.extend(
         ("Column notes", column.name)

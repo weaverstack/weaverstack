@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from ..errors import DiscoveryError
+from .clustering import CLUSTER_BY, tsql_cluster_clause
 from .columns import metadata_column_references
 from .metadata import SesDocument
 from .sql_shaping import (
@@ -155,21 +156,57 @@ def _render_inferred_create(
         "ddl/infer_create_table",
         temp_object_literal=temp_literal,
         metadata_validation_sql=_render_metadata_validation(document, temp_literal),
+        cluster_type_validation_sql=_render_cluster_type_validation(
+            document, temp_literal, mapping
+        ),
         identity_guard_sql=_render_identity_guard(identity, temp_literal)
         + _render_internal_guard(document.signature_column, temp_literal),
         column_ceiling_sql=_render_column_ceiling(document, temp_literal),
         identity_column_sql=_render_identity_union(identity),
         signature_column_sql=_render_signature_union(document.signature_column),
         first_ordinal="0" if identity else "1",
-        primary_key_columns_cte=_render_primary_key_cte(document.primary_key),
+        primary_key_columns_cte=_render_primary_key_cte(document.key_columns),
         not_null_columns_cte=_render_name_only_cte(document.not_null),
         type_case=_render_type_case(mapping),
         target_table_literal=_sql_literal(target),
         # Both are written into a literal that builds the statement, and an
         # object name may hold an apostrophe.
         quoted_target=_escape_literal(target),
+        quoted_cluster_clause=_escape_literal(tsql_cluster_clause(document.cluster_by)),
         quoted_pk_constraint=_escape_literal(_pk_constraint_name(document.qualified)),
     )
+
+
+def _render_cluster_type_validation(
+    document: SesDocument, temp_literal: str, mapping: dict
+) -> str:
+    """Refuse a ``Cluster by`` column whose inferred type a Warehouse cannot cluster.
+
+    A declared type is refused when the document is parsed. An inferred one is
+    known only here, once the query's shape has been mapped to Warehouse types.
+    """
+
+    managed = {column.name for column in document.internal_columns}
+    columns = [name for name in document.cluster_by if name not in managed]
+    if not columns:
+        return ""
+    values = _leading_comma_list(
+        [f"({_sql_literal(name)})" for name in columns],
+        first_indent="        ",
+        comma_indent="      ",
+    )
+    return render_sql_template(
+        "ddl/cluster_type_validation",
+        temp_object_literal=temp_literal,
+        cluster_columns_cte=(
+            "    select column_name\n"
+            "    from (values\n"
+            f"{values}\n"
+            "    ) as declared_cluster(column_name)"
+        ),
+        type_case=_render_type_case(mapping),
+        cluster_by_literal=_sql_literal(CLUSTER_BY),
+    ).rstrip()
 
 
 def managed_column_count(document: SesDocument) -> int:
@@ -271,10 +308,23 @@ def _render_declared_create(document: SesDocument, temp_table: str) -> str:
         temp_object_literal=temp_literal,
         metadata_validation_sql=_render_metadata_validation(document, temp_literal),
         declared_columns_cte=_render_declared_columns_cte(document),
-        declared_column_definitions=_render_declared_definitions(document),
-        target_table=target,
+        create_table_sql=declared_create_statement(document, target),
         target_table_literal=_sql_literal(target),
         pk_alter_sql=_render_declared_pk(document, target),
+    )
+
+
+def declared_create_statement(document: SesDocument, target: str) -> str:
+    """The ``create table`` for a declared table, at the quoted name ``target``.
+
+    Its columns and its clustering, as the Build creates them. The in-place
+    shape check creates the same table under a scratch name, so a statement
+    Fabric refuses fails that check before anything else in the plan.
+    """
+
+    return (
+        f"create table {target} (\n{_render_declared_definitions(document)}\n)"
+        f"{tsql_cluster_clause(document.cluster_by)};"
     )
 
 
@@ -300,7 +350,7 @@ def _render_declared_columns_cte(document: SesDocument) -> str:
 def _render_declared_pk(document: SesDocument, target: str) -> str:
     if not document.primary_key:
         return ""
-    columns = ", ".join(_quote_part(name) for name in document.primary_key)
+    columns = ", ".join(_quote_part(name) for name in document.key_columns)
     constraint = _pk_constraint_name(document.qualified)
     return (
         f"\nalter table {target} add constraint {constraint} "

@@ -17,7 +17,6 @@ from .bundle import (
     write_bundle,
 )
 from .documents import RenderedAction, render_document_build_action
-from .incremental import BuildSelection, Impact, determine_impact
 from .installer import execute_install_action
 from .models import (
     BuildBatch,
@@ -27,6 +26,7 @@ from .models import (
 )
 from .planner import PlannedItem, generate_item_build_bundle, plan_item_build
 from .report import InstallationReport
+from .selection import BuildSelection, Impact, determine_impact
 from .targets import (
     BoundTarget,
     ItemBinding,

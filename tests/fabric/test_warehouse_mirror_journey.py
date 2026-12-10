@@ -346,6 +346,22 @@ def _change(estate) -> None:
     path.write_text(changed, encoding="utf-8")
 
 
+#: The primary key constraint a Warehouse table has, in key order.
+_PRIMARY_KEY = """
+select string_agg(convert(nvarchar(max), c.name), N', ')
+           within group (order by ic.key_ordinal) as [Key]
+  from sys.key_constraints as k
+  join sys.index_columns as ic
+    on ic.object_id = k.parent_object_id
+   and ic.index_id = k.unique_index_id
+  join sys.columns as c
+    on c.object_id = ic.object_id
+   and c.column_id = ic.column_id
+ where k.parent_object_id = object_id(N'[Wh].[Customer]', 'U')
+   and k.type = 'PK'
+"""
+
+
 def _protected_ctas(run, estate):
     """Localise an unchanged borrowed Table through the same Warehouse session."""
     identity = "Wh.Customer"
@@ -380,6 +396,8 @@ def _protected_ctas(run, estate):
     )
     after = _observe(run)
     assert after.objects[identity] == "U" and identity not in after.borrowed
+    copied_key = [dict(row) for row in run.target_sql.query(_PRIMARY_KEY)]
+    source_key = [dict(row) for row in run.source_sql.query(_PRIMARY_KEY)]
     assert after.bookmarks[identity] == before.bookmarks[identity]
     run.target_sql.execute("UPDATE [Wh].[Customer] SET [CustomerName] = N'dev edit'")
     assert (
@@ -402,6 +420,8 @@ def _protected_ctas(run, estate):
         "bookmark_retained": True,
         "independent_writes": True,
         "repeat_materialisation_actions": 0,
+        "copied_key": copied_key,
+        "source_key": source_key,
     }
 
 
@@ -543,6 +563,17 @@ def _relations(estate: Estate) -> dict[str, str]:
 def test_protected_warehouse_ctas_retains_rows_bookmark_and_source(journey):
     journey.require("protected CTAS and independent writes")
     assert journey["protected CTAS and independent writes"].result["source_unchanged"]
+
+
+@weaver_test(remote=True)
+def test_a_protected_warehouse_copy_has_its_sources_key(journey):
+    """``CREATE TABLE AS SELECT`` copies no constraint; the copy is given one."""
+
+    journey.require("protected CTAS and independent writes")
+    result = journey["protected CTAS and independent writes"].result
+
+    assert result["copied_key"] == [{"Key": "CustomerId"}]
+    assert result["copied_key"] == result["source_key"]
 
 
 @weaver_test(remote=True)

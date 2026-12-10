@@ -347,7 +347,7 @@ def test_a_schema_shortcuts_identity_survives_the_manifest():
     folder = WeaverDocumentId.parse("Lakehouse/Curated/Files/Sales.Incoming")
     selection = BuildSelection(
         impact=Impact(new=(schema, table), changed=(folder,), impacted_descendants=()),
-        prohibited=(),
+        kept=(),
         selected_for_drop=(),
         selected_for_build=(schema, table, folder),
     )

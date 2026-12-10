@@ -1,5 +1,7 @@
 """Protected borrowed contents take a preserving physical path during Build."""
 
+from dataclasses import replace
+
 import pytest
 from factories import (
     ITEM,
@@ -20,7 +22,9 @@ from test_lakehouse_mirror_lifecycle_cycle import (
 )
 
 from weaver.build_bundle import WarehouseBinding, generate_item_build_bundle
+from weaver.catalogue import Catalogue
 from weaver.catalogue.builtin import BUILTIN_ITEM
+from weaver.catalogue.tables import REGISTRY
 from weaver.declaration import parse_item_repository
 from weaver.locations import Location
 from weaver.store import FilesystemStore
@@ -71,8 +75,11 @@ def protected_case(tmp_path, kind="folder"):
 def test_edited_protected_mirror_is_materialised_instead_of_reset(tmp_path, kind):
     bundle, identity = protected_case(tmp_path, kind)
     physical = [a for a in plan_actions(bundle) if a.resource_node_id == str(identity)]
-    assert [a.kind for a in physical] == ["materialise_mirror"]
-    assert physical[0].executor == "materialise_mirror"
+    # A kept Table whose document changed has its declared shape read first.
+    checked = ["verify_table"] if kind == "table" else []
+    assert sorted(a.kind for a in physical) == ["materialise_mirror", *checked]
+    (copy,) = [a for a in physical if a.kind == "materialise_mirror"]
+    assert copy.executor == "materialise_mirror"
 
 
 @weaver_test()
@@ -88,7 +95,9 @@ def test_materialisation_does_not_reset_the_retained_contents_bookmark(tmp_path,
             ]
 
 
-def protected_warehouse_case(tmp_path):
+def protected_warehouse_case(tmp_path, *, without=()):
+    """``without`` names ``_`` objects the mirrored source was built without."""
+
     from test_mirror_lifecycle_cycle import BORROWED, _build, _estate
     from warehouse_mirror import ITEM as WAREHOUSE_ITEM
     from warehouse_mirror import (
@@ -110,13 +119,29 @@ def protected_warehouse_case(tmp_path):
     installed = parse_item_repository(Location(str(root)))
     path.write_text(protected.replace("Description:", "Description: changed ", 1))
     changed = parse_item_repository(Location(str(root)))
+    catalogue = with_borrowed(built_catalogue(installed, mirror_bindings()), *BORROWED)
+    inventory = mirror_inventory(installed, borrowed=BORROWED)
+    if without:
+        item = item_id(WAREHOUSE_ITEM)
+        rows = {each: dict(tables) for each, tables in catalogue.rows.items()}
+        rows[item][REGISTRY.name] = tuple(
+            row
+            for row in rows[item][REGISTRY.name]
+            if (row["schema_name"], row["object_name"])
+            not in {("_", name) for name in without}
+        )
+        catalogue = Catalogue(rows=rows, materialised=catalogue.materialised)
+        absent = {f"_.{name}" for name in without}
+        inventory = replace(
+            inventory,
+            views=tuple(v for v in inventory.views if v not in absent),
+            procedures=tuple(p for p in inventory.procedures if p not in absent),
+        )
     _, bundle = _build(
         changed,
         tmp_path / "warehouse-bundle",
-        catalogue=with_borrowed(
-            built_catalogue(installed, mirror_bindings()), *BORROWED
-        ),
-        inventory=mirror_inventory(installed, borrowed=BORROWED),
+        catalogue=catalogue,
+        inventory=inventory,
     )
     return bundle, mirror_object("Customer")
 
@@ -135,6 +160,37 @@ def test_protected_warehouse_wrapper_table_plans_native_materialisation_without_
         target for target in bundle.plan.targets if target.kind == "warehouse"
     )
     assert physical[0].resources == ("warehouse:" + target.item_id,)
+
+
+def _copy(bundle, identity):
+    (copy,) = [
+        a
+        for a in plan_actions(bundle)
+        if a.kind == "materialise_mirror" and a.resource_node_id == str(identity)
+    ]
+    return copy
+
+
+@weaver_test()
+def test_a_warehouse_copy_waits_for_the_procedure_that_gives_it_its_key(tmp_path):
+    """A source built before ``_.[Reconcile keys]`` existed mirrors without it."""
+
+    bundle, identity = protected_warehouse_case(
+        tmp_path, without=("Reconcile keys", "KeyDictionary")
+    )
+
+    # The procedure, and the item's ``_`` views, which hold the dictionary's.
+    assert set(_copy(bundle, identity).depends_on) == {
+        "runtime-Warehouse--Model--procedure-_--Reconcile-keys",
+        "shortcuts-Warehouse--Model",
+    }
+
+
+@weaver_test()
+def test_a_warehouse_copy_waits_for_nothing_the_mirror_already_holds(tmp_path):
+    bundle, identity = protected_warehouse_case(tmp_path)
+
+    assert _copy(bundle, identity).depends_on == ("catalogue-before-build",)
 
 
 @weaver_test()
@@ -196,7 +252,7 @@ def test_materialisation_progress_names_bound_source_and_destination_without_act
 
 @weaver_test()
 @pytest.mark.parametrize("kind", ["table", "warehouse"])
-def test_native_table_dry_run_names_mechanism_and_clone_retention(tmp_path, kind):
+def test_native_table_dry_run_names_the_copy_mechanism(tmp_path, kind):
     from weaver.build_bundle.preview import BuildPreview
 
     bundle, _ = (
@@ -213,4 +269,6 @@ def test_native_table_dry_run_names_mechanism_and_clone_retention(tmp_path, kind
     if kind == "warehouse":
         assert "CTAS" in text and "wrapper View" in text
     else:
-        assert "SHALLOW CLONE" in text and "VACUUM" in text and "retention" in text
+        assert "Copy the source Delta Table's rows" in text
+        assert "reads only its own files" in text
+        assert "CLONE" not in text and "VACUUM" not in text

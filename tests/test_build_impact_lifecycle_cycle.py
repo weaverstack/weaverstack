@@ -1,10 +1,13 @@
 """What Builds in sequence rebuild and keep, under ``rebuild`` and ``no_impact``.
 
-A Build rebuilds what changed and, by impact, every installed object that
-reads it. ``rebuild`` adds objects that did not change, and is the one
-override of Prohibit rebuild. ``no_impact`` stops impact at the objects it
-names. A Prohibit rebuild object impact reaches is kept, and impact goes no
-further through it.
+The rules are AGENTS.md's, Build selection. A Build rebuilds what changed and,
+by impact, every installed object that reads it: nothing stops impact.
+``rebuild`` treats an object as though its definition changed, and is the one
+override of Prohibit rebuild. ``no_impact`` says an object's own change goes
+no further: it is rebuilt with its build date kept, and its readers are not
+impacted. A Prohibit rebuild object impact reaches is kept: never dropped,
+Pending with its Bookmark kept, its date moved, and its readers impacted; one
+whose edit changes its declared key is refused before any work.
 
 Every case drives the public ``weaver.build`` over one estate through the real
 planner and executor (:mod:`support.build_lifecycle`), and asserts what the
@@ -361,35 +364,47 @@ def object_actions(step, short) -> list[str]:
     ]
 
 
-def assert_outcome(life, before, step, *, rebuilt=(), refreshed=(), kept=()):
-    """Every authored object is rebuilt, refreshed in place, or untouched.
+def assert_outcome(
+    life, before, step, *, rebuilt=(), refreshed=(), kept=(), dated=None
+):
+    """Every authored object's outcome, read off the estate the Build left.
 
-    ``rebuilt`` lose their data and are certified again with LoadStatus Pending
-    and the bookmark reset; ``refreshed`` pointers are re-dated and hold no
-    data; everything else keeps its data, Registry row and run state exactly.
-    ``kept`` must also be named in the dry run's Keep group.
+    ``rebuilt`` lose their data and are certified again, Pending with the
+    bookmark reset; ``refreshed`` pointers hold no data; ``kept`` keep their
+    data and Bookmark untouched, go Pending, and run no action but a read of
+    their shape. The build date moves for ``dated``, by default every rebuilt,
+    refreshed and kept object. Everything else keeps its data, Registry row
+    and run state exactly.
     """
 
     assert step.error is None, step.error
     assert step.result.succeeded, step.statuses
+    dated = {*rebuilt, *refreshed, *kept} if dated is None else set(dated)
     for short, node in NODES.items():
         row = life.registered(node.identity)
         old = before.registry[short]
         assert row is not None, f"{short} is no longer certified"
+        moved = row["build_datetime"] != old["build_datetime"]
+        assert moved == (short in dated), (short, "date moved" if moved else "kept")
+        content = life.content(node.target, node.area, node.name)
         if short in rebuilt or short in refreshed:
-            assert row["build_datetime"] != old["build_datetime"], short
             if node.data:
-                assert life.content(node.target, node.area, node.name) == "empty", short
+                assert content == "empty", short
                 result, bookmark = life.status(node.identity)
                 assert result == "pending", short
                 assert is_sentinel(bookmark), short
                 assert object_actions(step, short), (short, step.calls)
+        elif short in kept:
+            assert content == "loaded", short
+            result, bookmark = life.status(node.identity)
+            assert (result, bookmark) == ("pending", before.status[short][1]), short
+            # A kept table's installed shape is only read first.
+            actions = object_actions(step, short)
+            assert all(a.startswith("verify-") for a in actions), (short, actions)
         else:
             assert row == old, f"{short} was re-certified"
             if node.data:
-                assert life.content(node.target, node.area, node.name) == "loaded", (
-                    short
-                )
+                assert content == "loaded", short
                 assert life.status(node.identity) == before.status[short], short
             assert not object_actions(step, short), short
 
@@ -427,7 +442,7 @@ def assert_settled(life):
     return step
 
 
-# --- the generated matrix: one object, its own cause, its own cut --------------------
+# --- the generated matrix: one object, its own cause, its own no_impact -------------
 
 #: What impact reaches from each object, by hand: the objects rebuilt, the
 #: pointers refreshed in place, and the Prohibit rebuild objects kept.
@@ -439,34 +454,37 @@ REACH = {
     "Recent": (("Digest",), (), ()),
     "Drops": ((), (), ()),
     "Back": ((), (), ()),
-    "A": (("B", "C", "WSum", "WLive", "Back"), ("Portable", "Echo"), ("WGuard",)),
-    "WSum": (("WLive", "Back"), ("Echo",), ("WGuard",)),
+    "A": (
+        ("B", "C", "WSum", "WLive", "WTail", "Back"),
+        ("Portable", "Echo"),
+        ("WGuard",),
+    ),
+    "WSum": (("WLive", "WTail", "Back"), ("Echo",), ("WGuard",)),
     "WLive": ((), (), ()),
-    "Portable": (("WSum", "WLive", "Back"), ("Echo",), ("WGuard",)),
-    "P1": ((), (), ("Guard",)),
+    "Portable": (("WSum", "WLive", "WTail", "Back"), ("Echo",), ("WGuard",)),
+    "P1": (("P3",), (), ("Guard",)),
+    "Kept": (("KeptChild",), (), ()),
 }
 
-#: The pointers standing directly on an object.
-ON = {"A": ("Portable",), "WSum": ("Echo",)}
 
 CAUSES = ("changed", "rebuild")
-CUTS = ("none", "self")
+NO_IMPACT = ("none", "self")
 
 
 @dataclass(frozen=True)
 class Single:
     subject: str
     cause: str
-    cut: str
+    no_impact: str
 
     @property
     def id(self) -> str:
-        return f"{self.subject}-{self.cause}-cut_{self.cut}"
+        return f"{self.subject}-{self.cause}-no_impact_{self.no_impact}"
 
 
 SINGLES = [
-    Single(subject, cause, cut)
-    for subject, cause, cut in itertools.product(REACH, CAUSES, CUTS)
+    Single(subject, cause, no_impact)
+    for subject, cause, no_impact in itertools.product(REACH, CAUSES, NO_IMPACT)
 ]
 
 
@@ -475,41 +493,50 @@ def _arguments(case: Single) -> dict:
     arguments = {}
     if case.cause == "rebuild":
         arguments["rebuild"] = [name]
-    if case.cut == "self":
+    if case.no_impact == "self":
         arguments["no_impact"] = [name]
     return arguments
 
 
 @weaver_test()
 @pytest.mark.parametrize("case", SINGLES, ids=lambda case: case.id)
-def test_one_object_its_cause_and_its_cut(life, case):
+def test_one_object_its_cause_and_its_no_impact(life, case):
     if case.cause == "changed":
         change(life, case.subject)
     arguments = _arguments(case)
-    descendants, pointers, guarded = REACH[case.subject]
-    if case.cut == "self":
-        descendants, guarded = (), ()
-        # A pointer standing directly on a cut object is refreshed in place,
-        # so it reads the rebuilt object; impact stops beyond it.
-        pointers = tuple(p for p in pointers if p in ON.get(case.subject, ()))
     subject = NODES[case.subject]
+    alone = case.cause == "changed" and case.no_impact == "self"
+    guarded = case.subject in PROTECTED and case.cause == "changed"
+    before = snapshot(life)
+
+    if guarded:
+        # Kept by Prohibit rebuild, Kept would hold its data under the new
+        # primary key its edit declares, so nothing is done.
+        step = life.build(**arguments)
+        assert "cannot keep their data" in str(step.error), step.error
+        assert snapshot(life) == before
+        return
+
+    if case.no_impact == "self":
+        descendants, pointers, kept = (), (), ()
+    else:
+        descendants, pointers, kept = REACH[case.subject]
     cause = "changed" if case.cause == "changed" else "--rebuild"
-    origin = NODES[case.subject].name if not subject.pointer else "Sales.Portable"
+    origin = subject.name if not subject.pointer else "Sales.Portable"
 
     preview = life.build(dry_run=True, **arguments)
     assert preview.error is None, preview.error
-    reasons = {case.subject: cause}
-    reasons.update({short: "impact from" for short in descendants})
+    reasons = {short: "impact from" for short in descendants}
+    if not alone:
+        reasons[case.subject] = cause
     assert_previewed(
-        preview,
-        reasons=reasons,
-        kept={short: "Prohibit rebuild" for short in guarded},
+        preview, reasons=reasons, kept={short: "Prohibit rebuild" for short in kept}
     )
-    if case.cut == "self":
-        assert "impact stops here" in " ".join(
+    if case.no_impact == "self":
+        assert "readers not impacted, by --no-impact" in " ".join(
             e.reason or "" for e in effects_by_name(preview)[subject.name]
         )
-    if descendants and case.cut == "none":
+    if descendants:
         first = descendants[0]
         assert (
             any(
@@ -519,22 +546,28 @@ def test_one_object_its_cause_and_its_cut(life, case):
             or NODES[first].identity.split("/")[1] != subject.identity.split("/")[1]
         )
 
-    before = snapshot(life)
     step = life.build(**arguments)
+    rebuilt = (case.subject, *descendants)
     assert_outcome(
         life,
         before,
         step,
-        rebuilt=(case.subject, *descendants),
+        rebuilt=rebuilt,
         refreshed=pointers,
-        kept=guarded,
+        kept=kept,
+        # Under no_impact its change goes no further: rebuilt, its date kept.
+        dated=None
+        if case.no_impact == "none"
+        else set(rebuilt + pointers + kept) - {case.subject},
     )
+    if subject.pointer:
+        assert any(c.startswith("shortcuts-") for c in step.calls), step.calls
     assert_settled(life)
 
 
 @weaver_test()
 @pytest.mark.parametrize("subject", list(REACH))
-def test_an_unchanged_object_cut_or_not_is_left_alone(life, subject):
+def test_an_unchanged_object_named_in_no_impact_or_not_is_left_alone(life, subject):
     before = snapshot(life)
     step = life.build(no_impact=[NODES[subject].name])
     assert_outcome(life, before, step)

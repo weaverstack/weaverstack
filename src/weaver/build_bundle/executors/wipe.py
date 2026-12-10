@@ -1,8 +1,10 @@
 """Empty one Lakehouse area within the scope a Wipe plan authorised.
 
 Shortcuts beneath the area are detached through the workspace first, and the
-area is swept only after OneLake has released every removed path, so a sweep can
-never delete through a shortcut into its source item. Enumeration happens here,
+area is swept only after OneLake has released every removed path, so the sweep
+does not meet a path OneLake still answers for. The sweep deletes whole entries
+of the area, and OneLake removes only the shortcut when a directory above one is
+deleted, so the source items are left as they were. Enumeration happens here,
 inside the frozen scope.
 """
 

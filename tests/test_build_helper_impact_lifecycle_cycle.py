@@ -4,7 +4,9 @@ A Python document signs its own file, and a helper its own bytes. A changed
 helper still changes what its importers run, so every installed object that
 imports it, directly or through other helpers, is rebuilt as though its own
 file had changed, and impact carries on to what reads them. ``no_impact``
-naming the helper cuts those import paths; the helper is still deployed.
+naming the helper sets aside its own change: it is deployed with its build
+date kept, and none of its importers is impacted. Naming a helper that did not
+change sets nothing aside.
 
 The estate: in the Lakehouse Sales, ``lib/dates.py``; ``lib/fiscal.py``,
 which imports it; ``lib/text.py``; and ``lib/pkg/codes.py``, which imports
@@ -222,9 +224,11 @@ NODES = {
 }
 
 #: What a ``lib/dates.py`` change reaches, by hand: Orders, Both and Vault
-#: import it; Ledger imports fiscal, which imports it. Daily and Close read
-#: Orders and Ledger; Reporting reads Orders through Portable. Vault is kept.
-DATES_REACH = ("Orders", "Daily", "Ledger", "Close", "Both", "WSum", "WMix")
+#: import it; Ledger imports fiscal, which imports it. Daily, Close and Audit
+#: read Orders, Ledger and Vault; Reporting reads Orders through Portable.
+#: Vault, Prohibit rebuild, is kept, and impact goes on through it.
+DATES_REACH = ("Orders", "Daily", "Ledger", "Close", "Both", "Audit", "WSum", "WMix")
+DATES_KEPT = ("Vault",)
 
 
 def project() -> dict[str, str]:
@@ -298,40 +302,65 @@ def check_status(life) -> str | None:
 
 
 def assert_outcome(
-    life, before, step, *, rebuilt=(), refreshed=(), copied=(), recertified=()
+    life,
+    before,
+    step,
+    *,
+    rebuilt=(),
+    refreshed=(),
+    copied=(),
+    kept=(),
+    dated=None,
 ):
-    """Every authored object is rebuilt, refreshed in place, or untouched.
+    """Every authored object's outcome, read off the estate the Build left.
 
     ``rebuilt`` lose their data and are certified again with LoadStatus Pending
-    and the bookmark reset; ``refreshed`` pointers are re-dated and hold no
-    data; ``copied`` are borrowed objects materialised from their source;
-    ``recertified`` keep their data and run state under a new Registry row;
-    everything else keeps its data, Registry row and run state exactly.
+    and the bookmark reset; ``refreshed`` pointers hold no data; ``copied``
+    are borrowed objects materialised from their source; ``kept`` keep their
+    data and Bookmark and go Pending. The build date moves for ``dated``, by
+    default every
+    rebuilt, refreshed, copied and kept object. Everything else keeps its
+    data, Registry row and run state exactly.
     """
 
     assert step.error is None, step.error
     assert step.result.succeeded, step.statuses
+    dated = {*rebuilt, *refreshed, *copied, *kept} if dated is None else set(dated)
     for short, node in NODES.items():
         registry, status, content = before[short]
         row = life.registered(node.identity)
         assert row is not None, f"{short} is no longer certified"
+        moved = row["build_datetime"] != registry["build_datetime"]
+        assert moved == (short in dated), (short, moved)
+        found = life.content(node.target, node.area, node.name)
         if short in (*rebuilt, *refreshed, *copied):
-            assert row["build_datetime"] != registry["build_datetime"], short
             if node.data:
                 expected = "copied" if short in copied else "empty"
-                assert life.content(node.target, node.area, node.name) == expected, (
-                    short
-                )
+                assert found == expected, short
                 result, bookmark = life.status(node.identity)
                 assert result == "pending", short
                 assert is_sentinel(bookmark), short
+        elif short in kept:
+            assert found == content, short
+            assert life.status(node.identity) == ("pending", status[1]), short
         else:
-            if short in recertified:
-                assert row["signature"] != registry["signature"], short
-            else:
-                assert row == registry, f"{short} was re-certified"
+            assert row == registry, f"{short} was re-certified"
             assert life.status(node.identity) == status, short
-            assert life.content(node.target, node.area, node.name) == content, short
+            assert found == content, short
+
+
+def helper_row(life, path: str, item: str = SALES) -> dict:
+    """A helper's Registry row."""
+
+    from weaver.declaration.model import WeaverItemId
+
+    item_type, item_name = item.split("/")
+    (row,) = [
+        row
+        for row in life.rows[WeaverItemId(item_type, item_name)]["Registry"]
+        if f"{row.get('schema_name')}/{row.get('object_name')}" == f"_/Load/{path}"
+    ]
+    return copy.deepcopy(row)
 
 
 def assert_settled(life):
@@ -396,13 +425,21 @@ def test_a_helper_edit_rebuilds_its_importers_and_their_readers(life, revised):
             "Vault": "imports lib/dates.py, which changed",
             "Daily": "impact from Sales.Orders",
             "Close": "impact from Sales.Ledger",
+            "Audit": "impact from Sales.Vault",
         },
     )
     assert "Prohibit rebuild" in " ".join(reasons(preview)["Sales.Vault"])
 
     before = snapshot(life)
     step = life.build()
-    assert_outcome(life, before, step, rebuilt=DATES_REACH, refreshed=("Portable",))
+    assert_outcome(
+        life,
+        before,
+        step,
+        rebuilt=DATES_REACH,
+        refreshed=("Portable",),
+        kept=DATES_KEPT,
+    )
     assert helper_deployed(step, "lib/dates.py")
     assert not helper_deployed(step, "lib/dates.py", STOCK)
     assert check_status(life) == "pending"
@@ -466,7 +503,12 @@ def test_both_items_same_named_helpers_changed_rebuild_each_items_importers(life
     before = snapshot(life)
     step = life.build()
     assert_outcome(
-        life, before, step, rebuilt=(*DATES_REACH, "Items"), refreshed=("Portable",)
+        life,
+        before,
+        step,
+        rebuilt=(*DATES_REACH, "Items"),
+        refreshed=("Portable",),
+        kept=DATES_KEPT,
     )
     assert_settled(life)
 
@@ -482,22 +524,24 @@ def test_a_mention_in_a_comment_or_string_is_not_an_import(life):
     assert life.content(plain.target, plain.area, plain.name) == "loaded"
 
 
-# --- cutting a helper ---------------------------------------------------------------
+# --- no_impact on a helper --------------------------------------------------------
 
 
 @weaver_test()
-@pytest.mark.parametrize("route", ["api", "cli", "policy", "full-name"])
-def test_a_cut_helper_is_deployed_and_its_importers_are_kept(life, tmp_path, route):
+@pytest.mark.parametrize("route", ["api", "cli", "selection", "full-name"])
+def test_a_no_impact_helper_is_deployed_and_impacts_none_of_its_importers(
+    life, tmp_path, route
+):
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     pattern = r"lib/dates\.py"
     if route == "api":
         options = {"no_impact": [pattern]}
     elif route == "cli":
         options = {"cli": ["--no-impact", pattern, "--yes"]}
-    elif route == "policy":
-        path = tmp_path / "policy.yml"
+    elif route == "selection":
+        path = tmp_path / "selection.yml"
         path.write_text(f"no_impact:\n  - '{pattern}'\n", encoding="utf-8")
-        options = {"build_policy": str(path)}
+        options = {"build_selection": str(path)}
     else:
         options = {"no_impact": [rf"Lakehouse/Sales/{pattern}"]}
 
@@ -506,24 +550,24 @@ def test_a_cut_helper_is_deployed_and_its_importers_are_kept(life, tmp_path, rou
             items=[SALES, REPORTING], cli=["--dry-run", *options["cli"][:2]]
         )
         assert preview.cli["code"] == 0, preview.cli
-        assert "--no-impact on lib/dates.py" in preview.cli["stdout"]
         assert not preview.calls
     else:
         preview = life.build(dry_run=True, items=[SALES, REPORTING], **options)
-        held = reasons(preview)
-        label = "no_impact in build policy" if route == "policy" else "--no-impact"
+        assert preview.error is None, preview.error
+        named = reasons(preview)
         for short in ("Orders", "Both", "Ledger", "Vault"):
-            assert f"{label} on lib/dates.py" in " ".join(held[NODES[short].name]), (
-                short,
-                held,
-            )
+            assert NODES[short].name not in named, (short, named)
 
+    helper = helper_row(life, "lib/dates.py")
     before = snapshot(life)
     step = life.build(items=[SALES, REPORTING], **options)
     if route == "cli":
         assert step.cli["code"] == 0, step.cli
     assert_outcome(life, before, step)
     assert helper_deployed(step, "lib/dates.py")
+    after = helper_row(life, "lib/dates.py")
+    assert after["signature"] != helper["signature"]
+    assert after["build_datetime"] == helper["build_datetime"]
     assert check_status(life) == "succeeded"
     assert_settled(life)
 
@@ -542,26 +586,33 @@ def test_a_helper_path_two_selected_items_share_is_refused_before_work(life):
 
 
 @weaver_test()
-def test_a_cut_on_a_helper_between_stops_only_the_paths_through_it(life):
+def test_no_impact_on_an_unchanged_helper_between_sets_nothing_aside(life):
+    """``fiscal`` did not change, so ``dates`` still reaches Ledger through it."""
+
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     preview = life.build(dry_run=True, no_impact=[r"Lakehouse/Sales/lib/fiscal\.py"])
-    assert "--no-impact on lib/fiscal.py" in " ".join(reasons(preview)["Sales.Ledger"])
+    assert_reasons(
+        preview,
+        {"Ledger": "imports lib/dates.py, which changed, through lib/fiscal.py"},
+    )
     before = snapshot(life)
     step = life.build(no_impact=[r"Lakehouse/Sales/lib/fiscal\.py"])
     assert_outcome(
         life,
         before,
         step,
-        rebuilt=("Orders", "Daily", "Both", "WSum", "WMix"),
+        rebuilt=DATES_REACH,
         refreshed=("Portable",),
+        kept=DATES_KEPT,
     )
-    assert check_status(life) == "succeeded"
+    assert check_status(life) == "pending"
     assert_settled(life)
 
 
 @weaver_test()
-def test_a_cut_on_an_importer_rebuilds_it_and_keeps_its_readers(life):
-    """Its code changed, so it is rebuilt; its pointer is refreshed in place."""
+def test_no_impact_on_an_importer_keeps_its_date_and_spares_its_readers(life):
+    """What it runs changed, and that change goes no further: it is rebuilt
+    with its date kept."""
 
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     preview = life.build(dry_run=True, no_impact=[r"Sales\.Orders"])
@@ -569,7 +620,7 @@ def test_a_cut_on_an_importer_rebuilds_it_and_keeps_its_readers(life):
         preview,
         {
             "Orders": "imports lib/dates.py, which changed; "
-            "impact stops here by --no-impact"
+            "readers not impacted, by --no-impact"
         },
     )
     before = snapshot(life)
@@ -578,15 +629,16 @@ def test_a_cut_on_an_importer_rebuilds_it_and_keeps_its_readers(life):
         life,
         before,
         step,
-        rebuilt=("Orders", "Ledger", "Close", "Both"),
-        refreshed=("Portable",),
+        rebuilt=("Orders", "Ledger", "Close", "Both", "Audit"),
+        kept=DATES_KEPT,
+        dated={"Ledger", "Close", "Both", "Audit", *DATES_KEPT},
     )
     assert check_status(life) == "pending"
     assert_settled(life)
 
 
 @weaver_test()
-def test_an_importer_that_changed_itself_is_rebuilt_under_a_helper_cut(life):
+def test_an_importer_that_changed_itself_is_rebuilt_under_a_helper_no_impact(life):
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     edit_node(life, "Orders")
     preview = life.build(dry_run=True, no_impact=[r"Lakehouse/Sales/lib/dates\.py"])
@@ -603,7 +655,7 @@ def test_an_importer_that_changed_itself_is_rebuilt_under_a_helper_cut(life):
     assert_settled(life)
 
 
-# --- rebuild, alone and with cuts ---------------------------------------------------
+# --- rebuild, alone and with no_impact ---------------------------------------------------
 
 
 @weaver_test()
@@ -612,7 +664,14 @@ def test_rebuild_naming_a_helper_rebuilds_what_imports_it(life):
     assert_reasons(preview, {"Orders": "imports lib/dates.py, rebuilt by --rebuild"})
     before = snapshot(life)
     step = life.build(rebuild=[r"Lakehouse/Sales/lib/dates\.py"])
-    assert_outcome(life, before, step, rebuilt=DATES_REACH, refreshed=("Portable",))
+    assert_outcome(
+        life,
+        before,
+        step,
+        rebuilt=DATES_REACH,
+        refreshed=("Portable",),
+        kept=DATES_KEPT,
+    )
     assert helper_deployed(step, "lib/dates.py")
     assert_settled(life)
 
@@ -623,63 +682,76 @@ def test_a_helper_edit_and_a_rebuild_of_an_unrelated_table_combine(life):
     before = snapshot(life)
     step = life.build(rebuild=[r"Sales\.Plain"])
     assert_outcome(
-        life, before, step, rebuilt=(*DATES_REACH, "Plain"), refreshed=("Portable",)
+        life,
+        before,
+        step,
+        rebuilt=(*DATES_REACH, "Plain"),
+        refreshed=("Portable",),
+        kept=DATES_KEPT,
     )
     assert_settled(life)
 
 
 @weaver_test()
-def test_rebuild_and_cut_on_one_importer_rebuild_it_alone(life):
+def test_rebuild_and_no_impact_on_one_importer_rebuild_it_alone(life):
+    """Both: rebuilt, its date kept, its readers and pointer not impacted."""
+
     before = snapshot(life)
     step = life.build(rebuild=[r"Sales\.Orders"], no_impact=[r"Sales\.Orders"])
-    assert_outcome(life, before, step, rebuilt=("Orders",), refreshed=("Portable",))
+    assert_outcome(life, before, step, rebuilt=("Orders",), dated=())
     assert_settled(life)
 
 
 @weaver_test()
-def test_a_helper_edit_with_rebuild_and_cut_on_one_importer(life):
+def test_a_helper_edit_with_rebuild_and_no_impact_on_one_importer(life):
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     before = snapshot(life)
     step = life.build(rebuild=[r"Sales\.Orders"], no_impact=[r"Sales\.Orders"])
+    rebuilt = ("Orders", "Ledger", "Close", "Both", "Audit")
     assert_outcome(
         life,
         before,
         step,
-        rebuilt=("Orders", "Ledger", "Close", "Both"),
-        refreshed=("Portable",),
+        rebuilt=rebuilt,
+        kept=DATES_KEPT,
+        dated=(*rebuilt[1:], *DATES_KEPT),
     )
     assert_settled(life)
 
 
 @weaver_test()
-def test_a_build_policy_combining_rebuild_and_cuts_on_helpers_and_tables(
+def test_a_build_selection_combining_rebuild_and_no_impact_on_helpers_and_tables(
     life, tmp_path
 ):
-    path = tmp_path / "policy.yml"
+    path = tmp_path / "selection.yml"
     path.write_text(
         "rebuild:\n  - 'Sales\\.Orders'\n"
         "no_impact:\n  - 'Sales\\.Orders'\n  - 'Lakehouse/Sales/lib/fiscal\\.py'\n",
         encoding="utf-8",
     )
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
-    preview = life.build(dry_run=True, build_policy=str(path))
+    preview = life.build(dry_run=True, build_selection=str(path))
     assert_reasons(
         preview,
         {
-            "Orders": "rebuild in build policy; "
-            "impact stops here by no_impact in build policy",
+            "Orders": "rebuild in build selection; "
+            "readers not impacted, by no_impact in build selection",
             "Both": "imports lib/dates.py, which changed",
+            "Ledger": "imports lib/dates.py, which changed, through lib/fiscal.py",
         },
     )
-    assert "no_impact in build policy on lib/fiscal.py" in " ".join(
-        reasons(preview)["Sales.Ledger"]
-    )
     before = snapshot(life)
-    step = life.build(build_policy=str(path))
+    step = life.build(build_selection=str(path))
+    rebuilt = ("Orders", "Ledger", "Close", "Both", "Audit")
     assert_outcome(
-        life, before, step, rebuilt=("Orders", "Both"), refreshed=("Portable",)
+        life,
+        before,
+        step,
+        rebuilt=rebuilt,
+        kept=DATES_KEPT,
+        dated=(*rebuilt[1:], *DATES_KEPT),
     )
-    assert check_status(life) == "succeeded"
+    assert check_status(life) == "pending"
     assert_settled(life)
 
 
@@ -693,11 +765,7 @@ def test_a_prohibit_rebuild_importer_is_kept_until_rebuild_names_it(life):
     step = life.build(rebuild=[r"Sales\.Vault"], answer=True)
     assert step.asked == [(NODES["Vault"].identity,)]
     assert_outcome(
-        life,
-        before,
-        step,
-        rebuilt=(*DATES_REACH, "Vault", "Audit"),
-        refreshed=("Portable",),
+        life, before, step, rebuilt=(*DATES_REACH, "Vault"), refreshed=("Portable",)
     )
     assert_settled(life)
 
@@ -747,7 +815,7 @@ def test_a_borrowed_protected_importer_is_materialised_without_asking(life):
 
 
 @weaver_test()
-def test_a_borrowed_importer_under_a_helper_cut_stays_borrowed(life):
+def test_a_borrowed_importer_under_a_helper_no_impact_stays_borrowed(life):
     borrow(life, "Vault")
     edit(life, f"{SALES}/lib/dates.py", DATES + "# revised\n")
     step = life.build(no_impact=[r"Lakehouse/Sales/lib/dates\.py"], answer=False)
@@ -890,7 +958,12 @@ def test_a_stale_reader_and_a_helper_reaching_one_object_name_the_nearest_root(l
     before = snapshot(life)
     step = life.build()
     assert_outcome(
-        life, before, step, rebuilt=DATES_REACH, refreshed=("Portable", "Other")
+        life,
+        before,
+        step,
+        rebuilt=DATES_REACH,
+        refreshed=("Portable", "Other"),
+        kept=DATES_KEPT,
     )
     assert_settled(life)
 
@@ -950,7 +1023,11 @@ def test_a_helper_edited_since_0_11_built_the_estate_rebuilds_its_importers_once
         step,
         rebuilt=DATES_REACH,
         refreshed=("Portable",),
-        recertified=("Vault",),
+        kept=DATES_KEPT,
+    )
+    assert (
+        life.registered(NODES["Vault"].identity)["signature"]
+        != (before["Vault"][0]["signature"])
     )
     assert check_status(life) == "pending"
     assert_settled(life)

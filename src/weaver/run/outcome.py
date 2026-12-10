@@ -14,6 +14,8 @@ from .result import (
     DISPATCH_EXCEPTION,
     ENDPOINT_REFRESH_FAILURE,
     FAILED,
+    LOAD_REPAIR_FAILED,
+    LOAD_REPAIRED,
     PRIMITIVE_FAILURE,
     PRIMITIVE_REJECTS,
     RESULT_CONTRACT_INVALID,
@@ -22,6 +24,7 @@ from .result import (
     SUCCEEDED_WITH_REJECTS,
     RunFailure,
     error,
+    info,
     reports_outcome,
     warning,
 )
@@ -138,6 +141,36 @@ def status_of(result) -> str:
 
 
 def _messages(node, result) -> tuple:
+    """What the load says of its outcome, then of any repair it made first."""
+
+    return _outcome_messages(node, result) + _repair_messages(node, result)
+
+
+def _repair_messages(node, result) -> tuple:
+    messages = []
+    repaired = getattr(result, "repaired", None)
+    if repaired:
+        messages.append(
+            info(
+                LOAD_REPAIRED,
+                f"{node.node_id} had its {repaired.replace(', ', ' and ')} "
+                "repaired before the load",
+                source=node.primitive_kind,
+            )
+        )
+    failed = getattr(result, "repair_error", None)
+    if failed:
+        messages.append(
+            warning(
+                LOAD_REPAIR_FAILED,
+                f"{node.node_id} was loaded without a repair: {failed}",
+                source=node.primitive_kind,
+            )
+        )
+    return tuple(messages)
+
+
+def _outcome_messages(node, result) -> tuple:
     if result.succeeded:
         return ()
     if getattr(result, "is_refusal", False):

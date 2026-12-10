@@ -22,6 +22,7 @@ from support.weaver_test import weaver_test
 
 from weaver.build_bundle.executors.base import InstallationContext, ResolvedTarget
 from weaver.build_bundle.executors.spark_table import SparkTableExecutor
+from weaver.build_bundle.in_place import VERIFY_TABLE
 from weaver.build_bundle.models import InstallAction
 from weaver.build_bundle.targets import BoundTarget
 from weaver.errors import BuildError, InstallError
@@ -126,10 +127,10 @@ def _payload(**overrides) -> bytes:
     return (json.dumps(payload) + "\n").encode("utf-8")
 
 
-def _action() -> InstallAction:
+def _action(kind="build_table") -> InstallAction:
     return InstallAction(
         id="build-delta-Sales.Customer",
-        kind="build_table",
+        kind=kind,
         resource_node_id="delta:Sales.Customer",
         executor="spark_table",
         payload="payload/x.spark-table.json",
@@ -154,9 +155,9 @@ def _context(capability, destination):
     )
 
 
-def _run(capability, payload: bytes, *, destination=DESTINATION):
+def _run(capability, payload: bytes, *, destination=DESTINATION, kind="build_table"):
     return SparkTableExecutor().execute(
-        _action(), payload, _context(capability, destination)
+        _action(kind), payload, _context(capability, destination)
     )
 
 
@@ -448,6 +449,38 @@ def test_declared_table_uses_declared_types_and_nullability_not_the_query():
         ("CustomerId", "bigint", True),
         ("CustomerName", "string", False),
     ]
+
+
+@weaver_test()
+def test_the_in_place_check_compares_the_declared_shape_and_reads_no_query():
+    """R6: for a Table that keeps its data, only the declared shape is compared
+    with what is installed. The query, which may read something the Build rebuilds, is not
+    described, and nothing is created."""
+
+    installed = [("CustomerId", "bigint"), ("CustomerName", "string")]
+
+    class Installed(_Capability):
+        def many(self, statements, *, exact_case=False):
+            ordered = list(statements)
+            self.calls.append((ordered, exact_case))
+            if ordered[-1].startswith("DESCRIBE TABLE"):
+                columns = installed + [(name, kind) for name, kind, _ in AUDIT]
+                return [{"col_name": n, "data_type": t} for n, t in columns]
+            return [{}]
+
+    capability = Installed([], describe_error=AssertionError("query described"))
+    declared = [["CustomerId", "bigint", True], ["CustomerName", "string", False]]
+    payload = _payload(
+        schema_mode="declared", declared_columns=declared, protocol_minima={}
+    )
+    found = _run(capability, payload, kind=VERIFY_TABLE)
+    assert found["in_place"] is True
+    assert not any(one.upper().startswith(DESCRIBE) for one in capability.statements)
+    assert not capability.creations
+
+    installed[1] = ("CustomerName", "int")
+    with pytest.raises(InstallError, match="cannot keep its data"):
+        _run(capability, payload, kind=VERIFY_TABLE)
 
 
 @weaver_test()

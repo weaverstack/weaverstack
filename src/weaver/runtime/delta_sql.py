@@ -61,6 +61,18 @@ def live_delete_literal() -> str:
     return f"CAST('{AUDIT_LIVE_DELETE_DATETIME}' AS TIMESTAMP)"
 
 
+def is_current(delete_column: str | None = None) -> str:
+    """The predicate that keeps a table's current rows.
+
+    A current row carries the live delete datetime. A row that a load of a
+    tracked table replaced or removed carries the instant of that load.
+    ``delete_column`` is the stored column where it is not a Delta table's.
+    """
+
+    column = delta_audit_names()[2] if delete_column is None else delete_column
+    return f"`{column.replace('`', '``')}` = {live_delete_literal()}"
+
+
 def key_join(left: str, right: str, columns) -> str:
     return " AND ".join(f"{left}.`{c}` = {right}.`{c}`" for c in columns)
 

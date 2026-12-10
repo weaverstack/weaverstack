@@ -362,7 +362,7 @@ def test_a_keyed_table_whose_shape_version_moves_is_selected_for_rebuild(tmp_pat
     change, and the walk carries it exactly as an edited source would.
     """
 
-    from weaver.build_bundle.incremental import declared_signatures, determine_impact
+    from weaver.build_bundle.selection import declared_signatures, determine_impact
     from weaver.declaration.ddl import KEYED_TABLE_VERSION
     from weaver.declaration.source import salted_signature
 

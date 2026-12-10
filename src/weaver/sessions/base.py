@@ -481,13 +481,38 @@ class Session(ABC):
     def execute_run(self, run, *, workspace: Workspace | None = None) -> Any:
         """Execute a load or test run where its work is.
 
-        A client sends a run with Spark work to Fabric whole, so Fabric
-        schedules every node. Anything else runs here.
+        A client sends a run with Spark work to Fabric, so Fabric schedules its
+        nodes. A run that divides has the part needing no Spark run here first,
+        while Spark starts, and only the rest sent. Anything else runs here.
         """
 
-        if run.needs_spark and self.position(workspace) == CLIENT:
+        if not run.needs_spark or self.position(workspace) != CLIENT:
+            return run.call(self)
+        parts = None if run.divide is None else run.divide()
+        if parts is None:
             return self.execute_run_in_fabric(run, workspace=workspace)
-        return run.call(self)
+        here, there = parts
+        from ..run.record import new_workflow_id
+        from .requirements import LIVY
+
+        try:
+            self.prepare((LIVY,), workspace=workspace)
+        except Exception:  # noqa: BLE001 - the send reports Spark in its own terms
+            pass
+        # Both parts record under one workflow. The part run here records
+        # before the part sent, so the two never write the catalogue at once.
+        with self.workflow(self.workflow_id or new_workflow_id()):
+            ran_here = here.call(self)
+            sent = self.execute_run_in_fabric(there, workspace=workspace)
+        return run.combine(ran_here, sent)
+
+    def prepare(self, required, *, workspace: Workspace | None = None) -> Any:
+        """Begin acquiring the declared resources without waiting.
+
+        A host with nothing to acquire ahead of use ignores it.
+        """
+
+        return None
 
     def execute_run_in_fabric(self, run, *, workspace: Workspace | None = None) -> Any:
         """Send ``run`` to Fabric and return its report."""

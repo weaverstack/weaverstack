@@ -491,8 +491,8 @@ def run_source_test(
         )
 
     def divide():
-        spark = tuple(each for each in validations if on_lakehouse(each))
-        rest = tuple(each for each in validations if not on_lakehouse(each))
+        spark = tuple(e for e in validations if _source_reads_spark(workspace, e))
+        rest = tuple(e for e in validations if not _source_reads_spark(workspace, e))
         return (part(rest), part(spark)) if rest and spark else None
 
     order = tuple((None, str(each.logical)) for each in validations)
@@ -566,7 +566,6 @@ def _test_run(runner, *, workspace, started, arguments):
     """
 
     from ..run.entry import run_test_in_fabric
-    from ..run.resolution import SPARK_KINDS
     from ..run.runner import needs_spark
     from ..sessions.program import FabricRun
 
@@ -584,17 +583,49 @@ def _test_run(runner, *, workspace, started, arguments):
 
     def divide():
         nodes = runner.graph.nodes
-        spark = tuple(node for node in nodes if node.primitive_kind in SPARK_KINDS)
-        rest = tuple(node for node in nodes if node.primitive_kind not in SPARK_KINDS)
+        spark = tuple(node for node in nodes if _reads_spark(node))
+        rest = tuple(node for node in nodes if not _reads_spark(node))
         if not (rest and spark):
             return None
         return part(_narrowed(runner, rest)), part(_narrowed(runner, spark))
 
-    order = tuple((node.owner, str(node.logical_id)) for node in runner.graph.nodes)
+    # The order a run reports its nodes in, so a divided run reads as one.
+    order = tuple((node.owner, str(node.logical_id)) for node in runner.graph.order())
     return replace(
         part(runner),
         divide=divide,
         combine=lambda here, there: _combined(here, there, order=order),
+    )
+
+
+def _source_reads_spark(workspace, validation) -> bool:
+    """Whether a source validation runs Spark: one on a Lakehouse, or a DAX
+    Test whose Expected source is a Lakehouse."""
+
+    from .items import uncatalogued_target
+
+    if uncatalogued_target(workspace, validation.item).is_lakehouse:
+        return True
+    expected = getattr(validation.source.document, "expected_source", None)
+    return (
+        expected is not None
+        and uncatalogued_target(workspace, WeaverItemId.parse(expected)).is_lakehouse
+    )
+
+
+def _reads_spark(node) -> bool:
+    """Whether a validation node runs Spark: a Lakehouse validation, or a DAX
+    Test whose Expected source is a Lakehouse."""
+
+    from ..run.resolution import SEMANTIC_VALIDATION, SPARK_KINDS
+
+    if node.primitive_kind in SPARK_KINDS:
+        return True
+    expected = getattr(node.installed, "expected_target", None)
+    return (
+        node.primitive_kind == SEMANTIC_VALIDATION
+        and expected is not None
+        and expected.is_lakehouse
     )
 
 
@@ -634,7 +665,7 @@ def _combined(here, there, *, order) -> ValidationRunReport:
         status=run_status(nodes),
         nodes=tuple(nodes),
         workflow_id=here.workflow_id or there.workflow_id,
-        finished_at=there.finished_at,
+        finished_at=there.finished_at or here.finished_at,
     )
 
 

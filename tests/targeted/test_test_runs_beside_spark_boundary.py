@@ -250,40 +250,298 @@ def test_source_warehouse_validations_run_before_spark_work_is_sent(
     ]
 
 
+class InProcessFabric(Client):
+    """A client whose Fabric runs the sent entry here, in the Fabric position.
+
+    So the request a client sends is planned again by the real entry, and what
+    Fabric dispatches is what that plan selects.
+    """
+
+    def execute_run_in_fabric(self, run, *, workspace=None):
+        self.events.append("send")
+        fabric = TestSession(workspace=workspace, executes_here=True)
+        carried = run.entry(session=fabric, workspace=workspace, **run.arguments())
+        return run.decode(carried)
+
+
 @weaver_test()
-def test_a_divided_run_records_both_parts_under_one_workflow():
-    session = TestSession(workspace=_workspace())
-    session.answer_python({"part": "there"})
-    seen = []
+def test_fabric_plans_only_the_spark_validations_it_is_sent(estate, dispatched, events):
+    _, catalogue, _ = estate
+    workspace = _workspace()
+    session = InProcessFabric(events, workspace=workspace)
 
+    report = run_test(
+        session,
+        workspace=workspace,
+        items=(RAW, REPORTING),
+        # A pattern matching validations on both sides of the divide.
+        names=("Sales\\..*",),
+        state=RunState(catalogue=catalogue),
+    )
+
+    assert events == [
+        "prepare",
+        f"run {WAREHOUSE_TEST}",
+        "record",
+        "send",
+        f"run {LAKEHOUSE_TEST}",
+    ]
+    assert {node.logical_id: node.status for node in report.nodes} == {
+        LAKEHOUSE_TEST: PASSED,
+        WAREHOUSE_TEST: PASSED,
+    }
+
+
+@weaver_test()
+def test_a_divided_run_reports_in_the_order_an_undivided_run_does(
+    estate, dispatched, events
+):
+    _, catalogue, _ = estate
+    workspace = _workspace()
+
+    def ran(session):
+        return run_test(
+            session,
+            workspace=workspace,
+            items=(RAW, REPORTING),
+            state=RunState(catalogue=catalogue),
+        )
+
+    divided = ran(InProcessFabric(events, workspace=workspace))
+    whole = ran(Client([], workspace=workspace, executes_here=True))
+
+    assert [node.key for node in divided.nodes] == [node.key for node in whole.nodes]
+
+
+@weaver_test()
+def test_a_dry_run_on_a_mixed_estate_is_not_divided(estate, dispatched, events):
+    _, catalogue, _ = estate
+    workspace = _workspace()
+    session = Client(events, workspace=workspace)
+
+    report = run_test(
+        session,
+        workspace=workspace,
+        items=(RAW, REPORTING),
+        state=RunState(catalogue=catalogue),
+        dry_run=True,
+    )
+
+    assert events == []
+    assert session.calls == []
+    assert {node.logical_id for node in report.nodes} == {
+        LAKEHOUSE_TEST,
+        WAREHOUSE_TEST,
+    }
+
+
+@weaver_test()
+def test_a_run_across_catalogues_divides_and_records_each_part_where_it_lives(
+    estate, dispatched, events, monkeypatch
+):
+    import weaver
+    import weaver.operations.joined as joined
+    import weaver.run.state as run_state
+    from weaver.declaration import parse_item_repository
+    from weaver.locations import Location
+
+    root, _, _ = estate
+    repository = parse_item_repository(Location(str(root)))
+    writers = {"Sales": Recording(), "Finance": Recording()}
+
+    def read(*, session, workspace, tables=None):
+        held = installed_catalogue(repository, load_estate_bindings())
+        held._writer = writers[workspace.workspace]
+        return held
+
+    monkeypatch.setattr(run_state, "read_installed_catalogue", read)
+    monkeypatch.setattr(joined, "retried", lambda work, **asked: work())
+    session = InProcessFabric(
+        events,
+        workspace=given_workspace(
+            workspace="Sales", catalogue="Warehouse/Weaver", environment="weaver"
+        ),
+    )
+
+    report = weaver.test(
+        ["Sales", "Finance"],
+        catalogue=["Sales/Warehouse/Weaver", "Finance/Warehouse/Weaver"],
+        session=session,
+    )
+
+    here = [
+        event for event in events[: events.index("send")] if event.startswith("run")
+    ]
+    there = [
+        event for event in events[events.index("send") :] if event.startswith("run")
+    ]
+    assert sorted(here) == [
+        f"run Finance::{WAREHOUSE_TEST}",
+        f"run Sales::{WAREHOUSE_TEST}",
+    ]
+    assert sorted(there) == [
+        f"run Finance::{LAKEHOUSE_TEST}",
+        f"run Sales::{LAKEHOUSE_TEST}",
+    ]
+    assert session.prepared == [("livy",)]
+    assert {node.key for node in report.nodes} == {
+        f"{label}::{test}"
+        for label in ("Sales", "Finance")
+        for test in (LAKEHOUSE_TEST, WAREHOUSE_TEST)
+    }
+    # Each catalogue records its own client part; Fabric records the rest
+    # through the catalogue it is sent.
+    for writer in writers.values():
+        assert [row["object_name"] for _, row in writer.updated] == [
+            "SummaryReconciles"
+        ]
+
+
+# --- what is Spark's ----------------------------------------------------------
+
+
+def _node(kind, *, expected=None):
+    from types import SimpleNamespace
+
+    from weaver.run.graph import RunNode
+
+    return RunNode(
+        node_id="n",
+        physical_target=None,
+        primitive_kind=kind,
+        installed=SimpleNamespace(expected_target=expected),
+    )
+
+
+@weaver_test()
+def test_a_dax_test_reading_a_lakehouse_goes_with_the_spark_part():
+    from weaver.operations.test import _reads_spark
+    from weaver.run.resolution import (
+        PYTHON_VALIDATION,
+        SEMANTIC_VALIDATION,
+        WAREHOUSE_PROCEDURE,
+    )
+    from weaver.targets import PhysicalTargetRef
+
+    lakehouse = PhysicalTargetRef(kind="lakehouse", name="Raw_LH")
+    warehouse = PhysicalTargetRef(kind="warehouse", name="Reporting_WH")
+
+    assert _reads_spark(_node(PYTHON_VALIDATION))
+    assert _reads_spark(_node(SEMANTIC_VALIDATION, expected=lakehouse))
+    assert not _reads_spark(_node(SEMANTIC_VALIDATION, expected=warehouse))
+    assert not _reads_spark(_node(SEMANTIC_VALIDATION))
+    assert not _reads_spark(_node(WAREHOUSE_PROCEDURE))
+
+
+@weaver_test()
+def test_a_source_dax_test_reading_a_lakehouse_goes_with_the_spark_part():
+    from types import SimpleNamespace
+
+    from weaver.operations.test import _source_reads_spark
+
+    workspace = _workspace()
+
+    def validation(item, expected=None):
+        return SimpleNamespace(
+            item=WeaverItemId.parse(item),
+            source=SimpleNamespace(document=SimpleNamespace(expected_source=expected)),
+        )
+
+    model = "SemanticModel/Sales"
+    assert _source_reads_spark(workspace, validation("Lakehouse/Raw"))
+    assert _source_reads_spark(workspace, validation(model, "Lakehouse/Raw"))
+    assert not _source_reads_spark(workspace, validation(model, "Warehouse/Reporting"))
+    assert not _source_reads_spark(workspace, validation(model))
+    assert not _source_reads_spark(workspace, validation("Warehouse/Reporting"))
+
+
+# --- how a Session runs a divided run -------------------------------------------
+
+
+def _divided(session, *, records_catalogue=True):
     def part(name, needs_spark):
-        def call(here):
-            seen.append((name, here.workflow_id))
-            return {"part": name, "workflow": here.workflow_id}
-
         return FabricRun(
             name="test",
             needs_spark=needs_spark,
-            call=call,
+            call=lambda here: {"part": name, "workflow": here.workflow_id},
             entry=lambda **_: {},
             arguments=lambda: {"part": name},
             decode=lambda carried: {**carried, "workflow": session.workflow_id},
+            records_catalogue=records_catalogue,
         )
 
-    whole = FabricRun(
+    return FabricRun(
         name="test",
         needs_spark=True,
         call=lambda here: "whole",
         entry=lambda **_: {},
         arguments=dict,
         decode=dict,
+        records_catalogue=records_catalogue,
         divide=lambda: (part("here", False), part("there", True)),
         combine=lambda here, there: (here, there),
     )
 
-    here, there = session.execute_run(whole)
+
+@weaver_test()
+def test_a_divided_run_records_both_parts_under_one_workflow():
+    session = TestSession(workspace=_workspace())
+    session.answer_python({"part": "there"})
+
+    here, there = session.execute_run(_divided(session))
 
     assert here["part"] == "here" and there["part"] == "there"
     assert here["workflow"] is not None
     assert here["workflow"] == there["workflow"]
     assert session.workflow_id is None
+
+
+@weaver_test()
+def test_a_divided_run_inside_a_workflow_records_under_it_and_leaves_it_open():
+    session = TestSession(workspace=_workspace())
+    session.answer_python({"part": "there"})
+
+    with session.workflow("outer"):
+        here, there = session.execute_run(_divided(session))
+        assert session.workflow_id == "outer"
+
+    assert here["workflow"] == there["workflow"] == "outer"
+    assert session.workflow_id is None
+
+
+@weaver_test()
+def test_a_run_that_records_nothing_opens_no_workflow():
+    session = TestSession(workspace=_workspace())
+    session.answer_python({"part": "there"})
+
+    here, there = session.execute_run(_divided(session, records_catalogue=False))
+
+    assert here["workflow"] is None and there["workflow"] is None
+
+
+@weaver_test()
+def test_spark_failing_to_start_ahead_still_runs_both_parts():
+    class Refusing(TestSession):
+        def prepare(self, required, *, workspace=None):
+            raise RuntimeError("no Spark yet")
+
+    session = Refusing(workspace=_workspace())
+    session.answer_python({"part": "there"})
+
+    here, there = session.execute_run(_divided(session))
+
+    assert here["part"] == "here" and there["part"] == "there"
+
+
+@weaver_test()
+def test_a_run_that_divides_must_say_how_to_combine():
+    with pytest.raises(ValueError, match="needs combine"):
+        FabricRun(
+            name="test",
+            needs_spark=True,
+            call=lambda here: None,
+            entry=lambda **_: {},
+            arguments=dict,
+            decode=dict,
+            divide=lambda: None,
+        )

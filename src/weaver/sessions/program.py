@@ -63,5 +63,9 @@ class FabricRun:
     divide: Callable[[], tuple["FabricRun", "FabricRun"] | None] | None = None
     combine: Callable[[Any, Any], Any] | None = None
 
+    def __post_init__(self) -> None:
+        if self.divide is not None and self.combine is None:
+            raise ValueError(f"A {self.name} run that divides needs combine.")
+
 
 __all__ = ["FabricProgram", "FabricRun"]

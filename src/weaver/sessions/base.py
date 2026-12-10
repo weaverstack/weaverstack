@@ -12,7 +12,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import Executor, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence
 
@@ -501,7 +501,12 @@ class Session(ABC):
             pass
         # Both parts record under one workflow. The part run here records
         # before the part sent, so the two never write the catalogue at once.
-        with self.workflow(self.workflow_id or new_workflow_id()):
+        workflow = (
+            self.workflow(self.workflow_id or new_workflow_id())
+            if run.records_catalogue
+            else nullcontext()
+        )
+        with workflow:
             ran_here = here.call(self)
             sent = self.execute_run_in_fabric(there, workspace=workspace)
         return run.combine(ran_here, sent)

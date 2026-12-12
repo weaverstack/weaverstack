@@ -183,7 +183,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Quarantine invalid rows with the reason, and abort above a reject threshold before writing</th>
-                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Sets aside duplicate-key and null rows with their reason while valid rows load; exceeding the threshold aborts before writing</span></td>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Sets aside duplicate-key and null rows with their reason while, in a fault-tolerant run, valid rows load; exceeding the threshold aborts before writing</span></td>
                   <td class="v-no"><span class="mark no">✕</span> <span class="note">No built-in rejected-row quarantine; <code>error_if</code> thresholds on data tests run only after bad rows are published</span></td>
                 </tr>
                 <tr>
@@ -197,7 +197,7 @@
                   <td class="v-part"><span class="mark part">◐</span> <span class="note">Incremental <code>merge</code> overwrites every matched row whether it changed or not; row comparison exists only in snapshots</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Record insert, update and delete datetimes on every row, and opt any table into change history</th>
+                  <th scope="row">Record insert, update and delete datetimes on every row, and opt any keyed table into change history</th>
                   <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Audit timestamps on every table; <code>Track changes: true</code> keeps prior versions in the same table without changing object type</span></td>
                   <td class="v-part"><span class="mark part">◐</span> <span class="note">Ordinary table and incremental models carry no change timestamps or history; both require a separate snapshot object</span></td>
                 </tr>
@@ -271,7 +271,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Control how a failure propagates and rerun only affected work</th>
-                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Per-table failure policy (continue, block or stop) plus <code>load --stale</code> and <code>test --stale</code></span></td>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Per-table failure policy for fault-tolerant runs (continue, block or stop) plus <code>load --stale</code> and <code>test --stale</code></span></td>
                   <td class="v-yes"><span class="mark yes">✓</span> <span class="note"><code>on_error</code> (1.12+) and <code>dbt retry</code> control propagation and reruns within a dbt project</span></td>
                 </tr>
 

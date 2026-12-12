@@ -81,7 +81,7 @@
     <main id="main" class="how-weaver-works">
 <section class="page-head"><div class="wrap">
 <h1>How Weaver works</h1>
-<p class="lead">You write each table as a SQL query or a Python method, and keep your Power BI files as they are. One command deploys them to Microsoft Fabric and another loads the data.</p>
+<p class="lead">You write each table as a SQL query or a Python method, and keep your Power BI files as they are. Build deploys them to Microsoft Fabric, data items first and then Power BI items, and Load runs the data.</p>
 <p>Weaver writes the loading code, works out the order and records each run—whether you work from your editor, a Fabric Notebook, or let an AI coding agent steer the CLI.</p>
 </div></section>
 
@@ -113,6 +113,7 @@ Primary key: Parcel ID, Event sequence
 Schema: …
 """</span>
 <span class="c-key">from</span> Files.Parcel__Events <span class="c-key">import</span> Parcel__Events
+<span class="c-key">from</span> weaver <span class="c-key">import</span> Table
 
 <span class="c-key">class</span> <span class="c-fn">Parcel__Event</span>(Table):
     <span class="c-key">def</span> <span class="c-fn">read</span>(self):
@@ -139,14 +140,15 @@ tests/                  <span class="c-dim">← DAX tests</span></code></pre></d
 
 <section class="section"><div class="wrap">
 <h2>Run it with four commands</h2>
-<p>The same commands work for Lakehouse, Warehouse and Power BI items.</p>
+<p>The same commands work for Lakehouse, Warehouse and Power BI items. Build deploys the Lakehouse and Warehouse first, then Power BI in a second call; <code>weaver workflow full</code> runs the whole sequence.</p>
 <ol class="operation-sequence">
 <li><strong>Build</strong><span>Deploy your files as Fabric objects and loading code.</span></li>
 <li><strong>Load</strong><span>Load data and refresh models.</span></li>
 <li><strong>Test</strong><span>Run your Tests and Assumptions.</span></li>
 <li><strong>Health</strong><span>See what needs attention.</span></li>
 </ol>
-<div class="code plain"><div class="code-bar"><span>From your project folder</span></div><pre><code data-language="bash">weaver build
+<div class="code plain"><div class="code-bar"><span>From your project folder</span></div><pre><code data-language="bash">weaver build --item Lakehouse --item Warehouse
+weaver build --item PowerBI
 weaver load
 weaver test
 weaver health</code></pre></div>
@@ -164,8 +166,9 @@ weaver health</code></pre></div>
 <li><code>weaver health --json</code> reports what failed or is out of date.</li>
 </ul>
 <div class="code plain"><div class="code-bar"><span>An agent's loop in its development workspace</span></div><pre><code data-language="bash">weaver check --json
-weaver build --dry-run --json --non-interactive
-weaver build --json --non-interactive
+weaver build --item Lakehouse --item Warehouse --dry-run --json --non-interactive
+weaver build --item Lakehouse --item Warehouse --json --non-interactive
+weaver build --item PowerBI --json --non-interactive
 weaver load --stale --json --non-interactive
 weaver test --stale --json --non-interactive
 weaver health --json --non-interactive</code></pre></div>

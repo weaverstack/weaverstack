@@ -148,7 +148,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <h2 id="experimental-design">1. Experimental design</h2>
 <h3 id="engineering-requirements">1.1 Engineering requirements</h3>
 <p>The experiment includes the backend work needed for production data engineering: staging, hashing, change detection, quality thresholds, audit columns, CRUD statistics, bookmarks and execution logging. These capabilities are part of <a href="/features/#data-engineering">Weaver</a>, an open-source data engineering framework for Microsoft Fabric.</p>
-<p>It also tests dependency-aware recovery: a failed branch blocks its dependants without stopping independent work. Five execution paths are exercised:</p>
+<p>It also tests dependency-aware recovery: in a fault-tolerant run, a failed branch blocks its dependants without stopping independent work. Five execution paths are exercised:</p>
 <div class="table-scroll"><table class="benchmark"><thead><tr><th scope="col">Fabric object</th><th scope="col">Execution mechanism</th></tr></thead><tbody><tr><td>Lakehouse files</td><td>Python</td></tr><tr><td>Lakehouse Delta tables</td><td>Python and Spark SQL</td></tr><tr><td>Lakehouse Delta views</td><td>Spark SQL</td></tr><tr><td>Warehouse tables</td><td>T-SQL</td></tr><tr><td>Warehouse views</td><td>T-SQL</td></tr></tbody></table></div>
 <p>The benchmark measured one successful representative workload. It did not attempt exhaustive failure injection.</p>
 <h3 id="dataset-design">1.2 Dataset design</h3>

@@ -126,3 +126,34 @@ def test_make_directory_is_idempotent(store, files_root):
 def test_listing_a_missing_location_is_an_error(store, files_root):
     with pytest.raises(StoreError, match="does not exist"):
         store.list(files_root / "absent")
+
+
+@weaver_test(remote=True, resources={"onelake"})
+def test_folders_differing_only_in_case_are_distinct(store, files_root):
+    """OneLake paths are case-sensitive, as ADLS Gen2's are."""
+
+    store.write(files_root / "Sales" / "Customer" / "a.json", b"{}")
+    store.write(files_root / "sales" / "order" / "a.json", b"{}")
+
+    assert {e.location.name for e in store.list(files_root)} == {"Sales", "sales"}
+    assert {e.location.name for e in store.list(files_root / "Sales")} == {"Customer"}
+    assert {e.location.name for e in store.list(files_root / "sales")} == {"order"}
+
+
+@weaver_test(remote=True, resources={"onelake"})
+def test_the_endpoint_wait_finds_a_delta_log_under_either_case(store, files_root):
+    """A table built under a schema folder in another case is still built.
+
+    The SQL endpoint names tables without regard to case, so the wait that
+    asks whether a table Fabric could not sync was ever built searches every
+    folder matching its name.
+    """
+
+    from weaver.build_bundle.executors.endpoint_objects import _has_delta_log
+
+    store.write(files_root / "Sales" / "Customer" / "_delta_log" / "0.json", b"{}")
+    store.write(files_root / "sales" / "order" / "_delta_log" / "0.json", b"{}")
+
+    assert _has_delta_log(store, files_root, "Sales", "Order")
+    assert _has_delta_log(store, files_root, "SALES", "customer")
+    assert not _has_delta_log(store, files_root, "Sales", "Invoice")

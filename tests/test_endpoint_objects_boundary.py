@@ -251,7 +251,7 @@ def test_a_table_built_in_another_case_keeps_the_wait(tmp_path, monkeypatch):
 
     from weaver.store import FilesystemStore
 
-    _built(tmp_path, ("Sales", "Customer"), ("sales", "order"))
+    _built(tmp_path, ("Sales", "Customer"), ("Sales", "order"))
     resolver = _Lakehouse(tmp_path, {"Sales.Order": NOT_FOUND})
     context = InstallationContext(
         resolver=resolver, store=FilesystemStore(), target=None, sql=_Endpoint()
@@ -263,8 +263,8 @@ def test_a_table_built_in_another_case_keeps_the_wait(tmp_path, monkeypatch):
     assert isinstance(waiting, Waiting)
 
 
-class _CaseSensitiveStore:
-    """OneLake's paths: folders differing only in case are distinct."""
+class _ListedStore:
+    """A store that lists exactly the paths it holds, case as written."""
 
     def __init__(self, *paths):
         self.paths = set(paths)
@@ -294,11 +294,15 @@ class _CaseSensitiveStore:
 
 @weaver_test()
 def test_every_schema_folder_matching_in_another_case_is_searched():
-    """A schema created as ``Sales`` and again as ``sales`` holds two folders."""
+    """Two folders whose names differ only in case are both searched.
+
+    Whether OneLake holds such a pair is a Fabric question, answered in
+    `tests/fabric/test_onelake_store_primitive.py`.
+    """
 
     from weaver.locations import Location
 
-    store = _CaseSensitiveStore(
+    store = _ListedStore(
         "root/Tables/Sales/Customer/_delta_log/0.json",
         "root/Tables/sales/order/_delta_log/0.json",
     )

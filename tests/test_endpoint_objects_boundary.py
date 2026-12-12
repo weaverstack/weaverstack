@@ -261,3 +261,49 @@ def test_a_table_built_in_another_case_keeps_the_wait(tmp_path, monkeypatch):
     waiting = EndpointObjectsExecutor().execute(None, PAYLOAD, context)
 
     assert isinstance(waiting, Waiting)
+
+
+class _CaseSensitiveStore:
+    """OneLake's paths: folders differing only in case are distinct."""
+
+    def __init__(self, *paths):
+        self.paths = set(paths)
+
+    def list(self, location):
+        from types import SimpleNamespace
+
+        from weaver.locations import Location
+
+        prefix = location.value.rstrip("/") + "/"
+        names = {
+            path[len(prefix) :].split("/")[0]
+            for path in self.paths
+            if path.startswith(prefix)
+        }
+        return [
+            SimpleNamespace(name=name, location=Location(prefix + name))
+            for name in sorted(names)
+        ]
+
+    def exists(self, location):
+        prefix = location.value.rstrip("/")
+        return any(
+            path == prefix or path.startswith(prefix + "/") for path in self.paths
+        )
+
+
+@weaver_test()
+def test_every_schema_folder_matching_in_another_case_is_searched():
+    """A schema created as ``Sales`` and again as ``sales`` holds two folders."""
+
+    from weaver.locations import Location
+
+    store = _CaseSensitiveStore(
+        "root/Tables/Sales/Customer/_delta_log/0.json",
+        "root/Tables/sales/order/_delta_log/0.json",
+    )
+    tables = Location("root/Tables")
+
+    assert endpoint_objects._has_delta_log(store, tables, "Sales", "Order")
+    assert endpoint_objects._has_delta_log(store, tables, "SALES", "customer")
+    assert not endpoint_objects._has_delta_log(store, tables, "Sales", "Invoice")

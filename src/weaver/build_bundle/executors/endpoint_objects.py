@@ -127,29 +127,29 @@ def _has_delta_log(store, tables, schema: str, name: str) -> bool:
     """Whether ``schema.name`` has a Delta log, its folders matched in any case.
 
     The SQL endpoint names tables without regard to case, and OneLake paths
-    keep the case each table was created with.
+    keep the case each table was created with, so more than one folder can
+    match a name.
     """
 
-    folder = tables
+    folders = [tables]
     for part in (schema, name):
-        folder = _child(store, folder, part)
-        if folder is None:
+        folders = [
+            each for folder in folders for each in _children(store, folder, part)
+        ]
+        if not folders:
             return False
-    return store.exists(folder / "_delta_log")
+    return any(store.exists(folder / "_delta_log") for folder in folders)
 
 
-def _child(store, folder, name: str):
+def _children(store, folder, name: str) -> list:
     from ...store import StoreNotFoundError
 
     try:
         entries = store.list(folder)
     except StoreNotFoundError:
-        return None
+        return []
     folded = name.casefold()
-    for entry in entries:
-        if entry.name.casefold() == folded:
-            return entry.location
-    return None
+    return [entry.location for entry in entries if entry.name.casefold() == folded]
 
 
 def _refresh(context, missing) -> dict[str, str]:

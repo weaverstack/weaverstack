@@ -44,6 +44,12 @@ class FabricRun:
     function Fabric imports and calls with a Session, the Workspace and
     ``arguments()``; it returns the report as data, which ``decode`` turns into
     the report ``call`` returns.
+
+    ``divide`` lets a client run the part that needs no Spark itself, while
+    Spark starts, and send only the rest. It returns that part and the part
+    Fabric runs, as runs of their own, or ``None`` when nothing divides off;
+    ``combine`` makes the whole run's report from theirs. Only a run whose
+    nodes are independent of one another divides.
     """
 
     name: str
@@ -54,6 +60,12 @@ class FabricRun:
     arguments: Callable[[], dict]
     decode: Callable[[dict], Any]
     records_catalogue: bool = True
+    divide: Callable[[], tuple["FabricRun", "FabricRun"] | None] | None = None
+    combine: Callable[[Any, Any], Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.divide is not None and self.combine is None:
+            raise ValueError(f"A {self.name} run that divides needs combine.")
 
 
 __all__ = ["FabricProgram", "FabricRun"]

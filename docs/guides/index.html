@@ -28,7 +28,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=321a72741a">
+<link rel="stylesheet" href="/assets/site.css?v=de29ce1a61">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -44,7 +44,7 @@
 .resources-page .page-head { padding-bottom: 42px; }
 .featured-resource, .resource-index > h2, .coming-soon-intro, .resource-upcoming { max-width: 900px; }
 .featured-resource { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 28px; padding: 30px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.resource-label { margin: 5px 0 0; color: var(--blue); font: 700 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.resource-label { margin: 5px 0 0; color: var(--muted); font-size: 13.5px; font-weight: 600; }
 .resource-copy h2 { max-width: none; margin: 0 0 10px; font-size: clamp(25px, 3vw, 34px); }
 .resource-copy p { max-width: 68ch; margin: 0 0 14px; }
 .resource-meta { color: var(--muted); font: 13px var(--mono); }
@@ -106,16 +106,16 @@
 <span class="resource-meta">dbt · Architecture · Lakehouse and Warehouse</span>
 </div>
 </article>
-<h2>Coming soon</h2>
-<p class="coming-soon-intro">Practical tutorials for building and operating Microsoft Fabric data estates.</p>
-<ul class="resource-upcoming">
-<li><span class="resource-number">01</span><span>Incremental loading in Microsoft Fabric</span></li>
-<li><span class="resource-number">02</span><span>Managing Fabric notebooks</span></li>
-<li><span class="resource-number">03</span><span>Fault-tolerant loads in Microsoft Fabric</span></li>
-<li><span class="resource-number">04</span><span>Orchestrating Lakehouse and Warehouse workloads</span></li>
-<li><span class="resource-number">05</span><span>Monitoring Fabric capacity and throttling</span></li>
-<li><span class="resource-number">06</span><span>Working with OneLake shortcuts</span></li>
-</ul>
+<article class="featured-resource">
+<p class="resource-label">Companion book</p>
+<div class="resource-copy">
+<h2><a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a></h2>
+<p>An open book written from nearly a decade of running a large production data warehouse. Covers the platform-independent reasoning behind change tracking, incremental loading, dependency coupling and fault containment.</p>
+<span class="resource-meta">Change tracking · Incremental loading · Fault containment</span>
+</div>
+</article>
+<h2>Planned topics</h2>
+<p class="coming-soon-intro">Additional Fabric guides are in progress, covering incremental loading, managing Fabric notebooks, fault-tolerant loads, Lakehouse and Warehouse orchestration, capacity throttling and OneLake shortcuts.</p>
 </div></section>
 </main>
 <footer class="site-footer"><div class="wrap footer-grid">
@@ -123,7 +123,7 @@
 <div class="footer-links">
 <ul><li><strong>Site</strong></li><li><a href="/features/">Features</a></li><li><a href="/how-it-works/">How it works</a></li><li><a href="/get-started/">Get started</a></li><li><a href="/guides/">Fabric resources</a></li><li><a href="/vs-dbt/">Weaver vs dbt</a></li><li><a href="/story/">The story behind Weaver</a></li></ul>
 <ul><li><strong>Explore the docs</strong></li><li><a href="https://docs.weaverstack.dev/lakehouse/">Lakehouse</a></li><li><a href="https://docs.weaverstack.dev/warehouse/">Warehouse</a></li><li><a href="https://docs.weaverstack.dev/semantic-models/">Semantic Models</a></li><li><a href="https://docs.weaverstack.dev/reports/">Reports</a></li></ul>
-<ul><li><strong>Project</strong></li><li><a href="https://docs.weaverstack.dev/">Technical documentation</a></li><li><a href="https://github.com/weaverstack/weaverstack">Source on GitHub</a></li><li><a href="https://github.com/weaverstack/weaverstack/issues">Issues</a></li><li><a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a></li></ul>
+<ul><li><strong>Project</strong></li><li><a href="https://docs.weaverstack.dev/">Technical documentation</a></li><li><a href="https://github.com/weaverstack/weaverstack">Source on GitHub</a></li><li><a href="https://github.com/weaverstack/weaverstack/issues">Issues</a></li><li><a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a></li><li><a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a></li></ul>
 </div></div></footer>
 <script src="/assets/site.js?v=858d1659f7" defer></script>
 </body>

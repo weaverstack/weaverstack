@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f7f7f6">
+    <meta name="theme-color" content="#ffffff">
     <title>A dbt alternative for Microsoft Fabric | Weaver</title>
     <meta name="description" content="For dbt developers on Microsoft Fabric: one project for Python loads, Lakehouse and Warehouse SQL, native Power BI, tests and run history.">
     <meta name="robots" content="index, follow, max-image-preview:large">
@@ -27,7 +27,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="128x128" href="../favicon.png">
     <link rel="manifest" href="../site.webmanifest">
-    <link rel="stylesheet" href="../assets/site.css?v=321a72741a">
+    <link rel="stylesheet" href="../assets/site.css?v=de29ce1a61">
     <link rel="stylesheet" href="migration-guide.css">
   </head>
   <body>
@@ -90,7 +90,7 @@
       <section class="section">
         <div class="wrap">
           <h2>When your work involves complex data engineering</h2>
-          <p>Weaver is designed around data engineering principles. The same load rules apply whether Python, Spark SQL or T-SQL fills a table, and all three sit in one dependency graph. You write the query or method that supplies the rows; Weaver generates the load around it.</p>
+          <p>In dbt, core loading safeguards are split across object types or run <em>after</em> the table changes: data tests check rows after publish, row comparison and audit timestamps exist only in separate snapshots, incremental merges overwrite unchanged rows and miss source deletes, and model contracts do not cover Python. Weaver implements the practices in <a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a> as one load contract for every keyed table—Python, Spark SQL or T-SQL, full or incremental—checked before a single row reaches the target.</p>
           <div class="capability-index">
             <div class="capability-row">
               <h3>Validation before the table changes</h3>
@@ -98,7 +98,7 @@
             </div>
             <div class="capability-row">
               <h3>Rejected rows with a reason</h3>
-              <p>Rows with a duplicate key or a missing required value are recorded with the reason. With fault-tolerant loading, they are set aside and the remaining rows load.</p>
+              <p>Rows with a duplicate key or a missing required value are recorded with the reason. With fault-tolerant loading, they are set aside and the remaining rows load unless rejects exceed the table's reject percentage threshold (default 5%).</p>
             </div>
             <div class="capability-row">
               <h3>Limits on large changes</h3>
@@ -106,7 +106,7 @@
             </div>
             <div class="capability-row">
               <h3>Only changed rows are written</h3>
-              <p>Each row carries a row signature, and only rows whose signature changed are updated. Every row records when it was inserted and last updated, so the tables built from it can read just the changes.</p>
+              <p>Each row carries a row signature, and only rows whose signature changed are updated (you can exclude volatile columns from comparison). Every row records insert, update and delete timestamps, and tables can optionally keep replaced and removed rows as change history.</p>
             </div>
             <div class="capability-row">
               <h3>Incremental processing, including late-arriving rows</h3>
@@ -114,7 +114,7 @@
             </div>
             <div class="capability-row">
               <h3>Rebuild protection</h3>
-              <p>Mark a table whose history can't be loaded again, and Build will not drop and recreate it.</p>
+              <p>Protect a table whose history can't be loaded again so Build will not drop and recreate it, or keep existing data in place for a one-off build change.</p>
             </div>
           </div>
           <p><a class="text-link" href="https://docs.weaverstack.dev/reference/operation-behaviour/load/">Load behaviour →</a></p>
@@ -150,9 +150,9 @@
 
         <div class="wrap">
           <h2>Comparison table</h2>
-          <p>This compares Weaver with dbt jobs and the Warehouse and Spark adapters in Fabric. dbt also offers additional Catalog and documentation features outside the Fabric job experience.</p>
+          <p>This compares Weaver with dbt (1.x/2.0, Fabric dbt jobs and the Warehouse and Spark adapters). <strong>In full</strong> (✓) means any ordinary table can opt in through a declaration without changing object type or authoring; <strong>partial</strong> (◐) means it applies only to certain object types (such as snapshots), runs after publish, requires manual SQL/hooks, or requires a paid dbt platform tier.</p>
           <p class="small muted">
-<span class="mark yes">✓</span> included &nbsp; <span class="mark part">◐</span> partial support &nbsp; <span class="mark no">✕</span> not built into the adapter</p>
+<span class="mark yes">✓</span> in full &nbsp; <span class="mark part">◐</span> partial or restricted &nbsp; <span class="mark no">✕</span> not built in</p>
           <div class="table-scroll">
             <table class="matrix">
               <thead>
@@ -169,148 +169,131 @@
               </thead>
               <tbody>
                 <tr class="group">
-<th scope="row" colspan="3">Fabric projects</th>
+<th scope="row" colspan="3">Data engineering guarantees</th>
 </tr>
                 <tr>
-                  <th scope="row">Manage Lakehouse and Warehouse work in one project</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">Warehouse and Spark use separate adapters and targets</span>
-</td>
+                  <th scope="row">Validate keys, nulls and thresholds before writing to the target</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Stages every load and runs all checks before touching the target; a refused load leaves prior data intact</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note"><code>unique</code> and <code>not_null</code> data tests run after the model is published, so failing rows already sit in the target; write-audit-publish is by hand</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Include Fabric shortcuts in the dependency graph</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">not graph resources</span>
-</td>
+                  <th scope="row">Enforce primary keys, unique keys and NOT NULL on Fabric</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Enforced by the load across Python, Spark SQL and T-SQL, even though Fabric Warehouse and Spark do not enforce keys</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Model contracts delegate to engine DDL (keys are unenforced on Fabric) and do not cover snapshots, seeds or Python</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Use the same project files in development and production</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-part">
-<span class="mark part">◐</span> <span class="note">targets and database configuration change table and view locations</span>
-</td>
+                  <th scope="row">Quarantine invalid rows with the reason, and abort above a reject threshold before writing</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Sets aside duplicate-key and null rows with their reason while, in a fault-tolerant run, valid rows load; exceeding the threshold aborts before writing</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">No built-in rejected-row quarantine; <code>error_if</code> thresholds on data tests run only after bad rows are published</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Develop using existing Fabric data without full copies</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-part">
-<span class="mark part">◐</span> <span class="note">table clone is documented within a Warehouse</span>
-</td>
-                </tr>
-                <tr><th scope="row">Handle SQL endpoint refresh as part of cross-engine Load</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Refresh metadata when required; SQL consumers wait for the endpoint to be ready</span></td><td class="v-no"><span class="mark no">✕</span> <span class="note">Fabric synchronises SQL metadata separately; dbt jobs do not manage this readiness step</span></td></tr>
-
-                <tr class="group">
-<th scope="row" colspan="3">Authoring</th>
-</tr>
-                <tr>
-                  <th scope="row">Write SQL without dependency macros</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">dependencies use <code>ref()</code> and <code>source()</code>
-</span>
-</td>
+                  <th scope="row">Stop unexpectedly large updates or deletes before applying them</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Default 5% delete and 20% update thresholds stop corrupt extracts before the target changes</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">No built-in change-volume guard</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Recognise dependencies from Python imports</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">Python models use <code>dbt.ref()</code>
-</span>
-</td>
+                  <th scope="row">Write only the rows that actually changed</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Row signatures skip unchanged rows on every keyed table (with optional excluded columns)</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Incremental <code>merge</code> overwrites every matched row whether it changed or not; row comparison exists only in snapshots</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Python loaders for APIs, SFTP, archives and files</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">Python models produce tables and views</span>
-</td>
+                  <th scope="row">Record insert, update and delete datetimes on every row, and opt any keyed table into change history</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Audit timestamps on every table; <code>Track changes: true</code> keeps prior versions in the same table without changing object type</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Ordinary table and incremental models carry no change timestamps or history; both require a separate snapshot object</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Warehouse identity column declared with the table</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">not provided as a model setting</span>
-</td>
+                  <th scope="row">Detect and propagate deletes through incremental loads</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Full loads detect deletes by key; incremental loads take explicit delete keys</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Table/view rebuilds recompute from source; incremental models (including microbatch) do not detect source deletes and propagation is by hand</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Resume incremental loads from a persisted per-consumer bookmark</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Persists a bookmark per table and advances it only on commit, picking up late-arriving rows and failed runs</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Classic incremental models derive watermarks from <code>{{ this }}</code> by hand; microbatch computes clock-based windows rather than a persisted consumer bookmark</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Record per-run inserted, updated, deleted and rejected row counts in SQL tables</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Stored in Fabric Warehouse catalogue tables for every run and queryable with SQL</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note"><code>run_results.json</code> logs only the adapter's last-statement <code>rows_affected</code> (not split by action); SQL persistence is by hand or via packages</span></td>
                 </tr>
 
                 <tr class="group">
-<th scope="row" colspan="3">Build and runs</th>
+<th scope="row" colspan="3">Fabric projects and engines</th>
 </tr>
                 <tr>
-                  <th scope="row">Create tables and loading code without running a data load</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">model materialisation creates and populates the table or view</span>
-</td>
+                  <th scope="row">Manage Lakehouse and Warehouse work in one project and one DAG</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Python, Spark SQL, T-SQL, shortcuts and Power BI share one project and dependency graph</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Warehouse and Spark use separate adapters and targets</span></td>
                 </tr>
-                <tr><th scope="row">Query deployment, load and test state in Fabric Warehouse tables</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Catalogue includes definitions, dependencies, outcomes and history</span></td><td class="v-part"><span class="mark part">◐</span> <span class="note">Fabric dbt jobs show run, test and lineage views; detailed logs and generated artifacts are in OneLake, not a comparable built-in SQL catalogue</span></td></tr>
                 <tr>
-                  <th scope="row">Track where each table should resume loading</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span> <span class="note">bookmarks</span>
-</td>
-                  <td class="v-part">
-<span class="mark part">◐</span> <span class="note">incremental models usually query the target</span>
-</td>
+                  <th scope="row">Apply the same table contract to Python, Spark SQL and T-SQL</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Python Tables get identical staging, key enforcement, change tracking and history</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">SQL models only on Fabric Lakehouse (no Python models), and dbt model contracts do not cover Python</span></td>
                 </tr>
-                <tr><th scope="row">Assess current, stale, failed and blocked work together</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Health combines installed definitions, loads and validations</span></td><td class="v-part"><span class="mark part">◐</span> <span class="note">Fabric dbt jobs show run and test outcomes; no equivalent cross-workload Health report</span></td></tr>
                 <tr>
-                  <th scope="row">Keep unrelated work running after a failure</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span> <span class="note">with fault-tolerant loading</span>
-</td>
-                  <td class="v-yes">
-<span class="mark yes">✓</span> <span class="note">descendants are skipped</span>
-</td>
+                  <th scope="row">Track raw files as managed objects (content comparison, dependencies and bookmarks)</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Folders track added, changed and removed files from APIs, SFTP or archives and trigger dependent tables</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Starts from tables; file acquisition and change tracking happen outside dbt</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Include Fabric shortcuts and SQL endpoint refresh in cross-engine Load</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Shortcuts are graph nodes; Load refreshes Lakehouse SQL endpoints and waits for OneLake publication before readers run</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Shortcuts are not graph resources; dbt jobs do not manage SQL endpoint readiness</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Develop on existing Fabric data without copying files or tables</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Mirror borrows Warehouse and Lakehouse data (including raw files) via views and OneLake shortcuts; Build materialises only what you changed</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note"><code>--defer</code> and Warehouse table clones cover dbt's own SQL models, not upstream Python or raw files</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Coordinate dependencies across teams' projects with no paid tier</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Multi-catalogue Health, Load and Test are free and open source (MPL 2.0)</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Cross-project <code>ref()</code> requires dbt Mesh (dbt platform Enterprise)</span></td>
                 </tr>
 
                 <tr class="group">
-<th scope="row" colspan="3">Loading data</th>
+<th scope="row" colspan="3">Authoring and operations</th>
 </tr>
-                <tr><th scope="row">Support incremental changes from multiple sources, including inserts, updates and deletes</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Custom Python or SQL chooses candidates and delete keys; Weaver handles staging, applying changes and per-consumer progress</span></td><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Multi-source models, merge and delete strategies are available; exact behaviour depends on adapter and configuration</span></td></tr>
                 <tr>
-                  <th scope="row">Reject invalid input rows and keep the reason</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">no built-in rejected-row quarantine</span>
-</td>
+                  <th scope="row">Write ordinary SQL and Python without dependency macros</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Infers dependencies from Python imports and supported T-SQL references</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Requires <code>ref()</code>, <code>source()</code> and <code>dbt.ref()</code> macros</span></td>
                 </tr>
                 <tr>
-                  <th scope="row">Stop unexpectedly large data changes before applying them</th>
-                  <td class="v-yes">
-<span class="mark yes">✓</span>
-</td>
-                  <td class="v-no">
-<span class="mark no">✕</span> <span class="note">not a built-in model policy</span>
-</td>
+                  <th scope="row">Separate deployment (Build) from data execution (Load)</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Install tables, load procedures and frozen bundles without running a data load, and preview every change with <code>--dry-run</code></span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Model materialisation creates and populates the table in one step</span></td>
                 </tr>
-<tr class="group"><th scope="row" colspan="3">Catalogue Dashboard and visual exploration</th></tr>
-<tr><th scope="row">Deploy a Power BI dashboard for Health, performance, Gantt and orchestration</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Ready to deploy over queryable Catalogue tables</span></td><td class="v-part"><span class="mark part">◐</span> <span class="note">Fabric dbt jobs show run, test and lineage views, not a bundled Power BI estate dashboard</span></td></tr>
-<tr><th scope="row">Explore table relationships with an ER diagram</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Uses declared Lakehouse and Warehouse primary/foreign keys</span></td><td class="v-part"><span class="mark part">◐</span> <span class="note">dbt provides lineage graphs; a key-based ER diagram is not a built-in Fabric dbt job view</span></td></tr>
-<tr><th scope="row">See fact/dimension relationships in a Power BI model bus matrix</th><td class="v-yes"><span class="mark yes">✓</span> <span class="note">Shows semantic-model table relationships and their properties</span></td><td class="v-no"><span class="mark no">✕</span> <span class="note">Not provided as a built-in Fabric dbt job view</span></td></tr>
-<tr class="group"><th scope="row" colspan="3">Power BI semantic models and Reports</th></tr><tr><th scope="row">Deploy native Power BI models and Reports</th><td class="v-yes"><span class="mark yes">✓</span></td><td class="v-no"><span class="mark no">✕</span><span class="note">not part of dbt-fabric deployment</span></td></tr><tr><th scope="row">Apply shared Power BI rules and reuse models</th><td class="v-yes"><span class="mark yes">✓</span></td><td class="v-no"><span class="mark no">✕</span><span class="note">dbt semantic models define its own metrics layer</span></td></tr><tr><th scope="row">Unit test DAX measures against SQL results</th><td class="v-yes"><span class="mark yes">✓</span></td><td class="v-no"><span class="mark no">✕</span><span class="note">not a dbt-fabric validation target</span></td></tr><tr><th scope="row">Refresh Power BI models after source data loads</th><td class="v-yes"><span class="mark yes">✓</span></td><td class="v-no"><span class="mark no">✕</span><span class="note">Power BI refresh is outside the adapter run</span></td></tr>              </tbody>
+                <tr>
+                  <th scope="row">Assess current, stale, failed and blocked work across the whole estate</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Health combines installed definitions, loads, validations and upstream failures across catalogues</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Fabric dbt jobs show run and test outcomes per job; no cross-workload estate Health report</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Control how a failure propagates and rerun only affected work</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Per-table failure policy for fault-tolerant runs (continue, block or stop) plus <code>load --stale</code> and <code>test --stale</code></span></td>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note"><code>on_error</code> (1.12+) and <code>dbt retry</code> control propagation and reruns within a dbt project</span></td>
+                </tr>
+
+                <tr class="group">
+<th scope="row" colspan="3">Catalogue Dashboard and Power BI</th>
+</tr>
+                <tr>
+                  <th scope="row">Deploy a Power BI estate dashboard (Health, Gantt, performance, ER diagram, bus matrix)</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Included Power BI Dashboard over queryable Warehouse catalogue tables, covering one or many teams' catalogues</span></td>
+                  <td class="v-part"><span class="mark part">◐</span> <span class="note">Fabric dbt jobs show run, test and lineage views; no bundled Power BI estate dashboard, key-based ER diagram or bus matrix</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Deploy native PBIP/TMDL semantic models and Reports with shared rules</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Applies shared TMDL policy, modelling annotations, model composition and workspace Report binding</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">Not part of dbt on Fabric; dbt semantic models define a separate metrics layer</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Unit test DAX measures against SQL results and refresh models after source loads</th>
+                  <td class="v-yes"><span class="mark yes">✓</span> <span class="note">Reconciles DAX against managed Lakehouse/Warehouse SQL and refreshes models in dependency order</span></td>
+                  <td class="v-no"><span class="mark no">✕</span> <span class="note">DAX testing and Power BI refresh sit outside the adapter run</span></td>
+                </tr>
+              </tbody>
             </table>
           </div>
         </div>
@@ -450,7 +433,7 @@
             </a>
           </div>
           <p class="small muted">The Power BI comparison is about deploying and testing native PBIP/TMDL models and Reports. dbt's <a href="https://docs.getdbt.com/docs/platform-integrations/semantic-layer/power-bi">Power BI Semantic Layer integration</a> is a different workflow.</p>
-          <p class="small muted">Comparison sources: <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-how-to">Fabric dbt job UI</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-onelake-logs">OneLake job logs</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-engineering/sql-analytics-endpoint-metadata-sync">SQL endpoint metadata sync</a>, <a href="https://docs.getdbt.com/docs/build/incremental-models">dbt incremental models</a>, <a href="https://github.com/microsoft/dbt-fabric/blob/main/CHANGELOG.md">dbt-fabric changes</a>, <a href="https://github.com/microsoft/dbt-fabricspark">dbt-fabricspark</a> and <a href="https://docs.getdbt.com/docs/explore/explore-projects">dbt Catalog</a>.</p>
+          <p class="small muted">Comparison sources: <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-overview">Fabric dbt job overview</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-how-to">Fabric dbt job UI</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-factory/dbt-job-onelake-logs">OneLake job logs</a>, <a href="https://learn.microsoft.com/en-us/fabric/data-engineering/sql-analytics-endpoint-metadata-sync">SQL endpoint metadata sync</a>, <a href="https://docs.getdbt.com/docs/mesh/govern/model-contracts">dbt model contracts</a>, <a href="https://docs.getdbt.com/reference/resource-properties/constraints">dbt constraints</a>, <a href="https://docs.getdbt.com/docs/build/data-tests">dbt data tests</a>, <a href="https://docs.getdbt.com/docs/build/incremental-models">dbt incremental models</a>, <a href="https://docs.getdbt.com/docs/build/incremental-strategy">incremental strategies</a>, <a href="https://docs.getdbt.com/docs/build/incremental-microbatch">microbatch</a>, <a href="https://docs.getdbt.com/docs/build/snapshots">dbt snapshots</a>, <a href="https://docs.getdbt.com/reference/resource-configs/hard-deletes">snapshot hard deletes</a>, <a href="https://docs.getdbt.com/reference/artifacts/run-results-json">run_results.json</a> and <a href="https://docs.getdbt.com/docs/mesh/govern/project-dependencies">dbt Mesh project dependencies</a>.</p>
         </div>
       </section>
     </main>
@@ -519,6 +502,9 @@
 </li>
 <li>
 <a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a>
+</li>
+<li>
+<a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>
 </li>
 </ul>
 </div>

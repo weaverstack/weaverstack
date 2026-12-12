@@ -20,7 +20,7 @@
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=321a72741a">
+<link rel="stylesheet" href="/assets/site.css?v=de29ce1a61">
 <style>
 .features-showcase .dag-spotlight {
   --pv-paper: var(--paper); --pv-band: var(--white); --pv-surface: var(--white);
@@ -31,18 +31,18 @@
 }
 .features-showcase .dag-spotlight .project-diagram-scroll { overflow-x: auto; padding-bottom: 4px; scrollbar-gutter: stable; }
 .features-showcase .dag-spotlight .parcel-diagram { display: block; width: 100%; min-width: 760px; height: auto; font-family: var(--pv-sans); }
-.features-showcase .dag-spotlight .parcel-band rect { fill: var(--pv-band); stroke: var(--pv-line); stroke-width: 1; }
-.features-showcase .dag-spotlight .band-1 rect, .features-showcase .dag-spotlight .band-3 rect { fill: var(--pv-paper); }
-.features-showcase .dag-spotlight .parcel-band-title { fill: var(--pv-ink); font-size: 19px; font-weight: 650; }
+.features-showcase .dag-spotlight .parcel-band rect { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+.features-showcase .dag-spotlight .band-1 rect, .features-showcase .dag-spotlight .band-3 rect { fill: #f8fafc; }
+.features-showcase .dag-spotlight .parcel-band-title { fill: var(--pv-ink); font-size: 19px; font-weight: 600; }
 .features-showcase .dag-spotlight .parcel-band-sub { fill: var(--pv-muted); font-size: 15px; }
-.features-showcase .dag-spotlight .parcel-node rect { fill: var(--pv-surface); stroke: var(--pv-blue); stroke-width: 1.2; }
-.features-showcase .dag-spotlight .parcel-file rect { fill: var(--pv-green-soft); stroke: var(--pv-green); }
-.features-showcase .dag-spotlight .parcel-shortcut rect { fill: var(--pv-amber-soft); stroke: var(--pv-amber); }
-.features-showcase .dag-spotlight .parcel-model rect, .features-showcase .dag-spotlight .parcel-report rect { fill: var(--pv-blue-soft); }
+.features-showcase .dag-spotlight .parcel-node rect { fill: #ffffff; stroke: #334155; stroke-width: 1.2; }
+.features-showcase .dag-spotlight .parcel-file rect { fill: #f8fafc; stroke: #64748b; }
+.features-showcase .dag-spotlight .parcel-shortcut rect { fill: #f8fafc; stroke: #64748b; stroke-dasharray: 4 3; }
+.features-showcase .dag-spotlight .parcel-model rect, .features-showcase .dag-spotlight .parcel-report rect { fill: #eef2ff; stroke: var(--pv-blue); }
 .features-showcase .dag-spotlight .parcel-node-title { fill: var(--pv-ink); text-anchor: middle; font-weight: 600; }
-.features-showcase .dag-spotlight .parcel-node-sub { fill: var(--pv-muted); text-anchor: middle; font-size: 17px; }
-.features-showcase .dag-spotlight .parcel-edge { fill: none; stroke: var(--pv-blue); stroke-width: 1.5; }
-.features-showcase .dag-spotlight .parcel-binding { stroke-dasharray: 4 3; }
+.features-showcase .dag-spotlight .parcel-node-sub { fill: var(--pv-muted); text-anchor: middle; font-size: 16px; }
+.features-showcase .dag-spotlight .parcel-edge { fill: none; stroke: #475569; stroke-width: 1.4; }
+.features-showcase .dag-spotlight .parcel-binding { stroke-dasharray: 4 3; stroke: var(--pv-blue); }
 </style>
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -97,7 +97,7 @@
 <div class="project-diagram-scroll" tabindex="0" role="region" aria-label="Different Fabric objects in one dependency graph; scroll horizontally on narrow screens">
 <svg class="parcel-diagram" viewBox="0 0 960 340" role="img" aria-labelledby="dag-title feature-dag-desc">
 <desc id="feature-dag-desc">One dependency graph branches from Python files and Tables in a Lakehouse into Spark SQL and a Warehouse Shortcut, then continues through T-SQL to a semantic model and Report.</desc>
-<defs><marker id="feature-dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="var(--pv-blue)"/></marker></defs>
+<defs><marker id="feature-dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#475569"/></marker></defs>
 <g data-project-band="Lakehouse" class="parcel-band band-0">
 <rect x="1" y="1" width="358" height="332" rx="10"/>
 <text class="parcel-band-title" x="16" y="32">Lakehouse</text>
@@ -110,7 +110,7 @@
 </g>
 <g data-project-band="Semantic Model" class="parcel-band band-2">
 <rect x="651" y="1" width="143" height="332" rx="10"/>
-<text class="parcel-band-title" x="666" y="28">Semantic<tspan x="666" dy="22"> Model</tspan></text>
+<text class="parcel-band-title" x="666" y="28">Semantic <tspan x="666" dy="22">Model</tspan></text>
 <text class="parcel-band-sub" x="666" y="78">Parcel</text>
 </g>
 <g data-project-band="Report" class="parcel-band band-3">
@@ -172,18 +172,19 @@
 </figure>
 <p>Weaver reads dependencies from Python imports and supported T-SQL references; you declare them explicitly for Spark SQL. Your Python and SQL supply the data, while Weaver handles the surrounding loading routines and records the result.</p>
 <div class="feature-list">
-<div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/warehouse/incremental/">Per-consumer bookmarks</a></h3><p>You supply inserts, updates and explicit deletes. Weaver applies them and tracks each table or folder's progress separately, even when several read the same source.</p></div>
+<div class="feature-row" data-feature="incremental-changes"><h3><a href="https://docs.weaverstack.dev/reference/incremental-loading/">Incremental loading</a></h3><p>Consumer bookmarks, row and file timestamps and explicit deletes give you the foundation for any incremental load pattern, including late-arriving transactions and multiple consumers reading the same source.</p></div>
+<div class="feature-row" data-feature="track-changes"><h3><a href="https://docs.weaverstack.dev/reference/track-changes/">Change history</a></h3><p>Keep replaced and removed rows alongside current ones in a single atomic load, so you can see how records changed over time or feed downstream deletes—and switch it on for a protected Table, or with <code>--no-rebuild</code>, without losing its rows.</p></div>
 <div class="feature-row" data-feature="data-tests"><h3><a href="https://docs.weaverstack.dev/warehouse/tests/">SQL and Python tests</a></h3><p>Compare actual and expected rows, or find rows that break a rule.</p></div>
-<div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Rejected rows and change thresholds</a></h3><p>Quarantine rejected rows and stop unexpectedly large updates or deletes before they reach your tables.</p></div>
-<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Selective runs</a></h3><p>Preview what will run before executing. Load a whole item in order, or name one object and add its upstream or downstream work explicitly.</p></div>
-<div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Recovery after a failure</a></h3><p>With fault-tolerant loading, the run continues past a failure, and readers of a failed load use the data it left in place. After the fix, <code>load --stale</code> and <code>test --stale</code> rerun only the work that needs it.</p></div>
+<div class="feature-row" data-feature="quality-guards"><h3><a href="https://docs.weaverstack.dev/estate/recovery/partial-failures/">Rejected rows and change thresholds</a></h3><p>Quarantine bad rows or files with their reasons, refuse a load when too much of its input is rejected, and stop unexpectedly large updates or deletes before they reach your tables.</p></div>
+<div class="feature-row" data-feature="selection"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/">Selective runs</a></h3><p>Preview what will run before executing. Load a whole item in order, or pick specific objects—Weaver still runs them in dependency order, with optional upstream or downstream expansion.</p></div>
+<div class="feature-row" data-feature="recovery"><h3><a href="https://docs.weaverstack.dev/estate/recovery/">Recovery after a failure</a></h3><p>In a fault-tolerant run, choose per table whether a failure lets readers continue on prior data, blocks everything downstream or stops the run. After a fix, rerun only the loads and tests that need attention.</p></div>
 </div>
 <figure class="feature-spotlight warehouse-spotlight" data-spotlight="generated-warehouse" aria-labelledby="select-title">
 <h3 id="select-title">From a SELECT to a managed Warehouse Table</h3>
 <div class="select-engineering"><div class="authored-query"><h4>You write</h4><strong>T-SQL query</strong><span>+ native metadata comment</span></div><span class="engineering-arrow" aria-hidden="true">→</span><div class="generated-work"><h4>Weaver supplies</h4><ul><li>Physical Table</li><li>Load procedure &amp; staging</li><li>Declared-key reconciliation</li><li>Supported dependencies</li><li>Change statistics</li><li>Health evidence</li></ul></div></div>
 <figcaption>Declare the primary key used to match rows; incremental queries supply changed rows and explicit deletes.</figcaption>
 <p class="spotlight-docs"><a href="https://docs.weaverstack.dev/warehouse/first-project/">From a query to a managed Table</a></p>
-</figure><p class="group-docs"><a href="https://docs.weaverstack.dev/warehouse/first-project/">First Warehouse pipeline</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/operation-behaviour/load/">Load behaviour</a></p></div></section>
+</figure><p class="group-docs"><a href="https://docs.weaverstack.dev/warehouse/first-project/">First Warehouse pipeline</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/operation-behaviour/load/">Load behaviour</a><span aria-hidden="true"> · </span><a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a></p></div></section>
 <section class="section feature-group" id="power-bi" data-feature-group="3"><div class="wrap"><h2>Power BI</h2>
 <p class="group-lead">Conventions are kept by hand across many models, measures go untested, and each Report has to be pointed at the right model in every workspace. Weaver applies shared rules, tests measures and deploys each Report connected to its model.</p>
 <figure class="feature-spotlight powerbi-spotlight" data-spotlight="power-bi" aria-labelledby="powerbi-title">
@@ -223,9 +224,9 @@
 </figure>
 <div class="feature-list">
 <div class="feature-row" data-feature="catalogue"><h3><a href="https://docs.weaverstack.dev/reference/catalogue-tour/">Warehouse catalogue</a></h3><p>Weaver stores deployed items, dependencies and run results in an ordinary Fabric Warehouse, with no separate monitoring service to run.</p></div>
-<div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">Estate Health</a></h3><p>Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items.</p></div>
+<div class="feature-row" data-feature="health"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/">Estate Health</a></h3><p>Health shows what is current, stale, waiting, failed or inconsistent across your managed Fabric items, including the recorded error, validation counts and upstream cause behind each finding.</p></div>
 <div class="feature-row" data-feature="history"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-and-health/row-auditing/">Run history and row counts</a></h3><p>Query what ran, how long each step took, rows inserted, updated or deleted, and recorded outcomes.</p></div>
-<div class="feature-row" data-feature="dashboard-across"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues">Multi-catalogue Dashboard</a></h3><p>One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow every page by workspace, item and object in the Filters pane.</p></div>
+<div class="feature-row" data-feature="dashboard-across"><h3><a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#read-several-catalogues">Multi-catalogue Dashboard</a></h3><p>One Dashboard can read several teams' catalogues, show which workspaces supply which, and narrow the pages by workspace, item and object in the Filters pane.</p></div>
 </div>
 <p>Deploy the included model and Report with <code>weaver catalogue-dashboard</code>, then adapt the Report or query the catalogue for your own analysis. Direct Lake reads up to ten catalogues; use Import mode and refresh the model for larger sets. Pages can also be <a href="https://docs.weaverstack.dev/estate/catalogue-dashboard/#export-static-pages">exported as static HTML</a> that opens without a running Fabric capacity.</p>
 <p class="group-docs"><a href="https://docs.weaverstack.dev/estate/operate/">Run and inspect your project</a><span aria-hidden="true"> · </span><a href="https://docs.weaverstack.dev/reference/operation-behaviour/">Operation boundaries</a></p></div></section>
@@ -255,11 +256,11 @@
 <div class="feature-list">
 
 
-<div class="feature-row" data-feature="incremental-build"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/build-selection/">Incremental builds</a></h3><p>Update changed source definitions and the work that depends on them, while leaving unchanged parts in place.</p></div>
-<div class="feature-row" data-feature="build-preview"><h3><a href="https://docs.weaverstack.dev/estate/development-cycle/">Build dry-run</a></h3><p>Preview what will change, where it will go and whether anything will be replaced or deleted.</p></div>
+<div class="feature-row" data-feature="incremental-build"><h3><a href="https://docs.weaverstack.dev/estate/selective-runs/build-selection/">Incremental builds</a></h3><p>Rebuild only changed definitions, shared Python helpers and what depends on them, while leaving unchanged parts in place. When needed, keep existing data in place or stop downstream rebuilds for a specific change.</p></div>
+<div class="feature-row" data-feature="build-preview"><h3><a href="https://docs.weaverstack.dev/reference/cli/#dry-runs">Dry runs before you change anything</a></h3><p>Preview what Build, Load, Test, Mirror, Wipe or Unbind will create, update, prune or drop—and which data would be lost—before running it.</p></div>
 <div class="feature-row" data-feature="bundles"><h3><a href="https://docs.weaverstack.dev/estate/automation-and-deployment/build-bundles/">Build bundles</a></h3><p>Prepare a fixed deployment plan, review it and apply it later without changing the plan.</p></div>
 
-<div class="feature-row" data-feature="data-protection"><h3><a href="https://docs.weaverstack.dev/lakehouse/protecting-data/">Rebuild protection</a></h3><p>Keep irreplaceable sources outside managed targets, and protect owned tables or folders from being dropped and recreated during Build.</p></div>
+<div class="feature-row" data-feature="data-protection"><h3><a href="https://docs.weaverstack.dev/lakehouse/protecting-data/">Rebuild protection</a></h3><p>Keep irreplaceable sources outside managed targets, protect owned tables or folders from being dropped during Build, or keep data in place for a one-off change.</p></div>
 </div>
 <figure class="feature-spotlight mirror-spotlight" data-spotlight="mirror" aria-labelledby="mirror-title">
 <h3 id="mirror-title">Develop against existing data with Mirror</h3>
@@ -353,6 +354,9 @@
 </li>
 <li>
 <a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a>
+</li>
+<li>
+<a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>
 </li>
 </ul>
 </div>

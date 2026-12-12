@@ -28,7 +28,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=321a72741a">
+<link rel="stylesheet" href="/assets/site.css?v=de29ce1a61">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -148,7 +148,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <h2 id="experimental-design">1. Experimental design</h2>
 <h3 id="engineering-requirements">1.1 Engineering requirements</h3>
 <p>The experiment includes the backend work needed for production data engineering: staging, hashing, change detection, quality thresholds, audit columns, CRUD statistics, bookmarks and execution logging. These capabilities are part of <a href="/features/#data-engineering">Weaver</a>, an open-source data engineering framework for Microsoft Fabric.</p>
-<p>It also tests dependency-aware recovery: a failed branch blocks its dependants without stopping independent work. Five execution paths are exercised:</p>
+<p>It also tests dependency-aware recovery: in a fault-tolerant run, a failed branch blocks its dependants without stopping independent work. Five execution paths are exercised:</p>
 <div class="table-scroll"><table class="benchmark"><thead><tr><th scope="col">Fabric object</th><th scope="col">Execution mechanism</th></tr></thead><tbody><tr><td>Lakehouse files</td><td>Python</td></tr><tr><td>Lakehouse Delta tables</td><td>Python and Spark SQL</td></tr><tr><td>Lakehouse Delta views</td><td>Spark SQL</td></tr><tr><td>Warehouse tables</td><td>T-SQL</td></tr><tr><td>Warehouse views</td><td>T-SQL</td></tr></tbody></table></div>
 <p>The benchmark measured one successful representative workload. It did not attempt exhaustive failure injection.</p>
 <h3 id="dataset-design">1.2 Dataset design</h3>
@@ -278,7 +278,7 @@ table.benchmark th { color: var(--ink); background: var(--paper-deep); }
 <div class="footer-links">
 <ul><li><strong>Site</strong></li><li><a href="/features/">Features</a></li><li><a href="/how-it-works/">How it works</a></li><li><a href="/get-started/">Get started</a></li><li><a href="/guides/">Fabric resources</a></li><li><a href="/vs-dbt/">Weaver vs dbt</a></li><li><a href="/story/">The story behind Weaver</a></li></ul>
 <ul><li><strong>Explore the docs</strong></li><li><a href="https://docs.weaverstack.dev/lakehouse/">Lakehouse</a></li><li><a href="https://docs.weaverstack.dev/warehouse/">Warehouse</a></li><li><a href="https://docs.weaverstack.dev/semantic-models/">Semantic Models</a></li><li><a href="https://docs.weaverstack.dev/reports/">Reports</a></li></ul>
-<ul><li><strong>Project</strong></li><li><a href="https://docs.weaverstack.dev/">Technical documentation</a></li><li><a href="https://github.com/weaverstack/weaverstack">Source on GitHub</a></li><li><a href="https://github.com/weaverstack/weaverstack/issues">Issues</a></li><li><a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a></li></ul>
+<ul><li><strong>Project</strong></li><li><a href="https://docs.weaverstack.dev/">Technical documentation</a></li><li><a href="https://github.com/weaverstack/weaverstack">Source on GitHub</a></li><li><a href="https://github.com/weaverstack/weaverstack/issues">Issues</a></li><li><a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a></li><li><a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a></li></ul>
 </div></div></footer>
 <script src="/assets/site.js?v=858d1659f7" defer></script>
 </body>

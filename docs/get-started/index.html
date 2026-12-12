@@ -20,7 +20,7 @@
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
-<link rel="stylesheet" href="/assets/site.css?v=321a72741a">
+<link rel="stylesheet" href="/assets/site.css?v=de29ce1a61">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -88,7 +88,7 @@ weaver --version</code></pre></div>
 <div class="work-options">
 <div>
 <h3>Desktop Python</h3>
-<p>Use your terminal, VS Code or any Python environment on Windows, macOS or Linux. Write locally and run Build, Load, Test and Health against Microsoft Fabric.</p>
+<p>Use your terminal, VS Code or any Python environment on Windows, macOS or Linux. Write locally and run Build, Load, Test and Health against Microsoft Fabric. Lakehouse Python and Spark SQL run in Fabric Spark, so publish your Weaver version to the project's Fabric Environment once before the first Lakehouse Build; Warehouse and Power BI work don't need it.</p>
 <p>Native Power BI semantic models and Reports deploy without Power BI Desktop or a Windows computer. Design Reports in your usual Power BI tools, then use Weaver to deploy their definitions.</p>
 </div>
 <div>
@@ -125,8 +125,8 @@ weaver --version</code></pre></div>
 <div class="wrap">
 <h2>Start with what you're working on</h2>
 <p>A Lakehouse table, a Warehouse query or a Power BI project is enough to begin. Pick one to try Weaver.</p>
-<details><summary>Try the bundled Sales example</summary>
-<p>Use an existing disposable workspace in place of Analytics.</p>
+<details><summary>Try the bundled Sales example (Warehouse only — runs in minutes with no Spark setup)</summary>
+<p>Use an existing disposable workspace in place of <code>Analytics</code>. This gives you a fast first run before moving on to the full multi-item Parcel guides below.</p>
 <div class="code"><div class="code-bar"><span>Terminal</span></div><pre><code>weaver initialise --workspace Analytics --project-folder ./sales \
   --warehouse Curated --example Sales --non-interactive
 cd sales
@@ -216,6 +216,9 @@ weaver workflow full</code></pre></div>
 </li>
 <li>
 <a href="https://pypi.org/project/weaverstack/">weaverstack on PyPI</a>
+</li>
+<li>
+<a href="https://principlesofdataengineering.org/">Principles of Data Engineering</a>
 </li>
 </ul>
 </div>

@@ -3,6 +3,182 @@
 What changed in each weaverstack release on PyPI. Each GitHub Release also
 lists the pull requests it contains.
 
+## 0.12.0
+
+Changes since 0.11.1.
+
+### Build selection and impact control
+
+A Build still rebuilds changed objects and their readers by default. Teams can
+now override that choice for one Build, on the command line or in a YAML build
+selection file:
+
+- `--rebuild NAME` (repeatable; name or pattern) drops and rebuilds matched
+  objects and their readers, even when unchanged or declared `Prohibit rebuild`.
+  Overriding `Prohibit rebuild` asks for confirmation (`--yes` under
+  `--non-interactive` or `--json`).
+- `--no-rebuild NAME` keeps an object's existing data, Delta history and
+  Bookmark while updating its procedures, modules, validations, metadata and
+  Registry row in place, and sets it to load. Incompatible changes (such as a
+  changed kind or primary key) are refused before work starts.
+- `--no-impact NAME` stops dependency impact from propagating past that object.
+- `--build-selection FILE` (Python: `build_selection=...`) reads `rebuild`,
+  `no_rebuild` and `no_impact` lists from a YAML file and combines them with
+  CLI flags.
+- Python documents now sign only their own file, with older 0.11 signatures
+  upgraded in place. Editing a `lib/` helper rebuilds the installed objects
+  that import it (directly or through other helpers) by impact, counted under
+  `helper impacts`.
+
+### Track changes and Cluster by
+
+- **`Track changes: true`** on a keyed Lakehouse or Warehouse Table keeps
+  replaced and removed rows as ended rows (setting `Row delete datetime` to the
+  load's instant) beside current rows, in a single commit (`MERGE` on Lakehouse,
+  one transaction on Warehouse). Kept Tables (`Prohibit rebuild` or
+  `--no-rebuild`) can switch `Track changes` on in place without losing data;
+  switching it off there is refused. A tracked Table's key is its primary key
+  with `Row update datetime`, and with no `Cluster by` header it is clustered
+  by `Row delete datetime`. A reload or rebuild drops the ended rows.
+  `Table.dataframe(is_current=True)`, and the same argument on a Shortcut
+  reader, returns only the current rows.
+- **`Cluster by`** on Lakehouse and Warehouse Tables accepts up to four columns
+  (including Weaver's audit columns). Build records the declaration in
+  `_.KeyDictionary`, and the Table's next load applies or removes clustering
+  without rebuilding the Table or impacting its readers.
+
+### Fault tolerance and reject thresholds
+
+- **`Reject percentage threshold`** on Tables and Folders (default `5`,
+  calculated as rejected ÷ staged) refuses a load and leaves the target
+  unchanged when too much of its input is rejected. Setting `0` refuses on any
+  rejected row or file.
+- **`Fault tolerance: continue | block | stop`** on Tables and Folders controls
+  what happens to the rest of a run after a load fails or is refused. `block`
+  prunes downstream loads beneath the failure (`pruned` outcome; pruned nodes
+  record nothing), and Health reports pruned chains as Amber
+  `load_ancestor_unestablished` naming the failed ancestor in `detail.caused_by`.
+  A declaration acts in a fault-tolerant run; without `--fault-tolerant`, any
+  failure stops the run.
+- **`Comparison exclusions`** on Tables names columns that change detection
+  ignores, so changes to those columns alone do not rewrite a row. It needs a
+  primary key and cannot be combined with `Comparison columns`.
+
+### Unified dry runs and Health details
+
+- Every command's dry run (`build`, `load`, `test`, `initialise`, `wipe`,
+  `unbind`, `mirror` and `catalogue-dashboard`) now renders in one shared frame:
+  logical-to-physical targets, grouped consequences (`Drop, data lost`,
+  `Drop, definition only`, `Drop, run state`, `Prune`, `Create`, `Update`,
+  `Load`, `Refresh`, `Run`, `Materialise (source kept)`,
+  `Borrow from the source`, `Keep`), counts, next action and
+  `Nothing was changed.`. Confirmations for `wipe`, `unbind` and `mirror` use
+  the same frame.
+- `weaver mirror --dry-run` and `weaver.mirror(..., dry_run=True)` preview a
+  Mirror without modifying Fabric.
+- Health findings now include an optional `detail` object carrying recorded
+  `_.Log` errors (queried on demand only for failed, errored, blocked or
+  rejected statuses), validation rule counts and `caused_by` ancestors. Health
+  JSON stays at `format_version` 3.
+
+### Warehouse key reconciliation and Mirror copies
+
+- Every Warehouse item gains `_.[Reconcile keys]` and a `_.KeyDictionary` view.
+  Every generated Warehouse load procedure checks and repairs the table's
+  primary key and clustering against `_.KeyDictionary` before writing, and the
+  load reports any repair it made. `exec [_].[Reconcile keys] @object_name =
+  'Schema.Object'` repairs a Table declared `Has load procedure: false`.
+- Copying a protected borrowed Warehouse Table into a mirror restores its
+  source's primary key via `_.[Reconcile keys]`.
+- Copying a kept Lakehouse mirror table now performs a full copy (`SHOW CREATE
+  TABLE` + `INSERT INTO ... SELECT *`) rather than `SHALLOW CLONE`, so Fabric's
+  Lakehouse SQL analytics endpoint can read the copied table without absolute
+  path errors.
+
+### Catalogue Dashboard
+
+- Performance gains the shared Workflow selector toolbar control, and hovering
+  a node on Orchestration lists what it reads and what reads it.
+- Each data section has a hidden size measure that sums row lengths without
+  concatenating text past DAX's string limit, so oversized pages report cleanly
+  instead of failing in Fabric.
+- `weaver catalogue-dashboard export` reads sections that exceed DAX's text
+  limit row by row from the deployed model without requiring redeployment.
+
+### Changed
+
+- **Automatic catalogue upgrade**: Build reshapes existing dictionary, semantic
+  and lineage catalogue tables in place when a newer Weaver changes their
+  columns, preserving every installation's rows.
+- `weaver load --name` now runs matched objects in dependency order (crossing
+  unselected items, views, shortcuts and required endpoint refreshes or OneLake
+  publications) without adding unmatched loads.
+- `weaver execute tsql` fetches rows in bounded batches sized by declared column
+  widths and streams `--json` output batch by batch.
+- Naming `--workspace` without a config file reads `workspace-config.yml` in
+  the current directory when it names that same workspace; `weaver fabric
+  notebook run` resolves Lakehouse and Environment from flags, then the
+  notebook's binding, then workspace configuration.
+- `weaver unbind` removes `Bookmark`, `LoadStatus`, `TestStatus` and `Mirror`
+  rows along with an item's claims; `--prune-log` also removes `Log` and
+  `LoadStatistic`.
+- Build prunes unclaimed Warehouse stored procedures, defaults to four
+  Warehouse lanes (up from two), fails fast via OneLake when a referenced
+  Lakehouse table was never built, and counts `pruned` objects in executed
+  Build install summaries.
+- `--name` errors that match nothing list the closest candidates and the total
+  count when more than ten objects exist, instead of printing every name.
+- Build dry-run labels and pruning reflect that deleting a OneLake shortcut or
+  its parent folder removes only the shortcut and does not delete target data.
+- Warehouse Test procedures now check declared primary keys and compare expected
+  and actual sides using ranking instead of per-column predicates, grouping and
+  `EXCEPT` on passing runs, avoiding Fabric's per-column automatic statistics
+  overhead; `EXCEPT` runs only when discrepancies exist and diagnostic rows are
+  requested.
+- `weaver test` from a desktop no longer holds Warehouse and DAX validations
+  until Spark starts. It starts Spark in the background, runs and records those
+  validations itself meanwhile, then sends only the Lakehouse validations, and
+  DAX Tests whose Expected source is a Lakehouse, to Fabric, under one workflow
+  and in one report. Catalogue, multi-catalogue and source test runs all work
+  this way.
+
+### Fixed
+
+- Build now orders SQL Tables and Views after the physical shortcuts and `_`
+  surface views their queries reference (and the catalogue table behind the
+  surface), even when an explicit `Dependencies` declaration replaces
+  discovery, preventing first-build races such as `Invalid object name
+  '_.Bookmark'`.
+- Warehouse `Table ID:` shape guards no longer inject `where 1=0` or `INTO`
+  inside `WITHIN GROUP (...)` or `NEXT VALUE FOR`.
+- Warehouse objects reading an uninstalled shortcut now report the missing
+  shortcut instead of raising a Lakehouse Files `IdentityError`.
+- Archived mutation progress drains final records when the writer and follower
+  threads stop.
+
+### Upgrading
+
+The catalogue schema adds columns to `_.TableDictionary` and
+`_.FolderDictionary` and the `Cluster by` key type to `_.KeyDictionary`. The
+first Build with 0.12.0 upgrades those dictionary tables in place while keeping
+all rows, upgrades 0.11 Python signatures in place, and redeploys Warehouse load
+procedures, `_.[Reconcile keys]`, and Warehouse Test and Assumption procedures
+without rebuilding existing Tables (redeployed validations start `Pending` until
+their next Test run). Build each Warehouse item with 0.12.0 before its next
+Load: a load procedure installed by an earlier version is refused until its item
+is built.
+
+Note that once load procedures redeploy and Environments are republished, the
+default `Reject percentage threshold` of `5` applies to Tables and Folders that
+do not declare one: loads rejecting more than 5% of staged rows or files are
+refused and leave their target unchanged.
+
+Republish each Environment that runs Weaver so Fabric runs 0.12.0:
+
+```bash
+weaver fabric environment publish <environment> --workspace <workspace>
+```
+
 ## 0.11.1
 
 Changes since 0.11.0.
